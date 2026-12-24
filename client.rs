@@ -106,6 +106,23 @@ impl Drop for Client {
         self.stop.store(true, Ordering::Release)
     }
 }
+// Replies must advance poll sequence; equal revision at a new sample is
+// valid, but an older revision in the same authenticated generation is not.
+#[derive(Default)]
+struct RevisionFence {
+    q: u64,
+    rev: Option<u64>,
+}
+impl RevisionFence {
+    fn accept(&mut self, q: u64, rev: u64) -> bool {
+        if q <= self.q || self.rev.is_some_and(|prev| rev < prev) {
+            return false;
+        }
+        self.q = q;
+        self.rev = Some(rev);
+        true
+    }
+}
 struct Clock {
     origin: Instant,
     history: VecDeque<(u64, i64)>,
@@ -324,7 +341,7 @@ fn session(
     let mut last = Instant::now();
     let mut next = last;
     let mut seq = 0u64;
-    let mut applied = 0u64;
+    let mut fence = RevisionFence::default();
     let mut pings: VecDeque<(u64, Instant)> = VecDeque::new();
     let mut clock = Clock::new();
     loop {
@@ -394,10 +411,9 @@ fn session(
                     continue;
                 };
                 let (_, sent) = pings.remove(ind).unwrap();
-                if q <= applied || sent.elapsed() > Duration::from_secs(2) {
+                if sent.elapsed() > Duration::from_secs(2) || !fence.accept(q, rev) {
                     continue;
                 }
-                applied = q;
                 let now = Instant::now();
                 let (age, rtt) = clock.reply(sent, now, clock_ms);
                 last = now;
@@ -467,5 +483,21 @@ mod tests {
             610,
         );
         assert_eq!(age, 110); // server clock at snapshot, not at receive
+    }
+}
+
+#[cfg(test)]
+mod revision_fence_tests {
+    use super::*;
+    #[test]
+    fn rejects_stale_and_accepts_fresh_equal_revision() {
+        let mut f = RevisionFence::default();
+        assert!(f.accept(1, 2));
+        assert!(!f.accept(1, 9));
+        assert!(!f.accept(2, 1));
+        assert!(f.accept(3, 2));
+        assert!(f.accept(4, 3));
+        let mut next = RevisionFence::default();
+        assert!(next.accept(1, 0));
     }
 }

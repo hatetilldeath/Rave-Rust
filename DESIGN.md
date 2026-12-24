@@ -53,3 +53,7 @@ Mode: **Operate**, code-led. Pinned by the user: the product should feel like th
 - `rave.watch` — только кандидат явного OS handoff. Служебные маршруты, указанные в опубликованном Apple association, и стандартная metadata directory исключены; действительная комната определяется не нашим приложением. Никаких сетевых probes. Syncer не объявляет успешным отклонённый decoder rate; читает реальную установленную скорость и сохраняет прежний debounce.
 
 Референс используется для композиции, а не копирования логотипа, закрытых ресурсов или оригинальной сетевой реализации. Проверяем только живые native captures, keyboard order, reduced motion, локально форсированный semantic branch high contrast (не изменение ОС), E2E, память и CPU. Реальная системная HC-тема, 125/150% DPI и accessibility screen reader отдельно требуют тестов.
+
+
+## v0.11
+Визуальный дизайн v0.10 сохранён. Улучшения относятся к синхронизации и тестированию, а не новому декоративному интерфейсу: actual rate readback, ограниченная адаптация seek landing, monotonic revision и собственный benchmark только по opt-in cargo feature. Normal release не запускает измерительные процессы, не использует WebView или внешние сервисы.

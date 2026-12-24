@@ -199,16 +199,15 @@ pub fn frames() -> i64 {
 pub fn fit() {
     unsafe { gui_fit_video() }
 }
+pub fn actual_rate() -> Option<f64> {
+    let actual = unsafe { media_rate_value() };
+    (actual.is_finite() && actual > 0.0).then_some(actual)
+}
 pub fn rate(n: f64) -> Option<f64> {
     if unsafe { media_rate(n) } < 0 {
         return None;
     }
-    let actual = unsafe { media_rate_value() };
-    if actual.is_finite() && actual > 0.0 {
-        Some(actual)
-    } else {
-        None
-    }
+    actual_rate()
 }
 
 pub fn seeking() -> bool {

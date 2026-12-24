@@ -17,3 +17,8 @@ ephemeral-invites.txt
 /review-*/
 /watch-demo.mp4
 /watch-demo.png
+
+/benchmarks/sync/runs/
+/benchmarks/sync/toolkit/sync-frame-fixture-30fps.mp4
+/benchmarks/sync/**/*.exe
+/benchmarks/sync/**/__pycache__/

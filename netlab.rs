@@ -64,6 +64,8 @@ pub fn proxy(
             let s = server.try_clone()?;
             thread::spawn(move || {
                 thread::sleep(Duration::from_millis(drop_first));
+                #[cfg(feature = "sync-bench")]
+                println!("BENCH_DROP {}", crate::bench::clock_ms());
                 let _ = c.shutdown(Shutdown::Both);
                 let _ = s.shutdown(Shutdown::Both);
             });

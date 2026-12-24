@@ -1,4 +1,6 @@
 #![allow(clippy::needless_return)]
+#[cfg(feature = "sync-bench")]
+mod bench;
 mod client;
 mod gui;
 mod handoff;
@@ -32,94 +34,216 @@ fn err(x: impl ToString) -> String {
     x.to_string()
 }
 
+const RATE_MIN: f64 = 0.94;
+const RATE_MAX: f64 = 1.06;
+const RATE_RETRY_MS: u64 = 300;
+
+#[derive(Clone, Copy, Debug)]
+struct SeekLead {
+    running: f64,
+    starting: f64,
+}
+impl SeekLead {
+    fn new() -> Self {
+        Self {
+            running: 120.0,
+            starting: 180.0,
+        }
+    }
+    fn for_play(self, starting: bool) -> u64 {
+        (if starting {
+            self.starting
+        } else {
+            self.running
+        })
+        .round() as u64
+    }
+    fn observe(&mut self, starting: bool, error_ms: i64) {
+        let v = if starting {
+            &mut self.starting
+        } else {
+            &mut self.running
+        };
+        // Positive error means the decoded player is behind the room clock.
+        // Bound the correction and learn only from completed same-revision seeks.
+        *v = (*v + (error_ms as f64 * 0.5).clamp(-65.0, 65.0)).clamp(35.0, 280.0);
+    }
+}
+struct PendingSeek {
+    epoch: (u64, u64),
+    issued: Instant,
+    aim: u64,
+    room_play: bool,
+    starting: bool,
+    saw_seeking: bool,
+}
 struct Syncer {
     last: Option<(u64, u64)>,
+    accepted: Option<(u64, u64)>,
     fix: Instant,
     transition: Instant,
     rate: f64,
     rate_when: Instant,
+    lead: SeekLead,
+    pending: Option<PendingSeek>,
 }
 impl Syncer {
     fn new() -> Self {
         Self {
             last: None,
+            accepted: None,
             fix: Instant::now() - Duration::from_secs(1),
             transition: Instant::now(),
             rate: 1.0,
-            rate_when: Instant::now(),
+            rate_when: Instant::now() - Duration::from_millis(RATE_RETRY_MS),
+            lead: SeekLead::new(),
+            pending: None,
+        }
+    }
+    fn refresh_actual_rate(&mut self) {
+        if let Some(actual) = gui::actual_rate() {
+            self.rate = actual;
+        }
+    }
+    fn apply_rate(&mut self, wanted: f64, now: Instant, immediate: bool) {
+        self.refresh_actual_rate();
+        if (self.rate - wanted).abs() > 0.012
+            && (immediate
+                || now.duration_since(self.rate_when) >= Duration::from_millis(RATE_RETRY_MS))
+        {
+            // Some MF engines reset speed after a successful SetPlaybackRate
+            // when seek/Play completes. Recheck actual readback, not cached intent.
+            if let Some(actual) = gui::rate(wanted) {
+                self.rate = actual;
+            }
+            self.rate_when = now;
         }
     }
     fn adjust(&mut self, v: Option<&RoomSnapshot>, generation: u64) -> Result<(), String> {
+        let now = Instant::now();
         let Some(v) = v.filter(|snapshot| snapshot.received.elapsed() <= Duration::from_secs(2))
         else {
             if playing() {
                 play(false)?;
             }
-            if self.rate != 1.0 && self.rate_when.elapsed() > Duration::from_millis(350) {
-                if let Some(actual) = gui::rate(1.0) {
-                    self.rate = actual;
-                }
-                self.rate_when = Instant::now();
-            }
+            self.apply_rate(1.0, now, false);
             self.last = None;
+            self.pending = None;
             return Ok(());
         };
-        let changed = self.last != Some((generation, v.rev));
-        let target = v.target();
-        let delta = pos().abs_diff(target);
-        let now = Instant::now();
+        let epoch = (generation, v.rev);
+        // Generation is connection-local; a new connection can establish its
+        // own revision. Never accept a regression inside that generation.
+        if self
+            .accepted
+            .is_some_and(|(g, r)| generation < g || (generation == g && v.rev < r))
+        {
+            return Ok(());
+        }
+        self.accepted = Some(epoch);
+        let changed = self.last != Some(epoch);
         if changed {
             self.transition = now;
         }
-        let gap = if v.play {
-            if changed {
-                140
-            } else {
-                210
+        let target = v.target();
+        let current = pos();
+        let mut seeking = gui::seeking();
+        if let Some(mut pending) = self.pending.take() {
+            if seeking {
+                pending.saw_seeking = true;
             }
-        } else {
-            100
-        };
-        let correction = delta > gap
-            && !gui::seeking()
-            && (changed || now.duration_since(self.fix) > Duration::from_millis(500));
+            let elapsed = now.duration_since(pending.issued);
+            let settled = !seeking
+                && (pending.saw_seeking || elapsed >= Duration::from_millis(80))
+                && (current.abs_diff(pending.aim) <= 350 || elapsed >= Duration::from_millis(500));
+            if settled {
+                if pending.epoch == epoch
+                    && pending.room_play
+                    && v.play
+                    && elapsed < Duration::from_millis(1200)
+                {
+                    self.lead
+                        .observe(pending.starting, target as i64 - current as i64);
+                }
+            } else if elapsed < Duration::from_millis(1500) {
+                self.pending = Some(pending);
+            }
+        }
         if !v.play && playing() {
             play(false)?;
+            self.apply_rate(1.0, now, true);
         }
+        let delta = current.abs_diff(target);
+        let gap = if v.play {
+            if changed {
+                130
+            } else {
+                175
+            }
+        } else {
+            80
+        };
+        let correction = delta > gap
+            && !seeking
+            && self.pending.is_none()
+            && (changed || now.duration_since(self.fix) >= Duration::from_millis(650));
         if correction {
+            let starting = !playing();
             let aim = if v.play {
-                target.saturating_add(65).min(v.dur)
+                target
+                    .saturating_add(self.lead.for_play(starting))
+                    .min(v.dur)
             } else {
                 target
             };
+            self.apply_rate(1.0, now, true);
             seek(aim)?;
             self.fix = now;
+            seeking = gui::seeking();
+            self.pending = Some(PendingSeek {
+                epoch,
+                issued: now,
+                aim,
+                room_play: v.play,
+                starting,
+                saw_seeking: seeking,
+            });
         }
-        if v.play && !playing() && !gui::seeking() && target + 100 < v.dur {
+        if v.play && !playing() && !seeking && self.pending.is_none() && target + 100 < v.dur {
             play(true)?;
         }
-        let rate = if v.play && !correction {
-            let diff = target as i64 - pos() as i64;
-            if diff.unsigned_abs() < 75 {
+        if v.play && playing() && !seeking && self.pending.is_none() {
+            let diff = v.target() as i64 - pos() as i64;
+            let rate = if diff.unsigned_abs() < 45 {
                 1.0
             } else {
-                (1.0 + diff as f64 / 4500.0).clamp(0.94, 1.06)
-            }
+                (1.0 + diff as f64 / 3000.0).clamp(RATE_MIN, RATE_MAX)
+            };
+            self.apply_rate(rate, now, false);
         } else {
-            1.0
-        };
-        if (self.rate - rate).abs() > 0.025
-            && now.duration_since(self.rate_when) > Duration::from_millis(350)
-        {
-            // Only track what Media Foundation actually accepted; retry on the
-            // existing cooldown when a decoder rejects a fine rate adjustment.
-            if let Some(actual) = gui::rate(rate) {
-                self.rate = actual;
-            }
-            self.rate_when = now;
+            self.apply_rate(1.0, now, false);
         }
-        self.last = Some((generation, v.rev));
+        self.last = Some(epoch);
         Ok(())
+    }
+}
+#[cfg(test)]
+mod seek_lead_tests {
+    use super::*;
+    #[test]
+    fn bounded_seek_lead_learning() {
+        let mut l = SeekLead::new();
+        l.observe(false, 80);
+        assert_eq!(l.for_play(false), 160);
+        assert_eq!(l.for_play(true), 180);
+        for _ in 0..9 {
+            l.observe(false, 1000);
+        }
+        assert_eq!(l.for_play(false), 280);
+        for _ in 0..12 {
+            l.observe(true, -1000);
+        }
+        assert_eq!(l.for_play(true), 35);
     }
 }
 enum Action {
@@ -651,7 +775,15 @@ fn automation(mode: &str, invfile: &Path, file: &Path) -> Result<(), String> {
                     demo = Some(Instant::now());
                 }
             }
-            if s.chat.iter().any(|l| l.text == "Hello from guest") {
+            let exact_chat_count = s
+                .chat
+                .iter()
+                .filter(|l| l.text == "Hello from guest")
+                .count();
+            if exact_chat_count > 1 {
+                return Err("Duplicate chat message across reconnect".into());
+            }
+            if exact_chat_count == 1 {
                 chat_seen = true;
             }
             if s.rev <= 5 {
@@ -708,13 +840,19 @@ fn automation(mode: &str, invfile: &Path, file: &Path) -> Result<(), String> {
                     if s.rev >= 5 && !s.play && pos() > 6000 && pos().abs_diff(s.target()) < 180 {
                         paused = true;
                     }
-                    if paused && peers && chat_seen && latest_gen >= 2 && samples.len() >= 10 {
+                    if paused
+                        && peers
+                        && chat_seen
+                        && v.pending_chat == 0
+                        && latest_gen >= 2
+                        && samples.len() >= 10
+                    {
                         samples.sort();
                         let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
                         if max_frames <= 0 {
                             return Err("Guest reported no rendered frames".into());
                         }
-                        println!("PASS guest: SHA-256, TLS room, chat, reconnect generation={latest_gen}, stable ID, RTT max={latency}ms, states={seen:06b}, final pause at {} ms; samples={} p95={} ms; rendered frames={}",pos(),samples.len(),p95,max_frames);
+                        println!("PASS guest: SHA-256, TLS room, chat, reconnect generation={latest_gen}, stable ID, RTT max={latency}ms, observed_revision_mask={seen:06b}, final pause at {} ms; legacy filtered steady samples={} p95={} ms; rendered frames={}",pos(),samples.len(),p95,max_frames);
                         return Ok(());
                     }
                 }
@@ -815,6 +953,16 @@ fn run() -> Result<(), String> {
         }
         Some("--test-server") if args.len() == 4 => {
             return serve(&args[2].to_string_lossy(), Some(Path::new(&args[3])), None)
+        }
+        #[cfg(feature = "sync-bench")]
+        Some("--bench-session") if args.len() == 7 => {
+            return bench::session(
+                &args[2].to_string_lossy(),
+                Path::new(&args[3]),
+                Path::new(&args[4]),
+                Path::new(&args[5]),
+                &args[6].to_string_lossy(),
+            )
         }
         Some("--automation") if args.len() == 5 => {
             return automation(

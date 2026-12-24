@@ -1,0 +1,1 @@
+scenario,trial,t_ms,phase,event_id,event_kind,event_t_ms,reference_ms,player_ms,generation,revision,seeking,rtt_ms,rate_requested,rate_actual,rate_ok,host_frame,guest_frame,fps,frame_capture_skew_ms

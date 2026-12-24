@@ -1,12 +1,15 @@
 [package]
 name = "rave-rust"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 build = "build.rs"
 
 [[bin]]
 name = "Rave-Rust"
 path = "main.rs"
+
+[features]
+sync-bench = []
 
 [dependencies]
 rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
