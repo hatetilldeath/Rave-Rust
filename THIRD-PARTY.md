@@ -1,0 +1,2 @@
+# Third-party components
+The original project is independent from Rave. The Rust dependencies are linked under their respective licenses. The precise resolved versions are in Cargo.lock. Main Rust libraries: rustls, ring, serde, serde_json, sha2, hex and subtle. The native media, cryptography and windowing APIs are Windows system components. Neither Rave code nor its assets are bundled. The silent example is a generated FFmpeg test pattern; FFmpeg itself is not bundled. No release of this project under a public license is implied by a private source repository.

@@ -1,0 +1,197 @@
+#![allow(clippy::needless_return)]
+mod protocol;mod server;mod client;mod gui;
+use crate::{protocol::{Invite,Request,text_ok},client::{Client,Snapshot},gui::*};
+use sha2::{Digest,Sha256};
+use std::{env,ffi::OsStr,fs::{self,File},io::{Read,Write},net::SocketAddr,path::{Path,PathBuf},sync::{mpsc::{self,Receiver,TryRecvError},atomic::Ordering},thread,time::{Duration,Instant}};
+fn err(x:impl ToString)->String{x.to_string()}
+
+
+fn local_file(p:&Path)->Result<PathBuf,String>{
+ let path=fs::canonicalize(p).map_err(err)?;let as_str=path.to_string_lossy();let clean=as_str.strip_prefix(r"\\?\").unwrap_or(&as_str);
+ if clean.starts_with("UNC\\")||clean.starts_with(r"\\"){return Err("Use a local video file, not a network share".into())}
+ if !path.is_file(){return Err("Select a local file".into())}Ok(PathBuf::from(clean))
+}
+fn hash(p:&Path)->Result<String,String>{
+ let mut f=File::open(p).map_err(err)?;let m=f.metadata().map_err(err)?;let start=m.modified().map_err(err)?;let mut h=Sha256::new();let mut b=vec![0u8;128*1024];
+ loop{let n=f.read(&mut b).map_err(err)?;if n==0{break}h.update(&b[..n]);}
+ let after=f.metadata().map_err(err)?;if after.modified().map_err(err)?!=start||m.len()!=after.len(){return Err("Video changed while reading it".into());}Ok(hex::encode(h.finalize()))
+}
+struct Syncer{last:Option<(u64,u64)>,fix:Instant,transition:Instant,rate:f64,rate_when:Instant}
+impl Syncer{
+ fn new()->Self{Self{last:None,fix:Instant::now()-Duration::from_secs(1),transition:Instant::now(),rate:1.0,rate_when:Instant::now()}}
+ fn adjust(&mut self,v:Option<&Snapshot>,generation:u64)->Result<(),String>{
+  let Some(v)=v else{if playing(){play(false)?;}self.last=None;return Ok(())};
+  if v.received.elapsed()>Duration::from_secs(2){if playing(){play(false)?;}return Ok(())}
+  let changed=self.last!=Some((generation,v.rev));let target=v.target();let delta=pos().abs_diff(target);let now=Instant::now();
+  if changed{self.transition=now;}let gap=if v.play{if changed{140}else{210}}else{100};
+  let correction=delta>gap&&!gui::seeking()&&(changed||now.duration_since(self.fix)>Duration::from_millis(500));
+  if !v.play&&playing(){play(false)?;}if correction{let aim=if v.play{target.saturating_add(65).min(v.dur)}else{target};seek(aim)?;self.fix=now;}
+  if v.play&&!playing()&&!gui::seeking()&&target+100<v.dur{play(true)?;}
+  let rate=if v.play&&!correction{let diff=target as i64-pos() as i64;if diff.unsigned_abs()<75{1.0}else{(1.0+diff as f64/4500.0).clamp(0.94,1.06)}}else{1.0};if (self.rate-rate).abs()>0.025&&now.duration_since(self.rate_when)>Duration::from_millis(350){gui::rate(rate);self.rate=rate;self.rate_when=now;}self.last=Some((generation,v.rev));Ok(())
+ }
+}
+enum Action{Choose,Create,Join}
+struct Loading{hashing:Receiver<Result<String,String>>,started:Instant,path:PathBuf,hash:Option<String>,next:Action}
+struct App{
+ gui:Gui,loaded:Option<(PathBuf,String,u64)>,loading:Option<Loading>,room:Option<server::Server>,client:Option<Client>,sync:Syncer,last_chat:Vec<protocol::Line>,last_members:Vec<protocol::Person>,
+}
+impl App{
+ fn new(hidden:bool)->Result<Self,String>{Ok(Self{gui:Gui::new(hidden)?,loaded:None,loading:None,room:None,client:None,sync:Syncer::new(),last_chat:vec![],last_members:vec![]})}
+ fn status(&self,x:impl AsRef<OsStr>){self.gui.write(STATUS,x);}
+ fn close_room(&mut self){self.client.take();self.room.take();self.sync=Syncer::new();self.last_chat.clear();self.last_members.clear();self.gui.write(MEMBERS,"");self.gui.write(CHAT,"");if playing(){let _=play(false);}self.status("Disconnected");}
+ fn begin(&mut self,next:Action)->Result<(),String>{
+  if self.client.is_some(){return Err("Leave the current room before selecting media".into());}
+  let path=local_file(Path::new(&self.gui.read(PATH)))?;
+  if !matches!(next,Action::Choose){if let Some((p,_,_))=&self.loaded{if p==&path&&ready(){return self.activate(next);}}}
+  self.loaded=None;self.loading=None;gui::open(&path,false)?;
+  self.gui.write(PATH,path.as_os_str());let (tx,rx)=mpsc::channel();let p=path.clone();
+  thread::spawn(move||{let _=tx.send(hash(&p));});self.loading=Some(Loading{hashing:rx,started:Instant::now(),path,hash:None,next});
+  self.status("Opening video · SHA-256 verification...");Ok(())
+ }
+ fn activate(&mut self,action:Action)->Result<(),String>{
+  let Some((_,media,dur))=&self.loaded else{return Err("Choose a video first".into())};
+  let media=media.clone();let dur=*dur;
+  if matches!(action,Action::Choose){self.status("Video ready · create or join a room");return Ok(())}
+  let name=self.gui.read(NAME).to_string_lossy().trim().to_owned();if !text_ok(&name,24){return Err("Enter a display name (1–24 characters)".into())}
+  let inv=match action{
+   Action::Create=>{
+    let bind:SocketAddr=self.gui.read(ADDRESS).to_string_lossy().trim().parse().map_err(|_|"Use a numeric IP:port, for example 127.0.0.1:39652")?;
+    let s=server::start(bind).map_err(|e|format!("Create room: {e}"))?;
+    self.gui.write(INVITE,s.guest.encode());let invite=s.host.clone();self.room=Some(s);invite
+   },
+   Action::Join=>Invite::parse(&self.gui.read(INVITE).to_string_lossy())?,
+   _=>unreachable!()
+  };
+  self.client=Some(client::connect(inv,name,media,dur));self.sync=Syncer::new();self.status("Connecting with TLS...");Ok(())
+ }
+ fn load_tick(&mut self)->Result<(),String>{
+  let Some(x)=&mut self.loading else{return Ok(())};
+  gui::check()?;if x.hash.is_none(){match x.hashing.try_recv(){Ok(result)=>x.hash=Some(result?),Err(TryRecvError::Empty)=>{},Err(_)=>return Err("File hash interrupted".into())}}
+  if x.started.elapsed()>Duration::from_secs(30)&&!ready(){return Err("Video not playable within 30 seconds".into())}
+  if ready()&&dur()>0&&x.hash.is_some(){let x=self.loading.take().unwrap();gui::fit();self.loaded=Some((x.path,x.hash.unwrap(),dur()));self.activate(x.next)?;}
+  Ok(())
+ }
+ fn send(&self,m:Request){if let Some(c)=&self.client{if c.connected.load(Ordering::Relaxed){let _=c.tx.try_send(m);}}}
+ fn command(&mut self,e:i32)->Result<(),String>{
+  match e{
+   BROWSE=>self.begin(Action::Choose)?,CREATE=>self.begin(Action::Create)?,JOIN=>self.begin(Action::Join)?,LEAVE=>self.close_room(),
+   PLAY|BACK|FWD|SEEK=>{
+    let p=pos();let d=dur();
+    let q=match e{BACK=>p.saturating_sub(10_000),FWD=>p.saturating_add(10_000).min(d),SEEK=>self.gui.seek_value().saturating_mul(d)/1000,_=>p};
+    self.send(Request::Set{pos:q,play:if e==PLAY{!playing()}else{playing()}})
+   }
+   SEND=>{let s=self.gui.read(MESSAGE).to_string_lossy().trim().to_owned();if text_ok(&s,180){self.send(Request::Say{text:s});self.gui.write(MESSAGE,"");}}
+   _=>{}
+  }Ok(())
+ }
+ fn tick(&mut self)->Result<(),String>{
+  if self.loading.is_some(){if let Err(e)=self.load_tick(){self.loading=None;self.loaded=None;gui::close();return Err(e)}}
+  let mut active=false;let mut authority=false;
+  if let Some(c)=&self.client{
+   let v=c.view.lock().unwrap().clone();active=v.role.is_some();authority=v.role==Some(true);self.status(&v.status);
+   if let Some(s)=&v.snapshot{
+    if s.members!=self.last_members{let t=s.members.iter().map(|p|format!("{}  {}",if p.host{"[Host]"}else{"[Viewer]"},p.name)).collect::<Vec<_>>().join("\r\n");self.gui.write(MEMBERS,t);self.last_members=s.members.clone();}
+    if s.chat!=self.last_chat{let t=s.chat.iter().map(|l|format!("{}: {}",l.name,l.text)).collect::<Vec<_>>().join("\r\n\r\n");self.gui.write(CHAT,t);self.last_chat=s.chat.clone();}
+   }
+   self.sync.adjust(v.snapshot.as_ref(),v.generation)?;
+  }
+  self.gui.enable(CREATE,self.client.is_none()&&self.loading.is_none());self.gui.enable(JOIN,self.client.is_none()&&self.loading.is_none());
+  self.gui.enable(BROWSE,self.client.is_none()&&self.loading.is_none());self.gui.enable(LEAVE,self.client.is_some());
+  for id in [PLAY,BACK,FWD,SEEK]{self.gui.enable(id,authority&&active);}self.gui.enable(SEND,active);
+  self.gui.write(PLAY,if playing(){"Pause"}else{"Play"});let d=dur();let p=pos();self.gui.progress(p,d);self.gui.write(TIME,format!("{}  /  {}",stamp(p),stamp(d)));
+  Ok(())
+ }
+ fn run(&mut self){
+  loop{let cmd=self.gui.pump();if cmd<0{break}if cmd>0{if let Err(e)=self.command(cmd){self.status(e);}}
+   if let Err(e)=self.tick(){self.close_room();self.status(e);}
+   self.gui.wait(if self.client.is_some()||self.loading.is_some(){45}else{180});
+  }
+  self.close_room();
+ }
+}
+fn stamp(ms:u64)->String{let s=ms/1000;format!("{:02}:{:02}",s/60,s%60)}
+fn serve(bind:&str,output:Option<&Path>)->Result<(),String>{
+ let s=server::start(bind.parse().map_err(|_|"Use numeric IP:port")?)?;
+ if let Some(path)=output{fs::write(path,format!("{}\n{}\n",s.host.encode(),s.guest.encode())).map_err(err)?;}
+ else{println!("Rave-Rust server\nHOST (private — do not share):\n{}\n\nGUEST invitation:\n{}\n\nPress Ctrl+C to stop.",s.host.encode(),s.guest.encode());}
+ loop{thread::sleep(Duration::from_secs(1));}
+}
+fn automation(mode:&str,invfile:&Path,file:&Path)->Result<(),String>{
+ let pair=fs::read_to_string(invfile).map_err(err)?;let h=mode=="host";let line=pair.lines().nth(if h{0}else{1}).ok_or("No invitation")?;
+ let inv=Invite::parse(line)?;let path=local_file(file)?;let id=hash(&path)?;
+ let g=Gui::new(true)?;gui::open(&path,true)?;let init=Instant::now();
+ while !ready()||dur()==0{g.pump();gui::check()?;if init.elapsed()>Duration::from_secs(12){return Err("Media init timed out".into())}g.wait(30)}
+ gui::fit();let c=client::connect(inv,if h{"SmokeHost".into()}else{"SmokeGuest".into()},id,dur());let mut sync=Syncer::new();
+ let start=Instant::now();let mut demo=None;let mut stage=0;let mut seen=0u8;let mut reconnect=false;let mut latest_gen=0;let mut samples=Vec::new();let mut chat_seen=false;let mut peers=false;let mut paused=false;let mut max_frames=0i64;
+ loop{
+  g.pump();gui::check()?;max_frames=max_frames.max(gui::frames());if start.elapsed()>Duration::from_secs(26){return Err(format!("Smoke timeout {mode}: stage={stage} states={seen:06b} generation={latest_gen} peers={peers} chat={chat_seen} paused={paused}"));}
+  let v=c.view.lock().unwrap().clone();sync.adjust(v.snapshot.as_ref(),v.generation)?;latest_gen=latest_gen.max(v.generation);
+  if let Some(s)=&v.snapshot{
+   if s.members.len()==2{peers=true;if demo.is_none(){demo=Some(Instant::now());}}
+   if s.chat.iter().any(|l|l.text=="Hello from guest"){chat_seen=true;}
+   if s.rev<=5{seen|=1<<s.rev;}
+   if h{
+    if let Some(t)=demo{let age=t.elapsed().as_millis();
+     let command=match stage{0 if age>200=>Some(Request::Set{pos:0,play:true}),1 if age>1800=>Some(Request::Set{pos:6000,play:true}),
+     2 if age>3200=>Some(Request::Set{pos:pos(),play:false}),3 if age>4600=>Some(Request::Set{pos:pos(),play:true}),4 if age>6500=>Some(Request::Set{pos:pos(),play:false}),_=>None};
+     if let Some(m)=command{c.tx.try_send(m).map_err(err)?;stage+=1;}
+     if age>9300&&stage==5&&chat_seen&&peers{if max_frames<=0{return Err("Host reported no rendered frames".into())}println!("PASS host: 5 commands, viewer chat, {} max rendered frames (may reset on seek)",max_frames);return Ok(())}
+    }
+   }else{
+    if let Some(t)=demo{
+     let age=t.elapsed().as_millis();if age>600&&stage==0{c.tx.try_send(Request::Say{text:"Hello from guest".into()}).map_err(err)?;stage=1;}
+     if age>3400&&!reconnect&&s.rev>=3{c.tx.try_send(Request::Bye).map_err(err)?;reconnect=true;}
+     if s.play&&sync.fix.elapsed()>Duration::from_millis(300)&&sync.transition.elapsed()>Duration::from_millis(600)&&!gui::seeking(){samples.push(pos().abs_diff(s.target()));}
+     if s.rev>=5&&!s.play&&pos()>6000&&pos().abs_diff(s.target())<180{paused=true;}
+     if paused&&peers&&chat_seen&&latest_gen>=2&&samples.len()>=10{
+      samples.sort();let p95=samples[(samples.len()*95).div_ceil(100)-1];
+      if max_frames<=0{return Err("Guest reported no rendered frames".into())}println!("PASS guest: SHA-256, TLS room, chat, reconnect generation={latest_gen}, states={seen:06b}, final pause at {} ms; samples={} p95={} ms; rendered frames={}",pos(),samples.len(),p95,max_frames);return Ok(())
+     }
+    }
+   }
+  }
+  g.wait(35);
+ }
+}
+fn verify_security(invfile:&Path,file:&Path)->Result<(),String>{
+ let pair=fs::read_to_string(invfile).map_err(err)?;let g=Invite::parse(pair.lines().nth(1).ok_or("Missing guest invite")?)?;let h=hash(&local_file(file)?)?;
+ for (mut i,media,expect) in [(g.clone(), "0".repeat(64),"Video differs"),(g.clone(),h,"Invalid invitation")]{
+  if expect=="Invalid invitation"{i.token=protocol::secret();}
+  let c=client::connect(i,"Probe".into(),media,12000);let until=Instant::now()+Duration::from_secs(5);
+  loop{let status=c.view.lock().unwrap().status.clone();if status.contains(expect){println!("PASS {expect}");break}if Instant::now()>until{return Err(format!("Security probe: unexpected {status}"))}thread::sleep(Duration::from_millis(50))}
+ }
+ Ok(())
+}
+fn run()->Result<(),String>{
+ let args:Vec<_>=env::args_os().collect();
+ match args.get(1).and_then(|x|x.to_str()){
+  None=>App::new(false)?.run(),
+  Some("--ui-smoke") if args.len()==3=>return ui_smoke(Path::new(&args[2])), Some("--server") if args.len()==3=>return serve(&args[2].to_string_lossy(),None),
+  Some("--test-server") if args.len()==4=>return serve(&args[2].to_string_lossy(),Some(Path::new(&args[3]))),
+  Some("--automation") if args.len()==5=>return automation(&args[2].to_string_lossy(),Path::new(&args[3]),Path::new(&args[4])),
+  Some("--security") if args.len()==4=>return verify_security(Path::new(&args[2]),Path::new(&args[3])),
+  _=>return Err("Usage: Rave-Rust.exe [--server IP:port]".into())
+ }Ok(())
+}
+fn main(){if let Err(e)=run(){let _=writeln!(std::io::stderr(),"{e}");std::process::exit(1)}}
+
+
+fn ui_smoke(file:&Path)->Result<(),String>{
+ let mut app=App::new(true)?;app.gui.write(PATH,file.as_os_str());app.gui.write(NAME,"UI smoke");app.gui.write(ADDRESS,"127.0.0.1:0");
+ gui::click(CREATE);let mut step=0;let since=Instant::now();
+ loop{
+  let e=app.gui.pump();if e<0{return Err("UI closed unexpectedly".into())}
+  if e>0{app.command(e)?;}app.tick()?;
+  if since.elapsed()>Duration::from_secs(14){return Err(format!("UI timeout at phase {step}: {:?}",app.gui.read(STATUS)))}
+  if step==0 {
+   if app.gui.read(MEMBERS).to_string_lossy().contains("UI smoke") && Invite::parse(&app.gui.read(INVITE).to_string_lossy()).is_ok(){
+    gui::click(PLAY);step=1;
+   }
+  }else if step==1&&gui::playing()&&gui::pos()>250{
+   gui::click(LEAVE);step=2;
+  }else if step==2&&app.client.is_none()&&app.gui.read(MEMBERS).is_empty(){
+   println!("PASS GUI event path: Create native room, rendered member, Play, Leave");return Ok(())
+  }
+  app.gui.wait(35)
+ }
+}

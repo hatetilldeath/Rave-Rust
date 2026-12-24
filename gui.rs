@@ -1,0 +1,41 @@
+use std::{ffi::{OsStr,OsString},os::windows::ffi::{OsStrExt,OsStringExt}};
+use std::path::Path;
+pub const PATH:i32=10;pub const NAME:i32=11;pub const ADDRESS:i32=12;pub const INVITE:i32=13;pub const MESSAGE:i32=14;pub const STATUS:i32=15;
+pub const MEMBERS:i32=16;pub const CHAT:i32=17;pub const TIME:i32=18;pub const BROWSE:i32=101;pub const CREATE:i32=102;pub const JOIN:i32=103;
+pub const LEAVE:i32=104;pub const PLAY:i32=106;pub const BACK:i32=107;pub const FWD:i32=108;pub const SEND:i32=109;pub const SEEK:i32=110;
+extern "C" {
+ fn gui_open(hidden:i32)->i32;fn gui_surface()->*mut std::ffi::c_void;fn gui_pump()->i32;fn gui_wait(ms:u32);
+ fn gui_read(id:i32,out:*mut u16,n:i32)->i32;fn gui_write(id:i32,text:*const u16);fn gui_enable(id:i32,yes:i32);
+ fn gui_progress(v:i32);fn gui_seek()->i32;fn gui_close();
+ fn open_media(hwnd:*mut std::ffi::c_void,path:*const u16,mute:i32)->i32;fn close_media();fn media_ready()->i32;
+ fn media_error()->i32;fn media_pos()->f64;fn media_dur()->f64;fn media_playing()->i32;fn media_play(p:i32)->i32;fn media_seek(p:f64)->i32;fn media_frames()->i64; fn fit_media(); fn media_rate(n:f64)->i32; fn media_seeking()->i32; fn gui_click(id:i32);
+}
+fn wide(s:&OsStr)->Vec<u16>{s.encode_wide().chain(Some(0)).collect()}
+fn hr(x:i32,what:&str)->Result<(),String>{if x<0{Err(format!("{what}: HRESULT 0x{:08x}",x as u32))}else{Ok(())}}
+pub struct Gui;
+impl Gui{
+ pub fn new(hidden:bool)->Result<Self,String>{let g=Self;hr(unsafe{gui_open(hidden as i32)},"Window creation")?;Ok(g)}
+ pub fn read(&self,id:i32)->OsString{let mut b=vec![0u16;14002];let n=unsafe{gui_read(id,b.as_mut_ptr(),b.len() as i32)};OsString::from_wide(&b[..n.max(0) as usize])}
+ pub fn write(&self,id:i32,s:impl AsRef<OsStr>){let b=wide(s.as_ref());unsafe{gui_write(id,b.as_ptr())}}
+ pub fn enable(&self,id:i32,yes:bool){unsafe{gui_enable(id,yes as i32)}}
+ pub fn progress(&self,p:u64,d:u64){unsafe{gui_progress((p.saturating_mul(1000)/d.max(1)).min(1000) as i32)}}
+ pub fn seek_value(&self)->u64{unsafe{gui_seek().max(0) as u64}}
+ pub fn pump(&self)->i32{unsafe{gui_pump()}}
+ pub fn wait(&self,ms:u32){unsafe{gui_wait(ms)}}
+}
+impl Drop for Gui{fn drop(&mut self){unsafe{close_media();gui_close()}}}
+pub fn open(path:&Path,hidden:bool)->Result<(),String>{let b=wide(path.as_os_str());hr(unsafe{open_media(gui_surface(),b.as_ptr(),hidden as i32)},"Open video")}
+pub fn close(){unsafe{close_media()}}
+pub fn ready()->bool{unsafe{media_ready()!=0}}
+pub fn check()->Result<(),String>{hr(unsafe{media_error()},"Playback")}
+fn ms(v:f64)->u64{if v.is_finite()&&v>=0.{(v*1000.).round() as u64}else{0}}
+pub fn pos()->u64{ms(unsafe{media_pos()})}
+pub fn dur()->u64{ms(unsafe{media_dur()})}
+pub fn playing()->bool{unsafe{media_playing()!=0}}
+pub fn play(p:bool)->Result<(),String>{hr(unsafe{media_play(p as i32)},"Play/Pause")}
+pub fn seek(p:u64)->Result<(),String>{hr(unsafe{media_seek(p as f64/1000.)},"Seek")}
+pub fn frames()->i64{unsafe{media_frames()}}
+
+pub fn fit(){unsafe{fit_media()}} pub fn rate(n:f64){let _=unsafe{media_rate(n)};}
+
+pub fn seeking()->bool{unsafe{media_seeking()!=0}} pub fn click(id:i32){unsafe{gui_click(id)}}

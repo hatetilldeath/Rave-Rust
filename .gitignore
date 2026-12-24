@@ -1,0 +1,15 @@
+/target/
+/local-identity/
+/run-*/
+/test-pattern.mp4
+/Rave-Rust.exe
+/*.obj
+/*.lib
+/*.pdb
+/*.zip
+*.der
+*.pem
+*.key
+*.pfx
+ephemeral-invites.txt
+/identity.ps1
