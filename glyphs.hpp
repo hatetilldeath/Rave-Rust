@@ -8,7 +8,7 @@
 
 namespace rave_glyph {
 enum class Glyph {
-    Menu, Back, Close, Plus, Search, Local, Globe, Link, Sidebar, Chat,
+    Menu, Back, Close, Plus, Search, Local, Folder, Drop, Globe, Link, Sidebar, Chat,
     Lock, Send, Play, Pause, Volume, Mute, SkipBack, SkipForward, Fullscreen,
     ChevronDown, ChevronUp, ChevronRight, Minimize, Maximize, Restore
 };
@@ -55,6 +55,11 @@ inline void draw(Gdiplus::Graphics& g, Glyph id, float cx, float cy, float s, Gd
         a.ellipse(10,10,6.5f,6.5f); a.move(15,15); a.l(21,21); break;
     case Glyph::Local:
         a.rect(3,5.5f,18,13,3); f.move(10,8.5f); f.l(15.5f,12); f.l(10,15.5f); f.close(); break;
+    case Glyph::Folder:
+        a.move(3,7);a.l(10,7);a.l(12,9);a.l(21,9);a.l(21,19);a.l(3,19);a.close();break;
+    case Glyph::Drop:
+        a.rect(4.5f,7.5f,15,12.5f,2);a.move(12,3.5f);a.l(12,15);
+        a.move(8.5f,11.5f);a.l(12,15);a.l(15.5f,11.5f);break;
     case Glyph::Globe:
         a.ellipse(12,12,8.5f,8.5f); a.ellipse(12,12,3.8f,8.5f); a.move(3.5f,12); a.l(20.5f,12); break;
     case Glyph::Link:

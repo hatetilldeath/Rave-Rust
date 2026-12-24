@@ -44,6 +44,8 @@ extern "C" {
     fn gui_open_official(url: *const u16) -> i32;
     fn gui_screen(page: i32);
     fn gui_page() -> i32;
+    fn gui_home_selection() -> i32;
+    fn gui_home_create_selection() -> i32;
     fn gui_join_mode(mode: i32);
     fn gui_room_status(kind: i32);
     fn gui_chat_update(display: *const u16, data: *const u16);
@@ -284,6 +286,13 @@ pub fn open_official(url: &str) -> Result<(), String> {
     } else {
         Err("Не удалось передать ссылку системному обработчику.".into())
     }
+}
+
+pub fn home_create_selection() -> i32 {
+    unsafe { gui_home_create_selection() }
+}
+pub fn home_selection() -> i32 {
+    unsafe { gui_home_selection() }
 }
 
 pub fn page() -> i32 {

@@ -505,8 +505,21 @@ impl App {
                 self.status("Файл выбран. Укажите имя и создайте комнату.");
             }
             HOME_NEW => {
-                self.gui.screen(1);
-                self.status("");
+                // Library selection is inert; only this explicit Create action
+                // opens the setup with the chosen real source, never plays it.
+                match gui::home_create_selection() {
+                    HOME_SAMPLE => return self.command(HOME_SAMPLE),
+                    HOME_RECENT => {
+                        let path = std::path::PathBuf::from(self.gui.read(RECENT));
+                        if !path.is_file() {
+                            return Err(
+                                "Файл больше не доступен. Выберите видео с компьютера.".into()
+                            );
+                        }
+                        return self.command(HOME_RECENT);
+                    }
+                    _ => return Err("Сначала выберите видео.".into()),
+                }
             }
             HOME_RECENT => {
                 self.gui.write(PATH, self.gui.read(RECENT));
@@ -560,7 +573,7 @@ impl App {
                 if gui::page() == 2 {
                     self.join_draft = self.gui.read(INVITE).to_string_lossy().into_owned();
                 }
-                if self.loading.is_some() {
+                if self.loading.is_some() || self.loaded.is_some() {
                     self.loading = None;
                     self.loaded = None;
                     gui::close();
@@ -1171,16 +1184,51 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
         return Err("File drop automatically started media or room".into());
     }
     app.command(CANCEL)?;
-    app.gui.write(RECENT, "synthetic-recent-test.mp4");
-    app.gui.write(SEARCH, "synthetic-recent");
-    if !gui::shown(HOME_RECENT) || gui::shown(HOME_SAMPLE) || gui::control_y(HOME_RECENT) != 155 {
-        return Err("Recent-only result must occupy the first visible slot".into());
+    app.gui.write(RECENT, &fixture);
+    let recent_name = Path::new(&fixture)
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy();
+    app.gui.write(SEARCH, recent_name.as_ref());
+    if !gui::shown(HOME_RECENT)
+        || gui::shown(HOME_SAMPLE)
+        || gui::control_y(HOME_RECENT) != 309
+        || gui::home_selection() != HOME_RECENT
+    {
+        return Err("Recent-only result must occupy the first visible library slot".into());
     }
+    gui::click(HOME_RECENT);
+    if app.gui.pump() != 0 || gui::page() != 0 || app.loading.is_some() || app.session.is_some() {
+        return Err("Library selection must not open media or switch page".into());
+    }
+    gui::click(HOME_NEW);
+    // A later selection/filter in the same message pump cannot change the
+    // media that was selected at the explicit Create press.
+    app.gui.write(SEARCH, "Ночной берег");
+    if gui::home_selection() != HOME_SAMPLE || app.gui.pump() != HOME_NEW {
+        return Err("Selected Create action unavailable".into());
+    }
+    app.command(HOME_NEW)?;
+    if gui::page() != 1 || app.gui.read(PATH).to_string_lossy() != fixture || app.loaded.is_some() {
+        return Err("Selected Create did not prefill exact source".into());
+    }
+    app.command(CANCEL)?;
     app.gui.write(RECENT, "");
     app.gui.write(SEARCH, "");
-    if !gui::shown(HOME_INVITE_CTA) {
-        return Err("Lobby invitation CTA is not visible".into());
+    if !gui::shown(HOME_JOIN) || gui::home_selection() != HOME_SAMPLE {
+        return Err("Lobby source rail or demo selection missing".into());
     }
+    app.gui.write(SEARCH, "no matching fixture");
+    if app.gui.enabled(HOME_NEW) || gui::home_selection() != 0 {
+        return Err("No-result library incorrectly enables Create".into());
+    }
+    gui::click(SEARCH_CLEAR);
+    if !app.gui.enabled(HOME_NEW) || gui::home_selection() != HOME_SAMPLE {
+        return Err("Clear restores valid selected media".into());
+    }
+    println!(
+        "PASS inert library selection, exact selected Create, no-result disabled and restoration"
+    );
     gui::click(HOME_JOIN);
     let e = app.gui.pump();
     if e != HOME_JOIN {
@@ -1503,6 +1551,48 @@ fn review(file: &Path, folder: &Path, size: (i32, i32)) -> Result<(), String> {
     }
     gui::test_hover(0);
     gui::test_motion_mode(-1);
+    // Demonstrate the real library with a successfully opened, authorized
+    // silent local fixture; this is not fabricated recent content.
+    let recent = file.with_file_name("test-pattern.mp4");
+    if recent.is_file() {
+        app.gui.screen(1);
+        app.gui.write(PATH, recent.as_os_str());
+        app.begin(Action::Choose)?;
+        let since = Instant::now();
+        while app.loading.is_some() {
+            app.tick()?;
+            if since.elapsed() > Duration::from_secs(8) {
+                return Err("Recent fixture prepare timeout".into());
+            }
+            app.gui.wait(25);
+            app.gui.pump();
+        }
+        if app.loaded.is_none() {
+            return Err("Recent fixture could not be loaded".into());
+        }
+        app.command(CANCEL)?;
+        if ready() || app.loaded.is_some() || !gui::shown(HOME_RECENT) {
+            return Err(
+                "Cancel after choosing must release decoder and reveal actual recent".into(),
+            );
+        }
+        gui::click(HOME_RECENT);
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_millis(250) {
+            app.gui.wait(15);
+            app.gui.pump();
+        }
+        app.gui.capture(&folder.join("lobby-recent.png"))?;
+        app.gui.write(SEARCH, "non-matching-fixture");
+        app.gui.capture(&folder.join("lobby-empty.png"))?;
+        if app.gui.enabled(HOME_NEW) {
+            return Err("Empty search incorrectly enables Create".into());
+        }
+        gui::click(SEARCH_CLEAR);
+        app.gui.write(RECENT, "");
+        app.gui.pump();
+        println!("PASS successful recent and decoder release, cache-only preview/empty search");
+    }
     app.command(HOME_JOIN)?;
     app.gui.pump();
     app.gui.capture(&folder.join("join-empty.png"))?;

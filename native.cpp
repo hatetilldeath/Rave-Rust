@@ -29,11 +29,11 @@ extern "C" int media_muted_value();
 static HWND wnd=nullptr,video=nullptr;static HINSTANCE instance=nullptr;static HFONT font=nullptr;
 static HBRUSH fieldBrush=nullptr,blackBrush=nullptr,searchBrush=nullptr;static bool closed=false,com=false,advanced=false,membersOpen=false;
 static ULONG_PTR gdiToken=0;static Image* sampleArt=nullptr;static std::wstring demoFile;
-static std::deque<int> events,seekEvents;static int dispatchedSeek=0,seekIntent=-1,actualSlider=0;static bool setupLoading=false;
+static std::deque<int> events,seekEvents,homeCreateEvents;static int dispatchedHome=0,dispatchedSeek=0,seekIntent=-1,actualSlider=0;static bool setupLoading=false;
 enum ID{PATH=10,NAME=11,ADDRESS=12,INVITE=13,MESSAGE=14,STATUS=15,MEMBERS=16,CHAT=17,TIME=18,
  BROWSE=101,CREATE=102,JOIN=103,LEAVE=104,COPY=105,PLAY=106,BACK=107,FWD=108,SEND=109,SEEK=110,
  HOME_NEW=120,HOME_JOIN=121,HOME_SAMPLE=122,LOCAL=123,ADVANCED=124,CANCEL=125,MEMBER_TOGGLE=126,MUTE=127,FULL=128,MENU=129,WIN_MIN=130,WIN_MAX=131,WIN_CLOSE=132,HOME_RECENT=133,MODE_PC=134,MODE_LAN=135,DIRECT_URL=136,OPEN_OFFICIAL=137,HOME_INVITE_CTA=138,CHAT_BOTTOM=139,CHAT_TAB=140,INVITE_CHANGED=141,CHAT_VIS=142,VOLUME=143,SEARCH_CLEAR=144,HOME_DROP=145,SEARCH=19,RECENT=20};
-static HWND ctrl[150]={};
+static HWND ctrl[150]={};static int homeSelected=HOME_SAMPLE;static Image* recentArt=nullptr;static std::wstring recentArtKey;static std::atomic<unsigned> recentArtGeneration{0};static std::atomic<bool> recentArtBusy{false};static const UINT RECENT_ART_READY=WM_APP+78;
 static std::wstring str(int id);
 static int screen=0,hovered=0,slider=0,joinMode=0,roomStatusKind=0;static bool dragging=false,fullScreen=false;static WINDOWPLACEMENT restorePlace{sizeof(WINDOWPLACEMENT)};static LONG_PTR restoreStyle=0;static std::wstring trim(std::wstring);
 static RECT roomChat{},playerViewport{},videoFit{};
@@ -53,7 +53,7 @@ static std::wstring anchorId;
 struct ChatRow{std::wstring id,name,msg;int y=0,height=0;};
 static std::vector<ChatRow> chatRows;
 static std::vector<std::wstring> split(const std::wstring&,const std::wstring&);
-static int sideWidth(int w){return fullScreen||!chatVisible?0:std::clamp(w*31/100,285,370);}
+static int sideWidth(int w){return fullScreen||!chatVisible?0:std::clamp((w*28+50)/100,285,350);}
 static int viewHeight(){return std::max(0,(int)(roomChat.bottom-roomChat.top));}
 static bool viewingChat(){return screen==3&&chatVisible&&!membersOpen&&!fullScreen&&wnd&&!IsIconic(wnd);}
 static int maxChatOffset(){return std::max(0,chatTotal-viewHeight());}
@@ -85,7 +85,7 @@ static std::wstring timeLabel(uint64_t ms){
  else swprintf_s(b,L"%02llu:%02llu",(unsigned long long)(sec/60),(unsigned long long)(sec%60));
  return b;
 }
-static const COLORREF normalEdit=RGB(42,43,53),normalSearch=RGB(61,56,79),normalMessage=RGB(40,42,51);
+static const COLORREF normalEdit=RGB(36,39,42),normalSearch=RGB(36,39,42),normalMessage=RGB(36,39,42);
 static COLORREF editColor=normalEdit,searchColor=normalSearch,messageColor=normalMessage;
 static HBRUSH messageBrush=nullptr;
 static ambient::Palette roomPalette=ambient::neutral();
@@ -104,17 +104,17 @@ static Motion motion[150];static bool systemMotion=true,highContrast=false,motio
 static int motionOverride=-1,contrastOverride=-1;
 static const UINT_PTR MOTION_TIMER=404;
 static bool motionEnabled(){return !highContrast&&(motionOverride>=0?motionOverride==1:systemMotion);}
-static Color focusAccent(bool bright=false){return highContrast?sysColor(COLOR_HIGHLIGHT):bright?Color(255,89,94,168):lavender;}
+static Color focusAccent(bool bright=false){return highContrast?sysColor(COLOR_HIGHLIGHT):bright?Color(255,72,91,121):lavender;}
 static Color surfaceColor(Color normal,int role=COLOR_WINDOW){return highContrast?sysColor(role):normal;}
 static void updatePalette(){
- white=surfaceColor(screen==3?ambient::rgb(0xF7F7FA):Color(255,246,244,248),COLOR_WINDOWTEXT);
- muted=surfaceColor(screen==3?roomPalette.secondary:Color(255,183,178,193),COLOR_WINDOWTEXT);
- soft=surfaceColor(Color(255,151,149,164),COLOR_GRAYTEXT);ink=surfaceColor(Color(255,23,21,30),COLOR_HIGHLIGHTTEXT);
- lavender=surfaceColor(screen==3?roomPalette.accent:Color(255,201,198,250),COLOR_HIGHLIGHT);panel=surfaceColor(Color(255,42,43,53),COLOR_WINDOW);border=surfaceColor(Color(255,64,64,78),COLOR_WINDOWTEXT);night=surfaceColor(Color(255,8,9,12),COLOR_WINDOW);green=surfaceColor(ambient::rgb(0x83D7BB),COLOR_WINDOWTEXT);
+ white=surfaceColor(ambient::rgb(0xF0F1F3),COLOR_WINDOWTEXT);
+ muted=surfaceColor(ambient::rgb(0xB4BBC5),COLOR_WINDOWTEXT);
+ soft=surfaceColor(ambient::rgb(0x858D97),COLOR_GRAYTEXT);ink=surfaceColor(ambient::rgb(0x121416),COLOR_HIGHLIGHTTEXT);
+ lavender=surfaceColor(ambient::rgb(0xAEBFD9),COLOR_HIGHLIGHT);panel=surfaceColor(ambient::rgb(0x24272A),COLOR_WINDOW);border=surfaceColor(ambient::rgb(0x383D43),COLOR_WINDOWTEXT);night=surfaceColor(ambient::rgb(0x111315),COLOR_WINDOW);green=surfaceColor(ambient::rgb(0x83D7BB),COLOR_WINDOWTEXT);
  auto swapBrush=[](HBRUSH& brush,COLORREF color){HBRUSH next=CreateSolidBrush(color);if(next){HBRUSH old=brush;brush=next;if(old)DeleteObject(old);}};
- editColor=highContrast?GetSysColor(COLOR_WINDOW):normalEdit;searchColor=highContrast?GetSysColor(COLOR_WINDOW):normalSearch;messageColor=highContrast?GetSysColor(COLOR_WINDOW):screen==3?roomPalette.composer.ToCOLORREF():normalMessage;
+ editColor=highContrast?GetSysColor(COLOR_WINDOW):normalEdit;searchColor=highContrast?GetSysColor(COLOR_WINDOW):normalSearch;messageColor=highContrast?GetSysColor(COLOR_WINDOW):normalMessage;
  swapBrush(fieldBrush,editColor);swapBrush(searchBrush,searchColor);swapBrush(messageBrush,messageColor);
- if(seekTip){SendMessageW(seekTip,TTM_SETTIPBKCOLOR,highContrast?GetSysColor(COLOR_INFOBK):RGB(37,39,47),0);SendMessageW(seekTip,TTM_SETTIPTEXTCOLOR,highContrast?GetSysColor(COLOR_INFOTEXT):RGB(246,246,249),0);}
+ if(seekTip){SendMessageW(seekTip,TTM_SETTIPBKCOLOR,highContrast?GetSysColor(COLOR_INFOBK):RGB(37,39,42),0);SendMessageW(seekTip,TTM_SETTIPTEXTCOLOR,highContrast?GetSysColor(COLOR_INFOTEXT):RGB(240,241,243),0);}
 }
 static void applyAmbient(const ambient::Palette& p){
  roomPalette=p;updatePalette();
@@ -222,7 +222,7 @@ static void updateMotion(){
  if(!active&&motionTimer){KillTimer(wnd,MOTION_TIMER);motionTimer=false;}
 }
 
-static void queue(int id){if(id==INVITE_CHANGED&&std::find(events.begin(),events.end(),id)!=events.end())return;if(events.size()<32){events.push_back(id);if(id==SEEK)seekEvents.push_back(slider);}}
+static void queue(int id){if(id==INVITE_CHANGED&&std::find(events.begin(),events.end(),id)!=events.end())return;if(events.size()<32){events.push_back(id);if(id==SEEK)seekEvents.push_back(slider);if(id==HOME_NEW)homeCreateEvents.push_back(homeSelected);}}
 static std::wstring str(int id){if(id<0||id>=150||!ctrl[id])return L"";int n=GetWindowTextLengthW(ctrl[id]);std::wstring s(n+1,L'\0');GetWindowTextW(ctrl[id],s.data(),n+1);s.resize(n);return s;}
 static void refresh(){if(wnd)InvalidateRect(wnd,nullptr,FALSE);}
 static std::wstring lower(std::wstring v){std::transform(v.begin(),v.end(),v.begin(),[](wchar_t c){return (wchar_t)std::towlower(c);});return v;}
@@ -231,16 +231,51 @@ static std::wstring mediaTitle(std::wstring v){
  auto cut=v.find_last_of(L"\\/");if(cut!=std::wstring::npos)v=v.substr(cut+1);
  return v.empty()?L"Видео":v;
 }
-struct HomeLayout{int rail,main,cols,itemW,nextY;std::vector<int> items;};
+struct HomeLayout{int rail,gutter,main,ctaW;std::vector<int> items;};
 static HomeLayout homeLayout(int W){
- HomeLayout h{};h.rail=std::clamp(W*15/100,150,200);h.main=W-h.rail;h.cols=h.main>=700?2:1;
- h.itemW=(h.main-28-(h.cols-1)*10)/h.cols;
+ HomeLayout h{};h.rail=std::clamp((W*216+500)/1000,190,250);h.gutter=W<900?20:24;h.main=W-h.rail;h.ctaW=W<900?176:198;
  auto q=lower(trim(str(SEARCH))),recent=trim(str(RECENT));
  if(!recent.empty()&&lower(mediaTitle(recent))!=L"watch-demo.mp4"&&(q.empty()||lower(mediaTitle(recent)).find(q)!=std::wstring::npos))h.items.push_back(HOME_RECENT);
- if(q.empty()||std::wstring(L"ночной берег демонстрационный ролик локальное видео").find(q)!=std::wstring::npos)h.items.push_back(HOME_SAMPLE);
- int rows=(int(h.items.size())+h.cols-1)/h.cols;
- h.nextY=rows?155+rows*90+(rows-1)*10+27:224;
+ if(q.empty()||std::wstring(L"Ночной берег демонстрационное видео локальное видео").find(q)!=std::wstring::npos)h.items.push_back(HOME_SAMPLE);
  return h;
+}
+static bool localFileAvailable(const std::wstring& path,bool fixedOnly=false){
+ if(path.size()<4||path.size()>3500||path[1]!=L':'||(path[2]!=L'\\'&&path[2]!=L'/'))return false;
+ wchar_t drive[4]={path[0],L':',L'\\',0};UINT type=GetDriveTypeW(drive);if(type!=DRIVE_FIXED&&(fixedOnly||(type!=DRIVE_REMOVABLE&&type!=DRIVE_CDROM)))return false;
+ DWORD attr=GetFileAttributesW(path.c_str());return attr!=INVALID_FILE_ATTRIBUTES&&!(attr&FILE_ATTRIBUTE_DIRECTORY);
+}
+static void clearRecentArt(){recentArtGeneration.fetch_add(1);if(recentArt){delete recentArt;recentArt=nullptr;}recentArtKey.clear();}
+static void requestRecentArt(){
+ if(homeSelected!=HOME_RECENT||screen!=0)return;
+ auto path=str(RECENT);if(path==recentArtKey)return;
+ if(recentArtBusy.exchange(true))return;
+ clearRecentArt();recentArtKey=path;
+ if(!localFileAvailable(path,true)){recentArtBusy.store(false);return;}
+ unsigned generation=recentArtGeneration.load();HWND target=wnd;
+ try{std::thread([path=std::move(path),generation,target](){
+  HBITMAP thumb=nullptr;HRESULT hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+  if(SUCCEEDED(hr)){
+   IShellItemImageFactory* factory=nullptr;
+   if(SUCCEEDED(SHCreateItemFromParsingName(path.c_str(),nullptr,IID_PPV_ARGS(&factory)))){
+    SIZE req{320,180};if(FAILED(factory->GetImage(req,(SIIGBF)(SIIGBF_INCACHEONLY|SIIGBF_THUMBNAILONLY),&thumb))&&thumb){DeleteObject(thumb);thumb=nullptr;}
+    factory->Release();
+   }
+   CoUninitialize();
+  }
+  if(thumb){BITMAP info{};GetObjectW(thumb,sizeof(info),&info);
+   if(info.bmWidth<=0||info.bmHeight<=0||info.bmWidth>640||info.bmHeight>640||generation!=recentArtGeneration.load()){DeleteObject(thumb);thumb=nullptr;}
+  }
+  recentArtBusy.store(false);
+  if(!PostMessageW(target,RECENT_ART_READY,(WPARAM)generation,(LPARAM)thumb)&&thumb)DeleteObject(thumb);
+ }).detach();}catch(...){recentArtBusy.store(false);}
+}
+static bool homeItemAvailable(int id){
+ return id==HOME_SAMPLE?!demoFile.empty()&&GetFileAttributesW(demoFile.c_str())!=INVALID_FILE_ATTRIBUTES:id==HOME_RECENT&&localFileAvailable(str(RECENT));
+}
+static RectF containRect(float x,float y,float w,float h,float ar){
+ w=std::max(1.f,w);h=std::max(1.f,h);
+ float iw=w,ih=iw/ar;if(ih>h){ih=h;iw=ih*ar;}
+ return RectF(x+(w-iw)/2.f,y+(h-ih)/2.f,iw,ih);
 }
 static void roundpath(GraphicsPath& p,RectF a,float r){
  r=std::min(r,std::min(a.Width,a.Height)/2);float d=r*2;
@@ -249,25 +284,15 @@ static void roundpath(GraphicsPath& p,RectF a,float r){
 }
 static void rounded(Graphics& g,RectF a,float r,Color c){GraphicsPath p;roundpath(p,a,r);SolidBrush b(c);g.FillPath(&b,&p);}
 static void outline(Graphics& g,RectF a,float r,Color c,float n=1){GraphicsPath p;roundpath(p,a,r);Pen b(c,n);g.DrawPath(&b,&p);}
-// Local tinted material, never a backdrop capture/blur. A single clipped gradient
-// and hairline supply depth; flat semantic colors are used in High Contrast.
-static void material(Graphics& g,RectF a,float radius,Color top,Color bottom,Color edge=Color(44,224,219,240),bool selected=false){
+// B: all interaction surfaces are flat semantic graphite; tint only the video letterbox.
+static void material(Graphics& g,RectF a,float radius,Color top,Color /*bottom*/,Color edge=Color(0,0,0,0),bool selected=false){
  if(a.Width<=0||a.Height<=0)return;
  if(highContrast){rounded(g,a,radius,sysColor(selected?COLOR_HIGHLIGHT:COLOR_BTNFACE));outline(g,RectF(a.X+.5f,a.Y+.5f,std::max(1.f,a.Width-1),std::max(1.f,a.Height-1)),radius,sysColor(selected?COLOR_HIGHLIGHTTEXT:COLOR_BTNTEXT));return;}
- GraphicsPath path;roundpath(path,a,radius);LinearGradientBrush fill(PointF(a.X,a.Y),PointF(a.X,a.GetBottom()),top,bottom);g.FillPath(&fill,&path);
- if(edge.GetA()){
-  LinearGradientBrush light(PointF(a.X,a.Y),PointF(a.X,a.GetBottom()),edge,Color(edge.GetA()/4,edge.GetR(),edge.GetG(),edge.GetB()));Pen stroke(&light,1.f);g.DrawPath(&stroke,&path);
- }
+ rounded(g,a,radius,top);if(edge.GetA())outline(g,RectF(a.X+.5f,a.Y+.5f,a.Width-1,a.Height-1),radius,edge);
 }
 static void tinted(Graphics& g,RectF a,float radius,float hover,float press,bool selected=false){
- if(screen==3&&!highContrast){
-  Color top=blend(blend(roomPalette.controlTop,roomPalette.accent,hover*.14f),roomPalette.trayBottom,press*.32f);
-  Color bot=blend(blend(roomPalette.controlBottom,roomPalette.accent,hover*.10f),roomPalette.trayBottom,press*.4f);
-  material(g,a,radius,top,bot,blend(roomPalette.controlEdge,roomPalette.accent,hover*.35f),selected);return;
- }
- Color top=blend(blend(Color(196,29,28,41),Color(229,61,50,79),hover),Color(239,23,19,31),press);
- Color bot=blend(blend(Color(223,20,19,29),Color(239,38,32,49),hover),Color(247,17,15,24),press);
- material(g,a,radius,top,bot,Color((BYTE)std::clamp(43.f+52*hover,0.f,105.f),224,219,240),selected);
+ Color fill=blend(blend(ambient::rgb(0x24272A),ambient::rgb(0x303437),hover),ambient::rgb(0x373B40),press);
+ material(g,a,radius,fill,fill,ambient::rgb(0x383D43),selected);
 }
 static void box(Graphics& g,float x,float y,float w,float h,Color c){SolidBrush b(c);g.FillRectangle(&b,x,y,w,h);}
 static void line(Graphics& g,float x,float y,float x2,float y2,Color c,float n=1){Pen p(c,n);p.SetStartCap(LineCapRound);p.SetEndCap(LineCapRound);g.DrawLine(&p,x,y,x2,y2);}
@@ -286,13 +311,14 @@ using rave_glyph::Glyph;
 static void icon(Graphics& g,int id,float x,float y,float size,Color c){
  Glyph v=Glyph::Local;
  if(id==CREATE||id==HOME_NEW)v=Glyph::Plus;
+ else if(id==LOCAL)v=Glyph::Folder;
  else if(id==DIRECT_URL)v=Glyph::Globe;
  else if(id==HOME_JOIN||id==JOIN||id==COPY||id==HOME_INVITE_CTA)v=Glyph::Link;
  else if(id==BACK)v=Glyph::SkipBack;
  else if(id==FWD)v=Glyph::SkipForward;
  else if(id==PLAY)v=(str(PLAY).find(L"Пауза")!=std::wstring::npos||str(PLAY).find(L"Pause")!=std::wstring::npos)?Glyph::Pause:Glyph::Play;
- else if(id==CANCEL)v=Glyph::Back;
- else if(id==LEAVE||id==SEARCH_CLEAR)v=Glyph::Close;
+ else if(id==CANCEL||id==LEAVE)v=Glyph::Back;
+ else if(id==SEARCH_CLEAR)v=Glyph::Close;
  else if(id==SEND)v=Glyph::Send;
  else if(id==MENU)v=Glyph::Menu;
  else if(id==MUTE)v=(media_muted_value()||media_volume_value()==0)?Glyph::Mute:Glyph::Volume;
@@ -322,7 +348,7 @@ static LRESULT CALLBACK button_sub(HWND h,UINT m,WPARAM a,LPARAM b,UINT_PTR,DWOR
 static LRESULT CALLBACK edit_sub(HWND h,UINT m,WPARAM a,LPARAM b,UINT_PTR,DWORD_PTR){
  if(m==WM_PAINT){
   LRESULT v=DefSubclassProc(h,m,a,b);int id=GetDlgCtrlID(h);
-  const wchar_t* cue=id==MESSAGE?L"Сообщение…":id==PATH?L"Файл или HTTPS-ссылка":id==INVITE?L"Вставьте ссылку-приглашение":id==SEARCH?L"Поиск локального видео…":nullptr;
+  const wchar_t* cue=id==MESSAGE?L"Сообщение…":id==PATH?L"Файл или HTTPS-ссылка":id==INVITE?L"Вставьте ссылку-приглашение":id==SEARCH?L"Найти видео":nullptr;
   if(id==PATH&&GetFocus()!=h){
    std::wstring path=str(PATH);
    if(path.size()>3&&path[1]==L':'&&(path[2]==L'\\'||path[2]==L'/')){
@@ -333,7 +359,7 @@ static LRESULT CALLBACK edit_sub(HWND h,UINT m,WPARAM a,LPARAM b,UINT_PTR,DWORD_
   }
   if(cue&&GetWindowTextLengthW(h)==0){
    HDC dc=GetDC(h);RECT r;GetClientRect(h,&r);
-   if(cue&&GetWindowTextLengthW(h)==0&&GetFocus()!=h){r.left+=12;SetTextColor(dc,highContrast?GetSysColor(COLOR_WINDOWTEXT):RGB(200,195,208));SetBkMode(dc,TRANSPARENT);SelectObject(dc,font);DrawTextW(dc,cue,-1,&r,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);}
+   if(cue&&GetWindowTextLengthW(h)==0&&GetFocus()!=h){r.left+=12;SetTextColor(dc,highContrast?GetSysColor(COLOR_WINDOWTEXT):RGB(174,181,190));SetBkMode(dc,TRANSPARENT);SelectObject(dc,font);DrawTextW(dc,cue,-1,&r,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);}
    ReleaseDC(h,dc);
   }return v;
  }
@@ -359,7 +385,7 @@ static int wrapHeight(Graphics& g,const std::wstring& value,int width){
 }
 static void wrappedText(Graphics& g,const std::wstring& value,RectF rect){
  FontFamily ff(L"Segoe UI");Font f(&ff,14,FontStyleRegular,UnitPixel);StringFormat fmt;fmt.SetTrimming(StringTrimmingNone);
- SolidBrush brush(highContrast?white:ambient::rgb(0xE1E5EC));g.DrawString(value.c_str(),(INT)value.size(),&f,rect,&fmt,&brush);
+ SolidBrush brush(highContrast?white:ambient::rgb(0xE2E5E8));g.DrawString(value.c_str(),(INT)value.size(),&f,rect,&fmt,&brush);
 }
 static void measureChat(int width){
  width=std::max(32,width);
@@ -400,19 +426,19 @@ static void layout(){
  std::fill(wanted,wanted+150,false);
  if(screen==0){
   auto h=homeLayout(W);
-  place(MENU,8,11,38,38);
-  bool hasQuery=!str(SEARCH).empty();
-  place(SEARCH,47,77,h.main-(hasQuery?94:68),26);
-  place(SEARCH_CLEAR,h.main-45,73,26,34,hasQuery);
-  for(int i=0;i<(int)h.items.size();i++)place(h.items[i],14+(i%h.cols)*(h.itemW+10),155+(i/h.cols)*100,h.itemW,90);
-  place(HOME_NEW,h.main+9,70,h.rail-18,41);
-  place(LOCAL,h.main+9,120,h.rail-18,66);
-  place(DIRECT_URL,h.main+9,187,h.rail-18,66);
-  place(HOME_JOIN,h.main+9,254,h.rail-18,66);
-  place(HOME_INVITE_CTA,14,h.nextY+65,std::min(208,h.main-28),39);
+  if(std::find(h.items.begin(),h.items.end(),homeSelected)==h.items.end()){
+   homeSelected=std::find(h.items.begin(),h.items.end(),HOME_SAMPLE)!=h.items.end()?HOME_SAMPLE:h.items.empty()?0:h.items.front();
+  }
+  bool query=!str(SEARCH).empty();place(SEARCH,41,268,h.rail-(query?81:60),26);
+  place(SEARCH_CLEAR,h.rail-44,265,25,30,query);
+  place(LOCAL,11,86,h.rail-22,40);place(DIRECT_URL,11,126,h.rail-22,40);place(HOME_JOIN,11,166,h.rail-22,40);
+  for(int i=0;i<(int)h.items.size();i++)place(h.items[i],W<900?10:12,309+i*60,h.rail-(W<900?20:24),58);
+  place(HOME_NEW,W-h.gutter-h.ctaW,H-65,h.ctaW,45);
+  bool enabled=homeItemAvailable(homeSelected);if((IsWindowEnabled(ctrl[HOME_NEW])!=0)!=enabled)EnableWindow(ctrl[HOME_NEW],enabled);
+  requestRecentArt();
  }else if(screen==1||screen==2){
   auto form=setupGeometry(W,H);int fw=form.width,x=form.x,y=form.y;
-  place(CANCEL,8,10,42,38);
+  place(CANCEL,8,4,38,36);
   if(screen==2){
    place(INVITE,x+8,y+60,fw-16,30);
    if(joinMode==1){
@@ -432,118 +458,120 @@ static void layout(){
  }else{
    int side=sideWidth(W),rx=W-side,left=rx;
    if(!fullScreen){
-    place(LEAVE,8,8,44,38);
+    place(LEAVE,8,4,38,36);
     std::wstring toggle=chatVisible?L"Скрыть чат":(unread>0?L"Чат ("+std::to_wstring(unread)+L")":L"Показать чат");
     if(str(CHAT_VIS)!=toggle)SetWindowTextW(ctrl[CHAT_VIS],toggle.c_str());
     const auto tab=membersOpen&&unread?L"\u0427\u0430\u0442 ("+std::to_wstring(unread)+L")":L"\u0427\u0430\u0442";if(str(CHAT_TAB)!=tab)SetWindowTextW(ctrl[CHAT_TAB],tab.c_str());
-    place(CHAT_VIS,W-244,8,126,36);
+    place(CHAT_VIS,W-226,5,113,34);
     if(side>0){
-     place(COPY,rx+14,94,side-28,32);
+     place(COPY,W-140,49,126,40);
      int half=(side-32)/2;
      place(CHAT_TAB,rx+12,130,half,32);place(MEMBER_TOGGLE,rx+16+half,130,half,32);
      if(!membersOpen){
-      place(MESSAGE,rx+17,H-42,side-74,27);place(SEND,W-49,H-46,35,35);
-      place(CHAT_BOTTOM,rx+40,H-88,side-80,28,unread>0&&!followBottom);
+      place(MESSAGE,rx+19,H-43,side-71,27);place(SEND,W-48,H-46,32,33);
+      place(CHAT_BOTTOM,rx+40,H-90,side-80,28,unread>0&&!followBottom);
      }
-     roomChat={rx+1,164,W-1,H-(membersOpen?9:(unread>0&&!followBottom?91:58))};
+     roomChat={rx+1,166,W-1,H-(membersOpen?9:(unread>0&&!followBottom?93:58))};
      measureChat(side-71);
      int maxMembers=std::max(0,(int)split(str(MEMBERS),L"\r\n").size()*44-viewHeight());
      memberOffset=std::clamp(memberOffset,0,maxMembers);
     }else roomChat={0,0,0,0};
    }else roomChat={0,0,0,0};
-   int top=fullScreen?0:80;
-   playerViewport={0,top,std::max(1,left-1),std::max(top+1,H-58)};
+   int top=fullScreen?0:83;
+   playerViewport={0,top,std::max(1,left-1),std::max(top+1,H-72)};
    fitVideoWindow();ShowWindow(video,SW_SHOWNA);
-   place(SEEK,7,H-58,left-14,18);place(PLAY,6,H-36,34,33);place(MUTE,43,H-36,33,33);
-   place(VOLUME,80,H-36,62,33);place(BACK,146,H-36,42,33);place(FWD,190,H-36,42,33);place(FULL,left-38,H-36,32,33);
+   int vol=left<560?59:88;
+   place(SEEK,9,H-68,left-18,20);place(PLAY,8,H-43,34,36);place(BACK,48,H-43,42,36);place(FWD,94,H-43,42,36);
+   place(FULL,left-42,H-43,34,36);place(VOLUME,left-46-vol,H-43,vol,36);place(MUTE,left-82-vol,H-43,34,36);
  }
  if(screen!=3&&video)ShowWindow(video,SW_HIDE);
- if(!fullScreen){place(WIN_MIN,W-107,2,34,30);place(WIN_MAX,W-72,2,34,30);place(WIN_CLOSE,W-37,2,34,30);}
+ if(!fullScreen){place(WIN_MIN,W-102,4,31,32);place(WIN_MAX,W-68,4,31,32);place(WIN_CLOSE,W-34,4,31,32);}
  for(int id=0;id<150;id++)if(ctrl[id]&&!wanted[id]&&(GetWindowLongPtrW(ctrl[id],GWL_STYLE)&WS_VISIBLE))ShowWindow(ctrl[id],SW_HIDE);
  refresh();
 }
-static void wash(Graphics& g,RectF rect,Color center){
- GraphicsPath p;p.AddEllipse(rect);PathGradientBrush b(&p);b.SetCenterColor(center);Color surround(0,center.GetR(),center.GetG(),center.GetB());INT n=1;b.SetSurroundColors(&surround,&n);g.FillPath(&b,&p);
-}
 static void background(Graphics& g,int W,int H){
  if(highContrast){box(g,0,0,W,H,night);return;}
- if(screen==3){
-  if(fullScreen){box(g,0,0,W,H,Color(255,0,0,0));return;}
-  box(g,0,0,W,H,roomPalette.base);
-  auto band=[&](float x,float y,float w,float h,Color a,Color b){if(w>0&&h>0){LinearGradientBrush bsh(PointF(x,y),PointF(x,y+h),a,b);g.FillRectangle(&bsh,x,y,w,h);}};
-  RECT p=playerViewport,v=videoFit;
-  if(p.right>p.left&&p.bottom>p.top&&v.right>v.left&&v.bottom>v.top){
-   band(p.left,p.top,p.right-p.left,v.top-p.top,roomPalette.base,roomPalette.top);
-   band(p.left,v.bottom,p.right-p.left,p.bottom-v.bottom,roomPalette.bottom,roomPalette.trayTop);
-   band(p.left,v.top,v.left-p.left,v.bottom-v.top,roomPalette.top,roomPalette.bottom);
-   band(v.right,v.top,p.right-v.right,v.bottom-v.top,roomPalette.top,roomPalette.bottom);
-  }
-  return;
- }
- if(screen!=0){
-  LinearGradientBrush base(PointF(0,0),PointF((float)W,(float)H),ambient::rgb(0x1B1C28),ambient::rgb(0x10131B));g.FillRectangle(&base,0,0,W,H);
-  wash(g,RectF(W*.04f,-H*.52f,W*.86f,H*1.24f),Color(58,90,63,98));
-  wash(g,RectF(W*.44f,H*.03f,W*.8f,H*1.1f),Color(49,35,61,99));return;
- }
- // Warm/cobalt material carries the lobby identity, not fake content.
- LinearGradientBrush b(PointF(0,0),PointF((float)W,(float)H),ambient::rgb(0x11121D),ambient::rgb(0x0E111C));g.FillRectangle(&b,0,0,W,H);
- wash(g,RectF(-W*.33f,-H*.52f,W*1.16f,H*1.28f),Color(196,108,72,81));
- wash(g,RectF(W*.40f,-H*.62f,W*1.02f,H*1.28f),Color(219,61,46,138));
- wash(g,RectF(W*.28f,H*.02f,W*1.0f,H*1.12f),Color(140,35,63,89));
+ box(g,0,0,W,H,screen==3?ambient::rgb(0x090B0C):ambient::rgb(0x111315));
+ if(screen!=3||fullScreen)return;
+ RECT p=playerViewport,v=videoFit;
+ if(p.right<=p.left||p.bottom<=p.top||v.right<=v.left||v.bottom<=v.top)return;
+ Color base=ambient::rgb(0x090B0C);
+ auto band=[&](float x,float y,float w,float h,Color a,Color b){if(w>0&&h>0){LinearGradientBrush brush(PointF(x,y),PointF(x,y+h),a,b);g.FillRectangle(&brush,x,y,w,h);}};
+ Color top=ambient::mix(base,roomPalette.top,.32f),bottom=ambient::mix(base,roomPalette.bottom,.32f);
+ band(p.left,p.top,p.right-p.left,v.top-p.top,base,top);
+ band(p.left,v.bottom,p.right-p.left,p.bottom-v.bottom,bottom,base);
+ band(p.left,v.top,v.left-p.left,v.bottom-v.top,top,bottom);
+ band(v.right,v.top,p.right-v.right,v.bottom-v.top,top,bottom);
 }
-
 static void header(Graphics& g,int W){
  if(fullScreen)return;
- int height=screen==0?63:53;
- if(highContrast)box(g,0,0,W,height,sysColor(COLOR_WINDOW));else if(screen==0)box(g,0,0,W,height,Color(68,8,10,19));else{LinearGradientBrush top(PointF(0,0),PointF(0,(float)height),screen==3?roomPalette.headerTop:Color(255,21,23,30),screen==3?roomPalette.headerBottom:Color(255,11,12,16));g.FillRectangle(&top,0,0,W,height);}
- line(g,0,height,W,height,surfaceColor(screen==0?Color(56,245,245,255):Color(255,49,51,62),COLOR_WINDOWTEXT));
- text(g,L"Rave-Rust",RectF(W/2.f-134,(height-33)/2.f,268,38),26.f,white,true,1);
+ box(g,0,0,W,44,surfaceColor(ambient::rgb(0x1B1D20),COLOR_WINDOW));
+ line(g,0,44,W,44,border);
+ if(screen==0)text(g,L"Rave-Rust",RectF(20,11,W-136,27),18,white,true);
+ else{line(g,47,12,47,32,border);text(g,L"Rave-Rust",RectF(62,11,W-324,28),18,white,true);}
 }
-static void homeSurfaces(Graphics& g,int W,int H){auto h=homeLayout(W);int rw=h.main;
- if(highContrast){box(g,rw+1,63,h.rail-1,H-63,sysColor(COLOR_WINDOW));line(g,rw,63,rw,H,sysColor(COLOR_WINDOWTEXT));}
- else{LinearGradientBrush rail(PointF((float)rw,63),PointF((float)rw,(float)H),Color(77,38,36,65),Color(98,13,18,30));g.FillRectangle(&rail,rw+1,63,h.rail-1,H-63);line(g,rw,63,rw,H,Color(60,215,213,241));line(g,rw+14,328,W-14,328,Color(45,215,213,241));}
- rounded(g,RectF(14,69,rw-28.f,39),14,fromRef(searchColor));
- outline(g,RectF(14.5f,69.5f,rw-29.f,38),14,surfaceColor(Color(81,222,211,236),COLOR_WINDOWTEXT));
+static void homeSurfaces(Graphics& g,int W,int H){
+ auto h=homeLayout(W);int rw=h.rail;
+ box(g,0,44,rw,H-44,surfaceColor(ambient::rgb(0x1B1D20),COLOR_WINDOW));
+ line(g,rw,44,rw,H,border);
+ line(g,18,216,rw-18,216,border);line(g,18,H-55,rw-18,H-55,border);
+ rounded(g,RectF(18,264,rw-36.f,34),7,fromRef(searchColor));
+ outline(g,RectF(18.5f,264.5f,rw-37.f,33),7,border);
 }
-static Color trayTop(){return fullScreen?ambient::rgb(0x191C24):roomPalette.trayTop;}
-static Color trayBottom(){return fullScreen?ambient::rgb(0x0D0F14):roomPalette.trayBottom;}
-static void roomSurfaces(Graphics& g,int W,int H){int side=sideWidth(W),rx=W-side;
+static Color trayTop(){return surfaceColor(ambient::rgb(0x1A1C1F),COLOR_WINDOW);}
+static Color trayBottom(){return trayTop();}
+static void roomSurfaces(Graphics& g,int W,int H){
+ int side=sideWidth(W),rx=W-side;
  if(!fullScreen&&side>0){
-  if(highContrast)box(g,rx,54,side,H-54,sysColor(COLOR_WINDOW));
-  else{LinearGradientBrush bg(PointF((float)rx,54),PointF((float)rx,(float)H),roomPalette.sideTop,roomPalette.sideBottom);Color colors[3]={roomPalette.sideTop,roomPalette.sideMid,roomPalette.sideBottom};REAL stops[3]={0,.43f,1};bg.SetInterpolationColors(colors,stops,3);g.FillRectangle(&bg,rx,54,side,H-54);}
-  line(g,rx,54,rx,H,surfaceColor(roomPalette.edge,COLOR_WINDOWTEXT));
-  if(!membersOpen){material(g,RectF((float)rx,H-56.f,(float)side,56),0,ambient::mix(roomPalette.sideBottom,roomPalette.trayTop,.42f),roomPalette.trayBottom,Color(0,0,0,0));rounded(g,RectF(rx+12.f,H-48.f,side-24.f,40),13,fromRef(messageColor));outline(g,RectF(rx+12.5f,H-47.5f,side-25.f,39),13,surfaceColor(roomPalette.composerEdge,COLOR_WINDOWTEXT));}
+  box(g,rx,44,side,H-44,surfaceColor(ambient::rgb(0x1A1C1F),COLOR_WINDOW));line(g,rx,44,rx,H,border);
+  if(!membersOpen){line(g,rx,H-58,W,H-58,border);rounded(g,RectF(rx+15.f,H-47.f,side-30.f,36),7,fromRef(messageColor));outline(g,RectF(rx+15.5f,H-46.5f,side-31.f,35),7,border);}
  }
- // Content tint only behind the real fitted video, never over its HWND.
- if(highContrast)box(g,0,H-58,rx,58,sysColor(COLOR_WINDOW));else{LinearGradientBrush tray(PointF(0,H-58.f),PointF(0,(float)H),trayTop(),trayBottom());g.FillRectangle(&tray,0,H-58,rx,58);}
- line(g,0,H-58,rx,H-58,surfaceColor(roomPalette.edge,COLOR_WINDOWTEXT));
+ box(g,0,H-72,rx,72,trayTop());line(g,0,H-72,rx,H-72,border);
 }
-static Color trayColor(int y,int H){return highContrast?sysColor(COLOR_WINDOW):blend(trayTop(),trayBottom(),std::clamp((y-(H-58))/58.f,0.f,1.f));}
+static Color trayColor(int /*y*/,int /*H*/){return trayTop();}
+static void drawPreviewImage(Graphics& g,Image* art,RectF frame){
+ if(!art||art->GetLastStatus()!=Ok||!art->GetWidth()||!art->GetHeight())return;
+ auto ar=(float)art->GetWidth()/art->GetHeight();auto fit=containRect(frame.X,frame.Y,frame.Width,frame.Height,ar);
+ g.SetInterpolationMode(InterpolationModeHighQualityBicubic);g.DrawImage(art,fit);
+}
 static void drawHome(Graphics& g,int W,int H){
- auto h=homeLayout(W);int rail=h.rail,rw=h.main;
+ auto h=homeLayout(W);int rail=h.rail,x=rail+h.gutter,right=W-h.gutter,w=right-x;
  homeSurfaces(g,W,H);
- rave_glyph::draw(g,Glyph::Search,32,88,22,muted);
- if(GetFocus()==ctrl[SEARCH])outline(g,RectF(14.5f,69.5f,rw-29.f,38),14,focusAccent(),2);
-
- text(g,L"Локальные видео",RectF(14,122,rw-28,28),19,white,true);
- if(rw>=540&&trim(str(SEARCH)).empty()){
-  rave_glyph::draw(g,Glyph::Local,rw-209.f,136,19,muted);
-  text(g,L"Перетащите видео сюда",RectF(rw-194,126,180,24),13,muted,false,0);
+ text(g,L"Источники",RectF(18,58,rail-36,23),13,muted,true);
+ text(g,L"Локальные видео",RectF(18,232,rail-36,25),15,white,true);
+ rave_glyph::draw(g,Glyph::Search,31,281,19,muted);
+ if(GetFocus()==ctrl[SEARCH])outline(g,RectF(18.5f,264.5f,rail-37.f,33),7,focusAccent(),2);
+ rave_glyph::draw(g,Glyph::Drop,26,H-27.f,20,muted);
+ text(g,L"Перетащите видео сюда",RectF(44,H-38.f,rail-59.f,34),12,muted,false,0,true);
+ if(h.items.empty()||!homeSelected){
+  text(g,L"Видео не найдено",RectF(x,58,w,36),24,white,true);
+  text(g,L"Попробуйте другой запрос или выберите файл с компьютера.",RectF(x,102,w,69),14,muted,false,0,true);
+  auto status=str(STATUS);if(!status.empty())text(g,status,RectF(x,168,w,50),13,muted,false,0,true);return;
  }
- if(h.items.empty()){
-  text(g,L"Видео не найдено",RectF(14,155,rw-28,26),16,white,true);
-  text(g,L"Попробуйте другой запрос.",RectF(14,181,rw-28,28),14,muted);
+ bool demo=homeSelected==HOME_SAMPLE,available=homeItemAvailable(homeSelected);
+ std::wstring name=demo?L"Ночной берег":mediaTitle(str(RECENT));
+ const int labelW=W<900?60:190;
+ text(g,name,RectF(x-3,54,w-labelW-5,35),W<900?22.f:24.f,white,true);
+ text(g,demo?(W<900?L"Демо":L"Демонстрационное видео"):(W<900?L"Файл":L"Локальное видео"),RectF(right-labelW,68,(float)labelW,25),13,muted,false,2);
+ RectF frame=containRect((float)x,100,(float)w,std::max(1.f,H-183.f),16.f/9.f);
+ box(g,frame.X,frame.Y,frame.Width,frame.Height,surfaceColor(ambient::rgb(0x17191B),COLOR_WINDOW));
+ Image* art=demo?sampleArt:(recentArtKey==str(RECENT)?recentArt:nullptr);
+ if(available&&art&&art->GetLastStatus()==Ok)drawPreviewImage(g,art,frame);
+ else{
+  rave_glyph::draw(g,Glyph::Local,frame.X+frame.Width/2,frame.Y+frame.Height/2-15,48,muted);
+  text(g,available?L"Предпросмотр недоступен":L"Файл больше не доступен",RectF(frame.X+15,frame.Y+frame.Height/2+19,frame.Width-30,28),15,muted,false,1);
  }
- text(g,L"Есть приглашение?",RectF(14,h.nextY,rw-28,28),19,white,true);
- text(g,L"Войдите в Rave-Rust или откройте приглашение в оригинальном Rave.",RectF(14,h.nextY+29,rw-28,32),14,muted,false,0,true);
- auto status=str(STATUS);if(!status.empty())text(g,status,RectF(14,h.nextY+115,rw-28,std::max(20,H-h.nextY-121)),13,surfaceColor(Color(255,244,207,176),COLOR_WINDOWTEXT),false,0,true);
+ outline(g,RectF(frame.X+.5f,frame.Y+.5f,frame.Width-1,frame.Height-1),0,border);
+ int metaW=std::max(100,w-h.ctaW-18);
+ text(g,demo?L"watch-demo.mp4":name,RectF(x-2,H-69.f,metaW+2,24),15,white,true);
+ text(g,demo?L"0:12  ·  1280 × 720  ·  Без звука":L"Локальное видео",RectF(x-2,H-47.f,metaW+2,24),12,muted);
+ auto status=str(STATUS);if(!status.empty())text(g,status,RectF(x,H-24.f,std::max(100,w-h.ctaW-14),22),12,surfaceColor(ambient::rgb(0xF1C89E),COLOR_WINDOWTEXT));
 }
-
 static void drawSetup(Graphics& g,int W,int H){
  auto form=setupGeometry(W,H);int fw=form.width,x=form.x,y=form.y,bottom=0;
  text(g,screen==1?L"Создать комнату":L"Войти по приглашению",RectF(x+5,y-15,fw-10,39),23,white,true);
  auto label=[&](const wchar_t* t,int yy){text(g,t,RectF(x+5,yy,fw-10,25),14,muted);};
- auto field=[&](int id,int yy,int wi){RectF a(x+5.f,(float)yy,(float)wi,44);rounded(g,a,10,fromRef(editColor));outline(g,RectF(a.X+.5f,a.Y+.5f,a.Width-1,a.Height-1),10,GetFocus()==ctrl[id]?focusAccent():surfaceColor(Color(255,61,61,75),COLOR_WINDOWTEXT),GetFocus()==ctrl[id]?2.f:1.f);};
+ auto field=[&](int id,int yy,int wi){RectF a(x+5.f,(float)yy,(float)wi,44);rounded(g,a,7,fromRef(editColor));outline(g,RectF(a.X+.5f,a.Y+.5f,a.Width-1,a.Height-1),7,GetFocus()==ctrl[id]?focusAccent():border,GetFocus()==ctrl[id]?2.f:1.f);};
  if(screen==2){
   label(L"Ссылка-приглашение",y+30);field(INVITE,y+52,fw-10);
   if(joinMode==1){
@@ -552,7 +580,7 @@ static void drawSetup(Graphics& g,int W,int H){
    bottom=y+320;
   }else if(joinMode==2){
    text(g,L"Ссылка Rave: rave.link / rave.watch",RectF(x+5,y+105,fw-10,21),15,white,true);
-   text(g,L"Проверить тип комнаты можно только в Rave; откроется отдельно.",RectF(x+5,y+126,fw-10,22),13,muted);
+   text(g,L"Откроется отдельно в Rave или браузере.",RectF(x+5,y+126,fw-10,22),13,muted);
    bottom=y+198;
   }else{
    if(joinMode==0)text(g,L"Вставьте ссылку Rave-Rust, rave.link или rave.watch. Мы покажем подходящий способ входа.",RectF(x+5,y+110,fw-10,55),14,muted,false,0,true);
@@ -560,7 +588,7 @@ static void drawSetup(Graphics& g,int W,int H){
   }
  }else{
   label(L"Имя",y+34);field(NAME,y+56,fw-10);
-  label(L"Видео или ссылка MP4",y+105);field(PATH,y+128,fw-123);
+  label(L"Видео или HTTPS-ссылка",y+105);field(PATH,y+128,fw-123);
   label(L"Где будет доступна комната",y+185);
   if(advanced){label(L"IP и порт ведущего",y+281);field(ADDRESS,y+299,fw-10);}
   bottom=y+(advanced?398:346);
@@ -584,14 +612,15 @@ static void drawRoom(Graphics& g,int W,int H){
   RectF measured;g.MeasureString(status.c_str(),(INT)status.size(),&sf,RectF(0,0,4000,30),&fmt,&measured);
   int statusWidth=std::clamp((int)std::ceil(measured.Width)+4,42,std::clamp(rx/3,118,230));
   int sx=rx-statusWidth-12;
-  text(g,name,RectF(14,58,std::max(35,sx-35),22),14,white,true);
+  text(g,name,RectF(17,56,std::max(35,sx-38),25),18,white,true);
   Color state=roomStatusKind==1?green:roomStatusKind==2?surfaceColor(Color(255,250,193,145),COLOR_WINDOWTEXT):muted;
-  circle(g,sx-8.f,68,3.5f,state);
+  circle(g,sx-8.f,67,3.5f,state);
   text(g,status,RectF((float)sx,58,(float)statusWidth,23),13,state,false,0);
   if(side>0){
-  rave_glyph::draw(g,Glyph::Lock,rx+22.f,76.f,23,muted);
-  text(g,L"Только по приглашению",RectF(rx+34,66,side-48,26),14,white,true);
-  line(g,rx+12,162,W-12,162,surfaceColor(roomPalette.edge,COLOR_WINDOWTEXT));
+  text(g,L"Комната",RectF(rx+13,54,side-154,28),18,white,true);
+  rave_glyph::draw(g,Glyph::Lock,rx+23.f,102.f,18,muted);
+  text(g,L"Только по приглашению",RectF(rx+39,94,side-54,23),13,muted);
+  line(g,rx+15,125,W-15,125,border);line(g,rx+15,165,W-15,165,border);
   GraphicsState stateClip=g.Save();
   g.SetClip(RectF((float)roomChat.left,(float)roomChat.top,(float)(roomChat.right-roomChat.left),(float)viewHeight()));
   if(membersOpen){
@@ -609,7 +638,7 @@ static void drawRoom(Graphics& g,int W,int H){
    text(g,L"Сообщения появятся здесь.",RectF(rx+14,roomChat.top+45.f,side-28,30),13,muted,false,0,true);
   }else{
    for(auto& row:chatRows){
-    int yy=roomChat.top+row.y-chatOffset;
+    int yy=roomChat.top+row.y-chatOffset+(followBottom?std::max(0,viewHeight()-chatTotal-6):0);
     if(yy+row.height<=roomChat.top||yy>=roomChat.bottom)continue;
     avatar(g,row.name,rx+27.f,yy+16,12);
     text(g,row.name,RectF(rx+47,yy+3.f,side-64,19),13,white,true);
@@ -619,13 +648,13 @@ static void drawRoom(Graphics& g,int W,int H){
   g.Restore(stateClip);
   int content=membersOpen?(int)members.size()*44:chatTotal,view=viewHeight(),offset=membersOpen?memberOffset:chatOffset;
   if(view>4&&content>view){float rail=view-4.f,thumb=std::max(20.f,rail*view/content),at=roomChat.top+2.f+(rail-thumb)*offset/std::max(1,content-view);
-   rounded(g,RectF(W-7.f,at,3.f,thumb),1.5f,highContrast?sysColor(COLOR_WINDOWTEXT):ambient::mix(roomPalette.sideBottom,roomPalette.secondary,.42f));}
+   rounded(g,RectF(W-7.f,at,3.f,thumb),1.5f,highContrast?sysColor(COLOR_WINDOWTEXT):ambient::rgb(0x555B64));}
   if(!membersOpen){
-   if(GetFocus()==ctrl[MESSAGE])outline(g,RectF(rx+12.5f,H-47.5f,side-25.f,39),13,focusAccent(),2);
+   if(GetFocus()==ctrl[MESSAGE])outline(g,RectF(rx+15.5f,H-46.5f,side-31.f,35),7,focusAccent(),2);
   }
   }
  }
- text(g,str(TIME),RectF(242,H-33,std::max(25,rx-291),25),13,muted);
+ int vol=rx<560?59:88;auto tw=std::max(60,rx-82-vol-154);text(g,str(TIME),RectF(153,H-34.f,tw,25),12,white);
 }
 
 static void paint(HWND h){
@@ -679,7 +708,7 @@ static void showSeekTip(HWND h,int px,int width){
 static LRESULT CALLBACK slider_proc(HWND h,UINT m,WPARAM a,LPARAM b){
  RECT r;GetClientRect(h,&r);int w=r.right,cy=r.bottom/2;
  switch(m){
- case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);Graphics g(dc);setupGraphics(g);RECT host;GetClientRect(wnd,&host);LinearGradientBrush bg(PointF(0,0),PointF(0,(float)r.bottom),trayColor(host.bottom-58,host.bottom),trayColor(host.bottom-40,host.bottom));g.FillRectangle(&bg,0,0,w,r.bottom);rounded(g,RectF(6,cy-1,w-12,2),1,surfaceColor(ambient::mix(roomPalette.secondary,trayTop(),.60f),COLOR_WINDOWTEXT));float x=6+(w-12)*(slider/1000.f);
+ case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);Graphics g(dc);setupGraphics(g);RECT host;GetClientRect(wnd,&host);LinearGradientBrush bg(PointF(0,0),PointF(0,(float)r.bottom),trayColor(host.bottom-58,host.bottom),trayColor(host.bottom-40,host.bottom));g.FillRectangle(&bg,0,0,w,r.bottom);rounded(g,RectF(6,cy-1,w-12,2),1,surfaceColor(ambient::rgb(0x545B63),COLOR_WINDOWTEXT));float x=6+(w-12)*(slider/1000.f);
   float actualX=6+(w-12)*(actualSlider/1000.f);if(actualSlider>0)rounded(g,RectF(6,cy-1,actualX-6,2),1,highContrast?sysColor(COLOR_HIGHLIGHT):white);
    circle(g,actualX,cy,(seekHover||GetFocus()==h)?5.f:3.2f,IsWindowEnabled(h)?white:soft);
    if(dragging||seekIntent>=0){float tx=dragging?x:6+(w-12)*(seekIntent/1000.f);if(std::abs(tx-actualX)>3){Pen pen(focusAccent(),1.3f);pen.SetDashStyle(DashStyleDash);g.DrawLine(&pen,actualX,(float)cy,tx,(float)cy);circle(g,tx,cy,4.5f,trayTop());ring(g,tx,cy,4.5f,focusAccent(),1.5f);}}if(GetFocus()==h)ring(g,x,cy,8,focusAccent(),1.5f);EndPaint(h,&ps);return 0;}
@@ -704,7 +733,7 @@ static LRESULT CALLBACK volume_proc(HWND h,UINT m,WPARAM a,LPARAM b){
  auto set=[&](int value){if(media_set_volume(std::clamp(value,0,100)))InvalidateRect(h,nullptr,FALSE);InvalidateRect(ctrl[MUTE],nullptr,FALSE);};
  switch(m){
  case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);Graphics g(dc);setupGraphics(g);RECT host;GetClientRect(wnd,&host);LinearGradientBrush bg(PointF(0,0),PointF(0,(float)r.bottom),trayColor(host.bottom-36,host.bottom),trayColor(host.bottom-3,host.bottom));g.FillRectangle(&bg,0,0,w,r.bottom);
-  rounded(g,RectF(6,cy-1,w-12,2),1,surfaceColor(ambient::mix(roomPalette.secondary,trayTop(),.70f),COLOR_WINDOWTEXT));float x=6+(w-12)*std::clamp(media_volume_value(),0,100)/100.f;
+  rounded(g,RectF(6,cy-1,w-12,2),1,surfaceColor(ambient::rgb(0x555C64),COLOR_WINDOWTEXT));float x=6+(w-12)*std::clamp(media_volume_value(),0,100)/100.f;
   if(x>6)rounded(g,RectF(6,cy-1,x-6,2),1,muted);circle(g,x,cy,3.5f,white);
   if(GetFocus()==h)ring(g,x,cy,7,focusAccent(),1.5f);
   EndPaint(h,&ps);return 0;}
@@ -739,10 +768,19 @@ static LRESULT CALLBACK wnd_proc(HWND h,UINT m,WPARAM a,LPARAM b){
  switch(m){
  case WM_NCCALCSIZE:if(a)return 0;break;
  case WM_NCHITTEST:{POINT p{(short)LOWORD(b),(short)HIWORD(b)};ScreenToClient(h,&p);RECT r;GetClientRect(h,&r);if(!fullScreen&&!IsZoomed(h)){int e=6;bool l=p.x<e,rr=p.x>r.right-e,t=p.y<e,bt=p.y>r.bottom-e;if(t&&l)return HTTOPLEFT;if(t&&rr)return HTTOPRIGHT;if(bt&&l)return HTBOTTOMLEFT;if(bt&&rr)return HTBOTTOMRIGHT;if(l)return HTLEFT;if(rr)return HTRIGHT;if(t)return HTTOP;if(bt)return HTBOTTOM;}
- if(!fullScreen&&p.y<(screen==0?63:53)){HWND child=ChildWindowFromPointEx(h,p,CWP_SKIPINVISIBLE|CWP_SKIPDISABLED|CWP_SKIPTRANSPARENT);if(child&&child!=h)return HTCLIENT;return HTCAPTION;}return HTCLIENT;}
+ if(!fullScreen&&p.y<44){HWND child=ChildWindowFromPointEx(h,p,CWP_SKIPINVISIBLE|CWP_SKIPDISABLED|CWP_SKIPTRANSPARENT);if(child&&child!=h)return HTCLIENT;return HTCAPTION;}return HTCLIENT;}
  case WM_GETMINMAXINFO:{auto p=(MINMAXINFO*)b;p->ptMinTrackSize.x=730;p->ptMinTrackSize.y=520;MONITORINFO mi{sizeof(mi)};if(GetMonitorInfoW(MonitorFromWindow(h,MONITOR_DEFAULTTONEAREST),&mi)){p->ptMaxPosition.x=mi.rcWork.left-mi.rcMonitor.left;p->ptMaxPosition.y=mi.rcWork.top-mi.rcMonitor.top;p->ptMaxSize.x=mi.rcWork.right-mi.rcWork.left;p->ptMaxSize.y=mi.rcWork.bottom-mi.rcWork.top;}return 0;}
  case WM_SIZE:if(a==SIZE_MINIMIZED){resetMotion();hideSeekTip();hideControlTip();return 0;}layout();return 0;
  case WM_CLOSE:resetMotion();hideSeekTip();hideControlTip();closed=true;return 0;
+ case RECENT_ART_READY:{
+  HBITMAP thumb=(HBITMAP)b;
+  if((unsigned)a==recentArtGeneration.load()&&recentArtKey==str(RECENT)){
+   if(screen==0){if(thumb){if(recentArt)delete recentArt;recentArt=Bitmap::FromHBITMAP(thumb,nullptr);}refresh();InvalidateRect(ctrl[HOME_RECENT],nullptr,FALSE);}
+   else recentArtKey.clear();
+  }
+  if(thumb)DeleteObject(thumb);
+  if(screen==0)requestRecentArt();
+  return 0;}
  case AMBIENT_READY:{if(screen==3&&(unsigned)a==ambientGeneration.load()){uint64_t p=(uint64_t)b;applyAmbient(ambient::fromAccents(ambient::rgb((unsigned)p&0xffffff),ambient::rgb((unsigned)(p>>24)&0xffffff)));}return 0;}
  case WM_SETTINGCHANGE:case WM_SYSCOLORCHANGE:updateMotionPolicy();RedrawWindow(h,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);return 0;
  case WM_ACTIVATEAPP:if(!a){hideSeekTip();hideControlTip();resetMotion();}break;
@@ -780,7 +818,8 @@ static LRESULT CALLBACK wnd_proc(HWND h,UINT m,WPARAM a,LPARAM b){
  }
  if(HIWORD(a)==BN_CLICKED){
   if(id>=0&&id<150&&ctrl[id]&&!IsWindowEnabled(ctrl[id]))return 0;
-  if(id==BROWSE)browse();
+  if(screen==0&&(id==HOME_SAMPLE||id==HOME_RECENT)){homeSelected=id;layout();InvalidateRect(ctrl[HOME_SAMPLE],nullptr,FALSE);InvalidateRect(ctrl[HOME_RECENT],nullptr,FALSE);}
+  else if(id==BROWSE)browse();
   else if(id==COPY){bool ok=copyInvite();SetWindowTextW(ctrl[COPY],ok?L"Скопировано":L"Не скопировано — повторить");SetTimer(wnd,300,1700,nullptr);InvalidateRect(ctrl[COPY],nullptr,FALSE);}
   else if(id==ADVANCED){advanced=!advanced;layout();}
   else if(id==MEMBER_TOGGLE){membersOpen=true;layout();}
@@ -792,18 +831,18 @@ static LRESULT CALLBACK wnd_proc(HWND h,UINT m,WPARAM a,LPARAM b){
   else if(id>=101)queue(id);
  }return 0;}
  case WM_TIMER:if(a==MOTION_TIMER){updateMotion();return 0;}if(a==300){KillTimer(wnd,300);SetWindowTextW(ctrl[COPY],L"Пригласить");InvalidateRect(ctrl[COPY],nullptr,FALSE);return 0;}break;
- case WM_CTLCOLORSTATIC:case WM_CTLCOLOREDIT:{auto dc=(HDC)a;SetTextColor(dc,highContrast?GetSysColor(COLOR_WINDOWTEXT):RGB(246,244,248));if((HWND)b==ctrl[SEARCH]){SetBkColor(dc,searchColor);return (LRESULT)searchBrush;}if((HWND)b==ctrl[MESSAGE]){SetBkColor(dc,messageColor);return (LRESULT)messageBrush;}SetBkColor(dc,editColor);return (LRESULT)fieldBrush;}
+ case WM_CTLCOLORSTATIC:case WM_CTLCOLOREDIT:{auto dc=(HDC)a;SetTextColor(dc,highContrast?GetSysColor(COLOR_WINDOWTEXT):RGB(240,241,243));if((HWND)b==ctrl[SEARCH]){SetBkColor(dc,searchColor);return (LRESULT)searchBrush;}if((HWND)b==ctrl[MESSAGE]){SetBkColor(dc,messageColor);return (LRESULT)messageBrush;}SetBkColor(dc,editColor);return (LRESULT)fieldBrush;}
  case WM_DRAWITEM:{
  auto d=(DRAWITEMSTRUCT*)b;if(d->CtlType!=ODT_BUTTON)return FALSE;Graphics g(d->hDC);setupGraphics(g);int id=d->CtlID,w=d->rcItem.right,h2=d->rcItem.bottom;RECT pr,cr;GetClientRect(wnd,&pr);GetWindowRect(d->hwndItem,&cr);POINT p{cr.left,cr.top};ScreenToClient(wnd,&p);GraphicsState gs=g.Save();g.TranslateTransform(-p.x,-p.y);background(g,pr.right,pr.bottom);header(g,pr.right);
- if(screen==0&&p.y>=63)homeSurfaces(g,pr.right,pr.bottom);
- else if(screen==3&&p.y>=54)roomSurfaces(g,pr.right,pr.bottom);
+ if(screen==0&&p.y>=44)homeSurfaces(g,pr.right,pr.bottom);
+ else if(screen==3&&p.y>=44)roomSurfaces(g,pr.right,pr.bottom);
  g.Restore(gs);
  bool disabled=(d->itemState&ODS_DISABLED)!=0,down=(d->itemState&ODS_SELECTED)!=0,focus=(d->itemState&ODS_FOCUS)!=0;
  float hover=disabled?0.f:motion[id].hover.value,press=disabled?0.f:std::max(down?1.f:0.f,motion[id].press.value);
  bool hot=hover>0.01f;
  Color c=disabled?Color(255,108,110,118):white;
  if(highContrast){
-  bool selected=(id==CHAT_TAB&&!membersOpen)||(id==MEMBER_TOGGLE&&membersOpen)||(id==MODE_PC&&str(ADDRESS).rfind(L"127.",0)==0)||(id==MODE_LAN&&str(ADDRESS).rfind(L"127.",0)!=0);
+  bool selected=(screen==0&&id==homeSelected)||(id==CHAT_TAB&&!membersOpen)||(id==MEMBER_TOGGLE&&membersOpen)||(id==MODE_PC&&str(ADDRESS).rfind(L"127.",0)==0)||(id==MODE_LAN&&str(ADDRESS).rfind(L"127.",0)!=0);
   bool active=selected||down;Color fg=sysColor(disabled?COLOR_GRAYTEXT:active?COLOR_HIGHLIGHTTEXT:COLOR_BTNTEXT);material(g,RectF(1,1,w-2,h2-2),6,white,white,white,active);
   auto label=str(id);
   if(id==WIN_MIN||id==WIN_MAX||id==WIN_CLOSE){captionIcon(g,id,w/2.f,h2/2.f,fg);}
@@ -813,46 +852,45 @@ static LRESULT CALLBACK wnd_proc(HWND h,UINT m,WPARAM a,LPARAM b){
  }
  // Buttons render over their actual parent pixels; there are no large tinted boxes.
  if(id==WIN_MIN||id==WIN_MAX||id==WIN_CLOSE){
-  if(hot||press>0)box(g,0,0,w,h2,blend(Color(0,0,0,0),id==WIN_CLOSE?Color(255,159,42,51):Color(180,78,77,94),std::max(hover,press)));
+  if(hot||press>0)box(g,0,0,w,h2,blend(Color(0,0,0,0),id==WIN_CLOSE?Color(255,159,42,51):Color(200,66,71,76),std::max(hover,press)));
   captionIcon(g,id,w/2.f,h2/2.f,c);if(focus)outline(g,RectF(1,1,w-2,h2-2),4,focusAccent(),1.5f);return TRUE;
  }
  if(screen==0&&(id==HOME_SAMPLE||id==HOME_RECENT)){
-  Color top=blend(blend(ambient::rgb(0x2F2B3C),ambient::rgb(0x454057),hover*.7f),ambient::rgb(0x252337),press);
-  Color bottom=blend(blend(ambient::rgb(0x1B1E2D),ambient::rgb(0x30384B),hover*.7f),ambient::rgb(0x161925),press);
-  material(g,RectF(1,1,w-2,h2-2),17,top,bottom,Color((BYTE)std::clamp(70.f+45.f*hover,0.f,130.f),215,215,243));
-  int thumb=std::min((int)((h2-14)*16.f/9.f),w/3-8);GraphicsState state=g.Save();GraphicsPath path;roundpath(path,RectF(7,7,thumb,h2-14.f),12);g.SetClip(&path);
-  if(id==HOME_SAMPLE&&sampleArt&&sampleArt->GetLastStatus()==Ok)g.DrawImage(sampleArt,RectF(7,7,thumb,h2-14.f));
-  else{box(g,7,7,thumb,h2-14.f,Color(255,39,48,61));icon(g,BROWSE,7+thumb/2.f,h2/2.f,31,white);}
-  g.Restore(state);std::wstring title=id==HOME_SAMPLE?L"Ночной берег":mediaTitle(str(RECENT));
-  text(g,title,RectF(thumb+21,14,w-thumb-63,28),16,white,true);
-  text(g,id==HOME_SAMPLE?L"Демо · 0:12":L"Недавно открыто",RectF(thumb+21,43,w-thumb-63,25),13,ambient::rgb(0xC0C6D9));
-  rave_glyph::draw(g,Glyph::ChevronRight,w-22.f,h2/2.f,18,hot?white:muted);
-  if(focus)outline(g,RectF(1,1,w-2,h2-2),17,focusAccent(),2);return TRUE;
+  bool selected=id==homeSelected;
+  if(selected||hot||press>0){Color fill=blend(blend(ambient::rgb(0x25282B),ambient::rgb(0x313538),hover),ambient::rgb(0x393D40),press);material(g,RectF(0,0,w-1,h2-1),7,fill,fill,selected?ambient::rgb(0x42484E):Color(0,0,0,0));}
+  float thumb=w<185?49.f:66.f,th=thumb*9/16,tx=8,ty=(h2-th)/2.f;
+  RectF frame(tx,ty,thumb,th);rounded(g,frame,4,ambient::rgb(0x181B1D));
+  Image* art=id==HOME_SAMPLE?sampleArt:recentArtKey==str(RECENT)?recentArt:nullptr;
+  if(art&&art->GetLastStatus()==Ok){GraphicsState save=g.Save();GraphicsPath clip;roundpath(clip,frame,4);g.SetClip(&clip);drawPreviewImage(g,art,frame);g.Restore(save);}else rave_glyph::draw(g,Glyph::Local,tx+thumb/2,ty+th/2,20,muted);
+  std::wstring title=id==HOME_SAMPLE?L"Ночной берег":mediaTitle(str(RECENT));
+  float titleX=tx+thumb+(w<185?6:9);
+  text(g,title,RectF(titleX,9,w-titleX-3,21),13,white,true);
+  text(g,id==HOME_SAMPLE?L"Демо · 0:12":L"Локальное видео",RectF(titleX,31,w-titleX-3,21),12,muted);
+  if(focus)outline(g,RectF(1,1,w-2,h2-2),7,focusAccent(),2);return TRUE;
  }
  if(screen==0&&(id==HOME_NEW||id==LOCAL||id==HOME_JOIN||id==DIRECT_URL)){
   if(id==HOME_NEW){
-   Color top=blend(blend(ambient::rgb(0xD6DDFA),ambient::rgb(0xEDF0FF),hover*.8f),ambient::rgb(0xBAC7EB),press);
-   Color bottom=blend(blend(ambient::rgb(0xA9B9EB),ambient::rgb(0xC2D0F4),hover*.7f),ambient::rgb(0x95A6D9),press);
-   material(g,RectF(1,1,w-2,h2-2),13,top,bottom,Color(100,255,255,255));
-   Color label=ambient::rgb(0x202840);icon(g,id,22,h2/2.f,21,label);text(g,L"Создать",RectF(37,10,w-42,25),16,label,true);
-   if(focus)outline(g,RectF(2,2,w-4,h2-4),13,focusAccent(true),2);
+   Color fill=disabled?ambient::rgb(0x34383C):blend(blend(white,ambient::rgb(0xFFFFFF),hover),ambient::rgb(0xD4D8DE),press);
+   rounded(g,RectF(0,0,w,h2),8,fill);Color fg=disabled?muted:ink;
+   icon(g,id,22,h2/2.f,20,fg);text(g,L"Создать комнату",RectF(38,h2/2.f-10,w-42,23),14,fg,true);
+   if(focus)outline(g,RectF(2,2,w-4,h2-4),8,focusAccent(true),2);
   }else{
-   if(hot||press>0||focus)tinted(g,RectF(3,3,w-6,h2-6),12,hover,press);
-   icon(g,id,w/2.f,23+press,26,white);text(g,id==LOCAL?L"С компьютера":id==DIRECT_URL?L"Веб-видео":L"Приглашение",RectF(1,37,w-2,29),13,white,true,1,true);
-   if(focus)outline(g,RectF(3,3,w-6,h2-6),12,focusAccent(),2);
+   if(hot||press>0)rounded(g,RectF(1,1,w-2,h2-2),5,blend(ambient::rgb(0x25282B),ambient::rgb(0x34383B),press));
+   icon(g,id,16,h2/2.f,20,muted);
+   text(g,id==LOCAL?L"С компьютера":id==DIRECT_URL?L"Веб-видео":L"По приглашению",RectF(36,h2/2.f-10,w-39,24),14,white);
+   if(focus)outline(g,RectF(1,1,w-2,h2-2),5,focusAccent(),2);
   }return TRUE;
  }
  if(id==MENU||id==LEAVE||id==CANCEL||id==SEARCH_CLEAR||id==FULL||id==MUTE||id==PLAY||id==BACK||id==FWD||id==SEND){
-  if(id==PLAY||id==SEND){Color fill=disabled?Color(255,53,55,62):blend(blend(white,Color(255,230,231,237),hover),Color(255,194,197,209),press);circle(g,w/2.f,h2/2.f,std::min(w,h2)/2.f-2,fill);c=disabled?muted:ink;}
-  else if(hot||focus||press>0)rounded(g,RectF(1,1,w-2,h2-2),5,Color((BYTE)std::min(135.f,70*hover+50*press+(focus?15:0)),220,223,240));
-  if(id==BACK||id==FWD){icon(g,id,13,h2/2.f,16,c);text(g,L"10",RectF(22,h2/2.f-8,19,20),11,c);}
+  if(hot||press>0)rounded(g,RectF(1,1,w-2,h2-2),5,blend(ambient::rgb(0x26292C),ambient::rgb(0x34383B),press));
+  if(id==BACK||id==FWD){icon(g,id,13,h2/2.f,18,c);text(g,L"10",RectF(22,h2/2.f-8,19,20),11,c);}
   else if(id==MEMBER_TOGGLE){icon(g,id,17,h2/2.f,21,c);auto count=split(str(MEMBERS),L"\r\n").size();text(g,std::to_wstring(count),RectF(30,7,18,23),12,c,true);}
   else icon(g,id,w/2.f,h2/2.f+press,22,c);
-  if(focus){if((id==PLAY||id==SEND)&&!disabled)ring(g,w/2.f,h2/2.f,std::min(w,h2)/2.f-4,focusAccent(true),2);else outline(g,RectF(1,1,w-2,h2-2),6,focusAccent(),1.8f);}return TRUE;
+  if(focus)outline(g,RectF(1,1,w-2,h2-2),5,focusAccent(),1.8f);return TRUE;
  }
  auto label=str(id);
  if(setupLoading&&(id==CREATE||id==JOIN))label=L"\u041f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u043a\u0430 \u0432\u0438\u0434\u0435\u043e\u2026";
- if(id==CHAT_VIS){tinted(g,RectF(1,1,w-2,h2-2),16,hover,press);icon(g,CHAT_VIS,17,h2/2.f,18,muted);text(g,label,RectF(29,h2/2.f-9,w-34,23),12,white,true,1);if(focus)outline(g,RectF(1,1,w-2,h2-2),16,focusAccent(),1.8f);return TRUE;}
+ if(id==CHAT_VIS){if(hot||press>0)rounded(g,RectF(1,1,w-2,h2-2),5,ambient::rgb(0x303437));icon(g,CHAT_VIS,13,h2/2.f,18,muted);text(g,label,RectF(25,h2/2.f-9,w-27,23),12,white);if(focus)outline(g,RectF(1,1,w-2,h2-2),5,focusAccent(),1.8f);return TRUE;}
  if(id==CHAT_TAB||id==MEMBER_TOGGLE||id==CHAT_BOTTOM){
   bool selected=id==CHAT_TAB?!membersOpen:id==MEMBER_TOGGLE?membersOpen:false;
   if(id==CHAT_BOTTOM||hot||press>0)tinted(g,RectF(1,1,w-2,h2-2),8,hover,press);
@@ -865,9 +903,9 @@ static LRESULT CALLBACK wnd_proc(HWND h,UINT m,WPARAM a,LPARAM b){
  if(id==MODE_PC||id==MODE_LAN){bool pc=str(ADDRESS).rfind(L"127.",0)==0||str(ADDRESS).rfind(L"[::1]",0)==0;bool selected=(id==MODE_PC)==pc;
   if(selected)material(g,RectF(1,1,w-2,h2-2),9,blend(white,Color(255,218,219,226),press),blend(Color(255,223,222,231),Color(255,199,198,209),press),Color(87,255,255,255));else tinted(g,RectF(1,1,w-2,h2-2),9,hover,press);
   text(g,label,RectF(4,h2/2.f-9,w-8,24),14,selected?ink:white,selected,1);if(focus)outline(g,RectF(1.5f,1.5f,w-3,h2-3),9,focusAccent(selected),2);return TRUE;}
- if(id==COPY){tinted(g,RectF(1,1,w-2,h2-2),8,hover,press);icon(g,id,17,h2/2.f,20,white);text(g,label,RectF(34,6,w-38,24),13,white);if(focus)outline(g,RectF(1,1,w-2,h2-2),8,focusAccent(),1.8f);return TRUE;}
- bool primary=id==CREATE||id==JOIN||id==OPEN_OFFICIAL;float radius=primary?h2/2.f:10.f;
- if(primary&&!disabled){material(g,RectF(1,1,w-2,h2-2),radius,blend(blend(white,Color(255,255,255,255),hover),Color(255,223,221,235),press),blend(blend(Color(255,223,222,231),Color(255,238,238,244),hover),Color(255,200,198,212),press),Color(95,255,255,255));c=ink;}
+ if(id==COPY){if(hot||press>0)rounded(g,RectF(1,1,w-2,h2-2),5,ambient::rgb(0x303437));if(label==L"Пригласить"){icon(g,id,13,h2/2.f,19,white);text(g,label,RectF(26,h2/2.f-10,w-28,26),13,white,true);}else text(g,label.rfind(L"Не ",0)==0?L"Не скопировано":label,RectF(2,h2/2.f-10,w-4,26),12,white,true,1);if(focus)outline(g,RectF(1,1,w-2,h2-2),5,focusAccent(),1.8f);return TRUE;}
+ bool primary=id==CREATE||id==JOIN||id==OPEN_OFFICIAL;float radius=7.f;
+ if(primary&&!disabled){Color fill=blend(blend(white,ambient::rgb(0xFFFFFF),hover),ambient::rgb(0xD4D8DE),press);material(g,RectF(1,1,w-2,h2-2),radius,fill,fill,Color(0,0,0,0));c=ink;}
  else if(disabled)rounded(g,RectF(1,1,w-2,h2-2),radius,Color(255,44,45,51));else if(id==HOME_INVITE_CTA){radius=13;material(g,RectF(1,1,w-2,h2-2),radius,blend(ambient::rgb(0x343E56),ambient::rgb(0x4A5778),hover),blend(ambient::rgb(0x222A3E),ambient::rgb(0x333F59),hover),Color(72,212,220,245));}else tinted(g,RectF(1,1,w-2,h2-2),radius,hover,press);
  if(id==HOME_INVITE_CTA){icon(g,id,18,h2/2.f,20,white);text(g,label,RectF(34,h2/2.f-10,w-61,24),14,white,true,0);rave_glyph::draw(g,Glyph::ChevronRight,w-19.f,h2/2.f,16,hot?white:muted);}
  else if(id==ADVANCED){icon(g,id,15,h2/2.f,18,muted);text(g,label,RectF(31,h2/2.f-9,w-42,24),14,muted);}
@@ -881,21 +919,21 @@ extern "C" long gui_open(int hidden){
  instance=GetModuleHandleW(nullptr);HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);if(FAILED(hr))return hr;com=true;GdiplusStartupInput gs;if(GdiplusStartup(&gdiToken,&gs,nullptr)!=Ok)return E_FAIL;
  INITCOMMONCONTROLSEX ic{sizeof(ic),ICC_BAR_CLASSES|ICC_STANDARD_CLASSES};InitCommonControlsEx(&ic);
  wchar_t modPath[4096];DWORD n=GetModuleFileNameW(nullptr,modPath,4096);if(n>0&&n<4096){std::wstring p(modPath,n);auto a=p.find_last_of(L"\\/");if(a!=std::wstring::npos){p=p.substr(0,a+1);demoFile=p+L"watch-demo.mp4";p+=L"watch-demo.png";sampleArt=Image::FromFile(p.c_str());}}
- font=CreateFontW(-16,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
+ font=CreateFontW(-15,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
  fieldBrush=CreateSolidBrush(editColor);blackBrush=CreateSolidBrush(RGB(0,0,0));searchBrush=CreateSolidBrush(searchColor);messageBrush=CreateSolidBrush(messageColor);
  WNDCLASSW c{};c.lpfnWndProc=wnd_proc;c.hInstance=instance;c.lpszClassName=L"RaveRustMainV3";c.hCursor=LoadCursor(nullptr,IDC_ARROW);if(!RegisterClassW(&c))return HRESULT_FROM_WIN32(GetLastError());
  c.lpfnWndProc=video_proc;c.lpszClassName=L"RaveRustVideoV3";c.hbrBackground=blackBrush;if(!RegisterClassW(&c))return HRESULT_FROM_WIN32(GetLastError());
  c.lpfnWndProc=slider_proc;c.lpszClassName=L"RaveRustSliderV3";c.hbrBackground=nullptr;if(!RegisterClassW(&c))return HRESULT_FROM_WIN32(GetLastError());
  c.lpfnWndProc=volume_proc;c.lpszClassName=L"RaveRustVolumeV3";if(!RegisterClassW(&c))return HRESULT_FROM_WIN32(GetLastError());
  wnd=CreateWindowExW(0,L"RaveRustMainV3",L"Rave-Rust",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1120,650,nullptr,nullptr,instance,nullptr);if(!wnd)return HRESULT_FROM_WIN32(GetLastError());
- BOOL yes=TRUE;DwmSetWindowAttribute(wnd,20,&yes,sizeof(yes));COLORREF title=RGB(20,24,35);DwmSetWindowAttribute(wnd,35,&title,sizeof(title));
+ BOOL yes=TRUE;DwmSetWindowAttribute(wnd,20,&yes,sizeof(yes));COLORREF title=RGB(27,29,32);DwmSetWindowAttribute(wnd,35,&title,sizeof(title));
  edit(INVITE,ES_AUTOHSCROLL,14000,L"Вставьте ссылку-приглашение");edit(NAME,ES_AUTOHSCROLL,24);SetWindowTextW(ctrl[NAME],L"Гость");edit(ADDRESS,ES_AUTOHSCROLL,80);SetWindowTextW(ctrl[ADDRESS],L"127.0.0.1:39652");
  edit(PATH,ES_AUTOHSCROLL,3500,L"Выбрать видео");edit(MESSAGE,ES_AUTOHSCROLL,180,L"Сообщение…");edit(SEARCH,ES_AUTOHSCROLL,100,L"Поиск локального видео…");
  // hidden backing controls are kept for the Rust API and tests.
  edit(STATUS,ES_AUTOHSCROLL,2000);edit(MEMBERS,ES_MULTILINE,3000);edit(CHAT,ES_MULTILINE,12000);edit(TIME,ES_AUTOHSCROLL,100);edit(RECENT,ES_AUTOHSCROLL,3500);
  btn(BROWSE,L"Выбрать");btn(CREATE,L"Создать комнату");btn(JOIN,L"Войти в Rave-Rust");btn(OPEN_OFFICIAL,L"Открыть ссылку Rave");btn(LEAVE,L"Выйти");btn(COPY,L"Пригласить");
  btn(PLAY,L"Играть");btn(BACK,L"Назад на 10 секунд");btn(FWD,L"Вперёд на 10 секунд");btn(SEND,L"Отправить сообщение");
- btn(SEARCH_CLEAR,L"Очистить поиск");btn(HOME_NEW,L"Создать комнату");btn(HOME_JOIN,L"Войти по ссылке");btn(HOME_INVITE_CTA,L"Войти по ссылке");btn(HOME_SAMPLE,L"Демонстрационное видео   ·   12 сек.");btn(LOCAL,L"Локальное видео");btn(ADVANCED,L"Настройки сети");btn(CANCEL,L"Назад");btn(MEMBER_TOGGLE,L"Участники");btn(CHAT_TAB,L"Чат");btn(CHAT_BOTTOM,L"Новые сообщения");btn(CHAT_VIS,L"Скрыть чат");btn(MUTE,L"Выключить звук");btn(FULL,L"На весь экран");btn(MENU,L"Меню");btn(WIN_MIN,L"Свернуть");btn(WIN_MAX,L"Развернуть");btn(WIN_CLOSE,L"Закрыть");btn(HOME_RECENT,L"Недавнее видео");btn(MODE_PC,L"Этот ПК");btn(MODE_LAN,L"Локальная сеть");btn(DIRECT_URL,L"Веб-видео");
+ btn(SEARCH_CLEAR,L"Очистить поиск");btn(HOME_NEW,L"Создать комнату");btn(HOME_JOIN,L"Войти по ссылке");btn(HOME_INVITE_CTA,L"Войти по ссылке");btn(HOME_SAMPLE,L"Ночной берег · Демо · 0:12");btn(LOCAL,L"Локальное видео");btn(ADVANCED,L"Настройки сети");btn(CANCEL,L"Назад");btn(MEMBER_TOGGLE,L"Участники");btn(CHAT_TAB,L"Чат");btn(CHAT_BOTTOM,L"Новые сообщения");btn(CHAT_VIS,L"Скрыть чат");btn(MUTE,L"Выключить звук");btn(FULL,L"На весь экран");btn(MENU,L"Меню");btn(WIN_MIN,L"Свернуть");btn(WIN_MAX,L"Развернуть");btn(WIN_CLOSE,L"Закрыть");btn(HOME_RECENT,L"Недавнее видео");btn(MODE_PC,L"Этот ПК");btn(MODE_LAN,L"Локальная сеть");btn(DIRECT_URL,L"Веб-видео");
  video=CreateWindowExW(0,L"RaveRustVideoV3",L"",WS_CHILD,0,0,1,1,wnd,nullptr,instance,nullptr);
  child(L"RaveRustSliderV3",L"Позиция видео",SEEK,WS_TABSTOP);child(L"RaveRustVolumeV3",L"Громкость",VOLUME,WS_TABSTOP);
  for(int id:{LEAVE,PLAY,BACK,FWD,SEEK,SEND})EnableWindow(ctrl[id],FALSE);
@@ -903,6 +941,8 @@ extern "C" long gui_open(int hidden){
 }
 extern "C" HWND gui_surface(){return video;} extern "C" int gui_is_full(){return fullScreen?1:0;} extern "C" int gui_shown(int id){return id>=0&&id<150&&ctrl[id]&&(GetWindowLongPtrW(ctrl[id],GWL_STYLE)&WS_VISIBLE)?1:0;} extern "C" void gui_browse(){browse();}
 extern "C" int gui_page(){return screen;}
+extern "C" int gui_home_selection(){return homeSelected;}
+extern "C" int gui_home_create_selection(){return dispatchedHome;}
 extern "C" void gui_screen(int page){
  int next=std::clamp(page,0,3);bool changed=screen!=next;
  if(fullScreen&&next!=3)fullscreen();
@@ -919,11 +959,10 @@ extern "C" void gui_screen(int page){
  }
 }
 extern "C" void gui_join_mode(int mode){int value=std::clamp(mode,0,3);if(joinMode!=value){joinMode=value;if(screen==2)layout();}}
-extern "C" void gui_room_status(int kind){int value=std::clamp(kind,0,2);if(roomStatusKind!=value){roomStatusKind=value;if(screen==3&&!fullScreen){RECT r;GetClientRect(wnd,&r);RECT strip{0,54,r.right-sideWidth(r.right),80};InvalidateRect(wnd,&strip,FALSE);}}}
+extern "C" void gui_room_status(int kind){int value=std::clamp(kind,0,2);if(roomStatusKind!=value){roomStatusKind=value;if(screen==3&&!fullScreen){RECT r;GetClientRect(wnd,&r);RECT strip{0,44,r.right-sideWidth(r.right),83};InvalidateRect(wnd,&strip,FALSE);}}}
 extern "C" void gui_resize(int w,int h){if(wnd)SetWindowPos(wnd,nullptr,0,0,std::clamp(w,730,1800),std::clamp(h,520,1000),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);}
 static int stepFormTab(bool backwards,int from=-1){
- if(screen!=1&&screen!=2)return 0;
- std::vector<int> order=screen==1?std::vector<int>{CANCEL,NAME,PATH,BROWSE,MODE_PC,MODE_LAN,ADVANCED,ADDRESS,CREATE,WIN_MIN,WIN_MAX,WIN_CLOSE}:std::vector<int>{CANCEL,INVITE,NAME,PATH,BROWSE,JOIN,OPEN_OFFICIAL,WIN_MIN,WIN_MAX,WIN_CLOSE};
+ std::vector<int> order=screen==0?std::vector<int>{LOCAL,DIRECT_URL,HOME_JOIN,SEARCH,SEARCH_CLEAR,HOME_RECENT,HOME_SAMPLE,HOME_NEW,WIN_MIN,WIN_MAX,WIN_CLOSE}:screen==3?std::vector<int>{LEAVE,CHAT_VIS,PLAY,BACK,FWD,SEEK,MUTE,VOLUME,FULL,COPY,CHAT_TAB,MEMBER_TOGGLE,CHAT_BOTTOM,MESSAGE,SEND,WIN_MIN,WIN_MAX,WIN_CLOSE}:screen==1?std::vector<int>{CANCEL,NAME,PATH,BROWSE,MODE_PC,MODE_LAN,ADVANCED,ADDRESS,CREATE,WIN_MIN,WIN_MAX,WIN_CLOSE}:std::vector<int>{CANCEL,INVITE,NAME,PATH,BROWSE,JOIN,OPEN_OFFICIAL,WIN_MIN,WIN_MAX,WIN_CLOSE};
  order.erase(std::remove_if(order.begin(),order.end(),[](int id){return !ctrl[id]||!(GetWindowLongPtrW(ctrl[id],GWL_STYLE)&WS_VISIBLE)||!IsWindowEnabled(ctrl[id]);}),order.end());if(order.empty())return 0;
  auto it=std::find_if(order.begin(),order.end(),[&](int id){return from>=0?from==id:ctrl[id]==GetFocus();});size_t idx=it==order.end()?(backwards?order.size()-1:0):((it-order.begin())+order.size()+(backwards?-1:1))%order.size();if(from<0)SetFocus(ctrl[order[idx]]);return order[idx];
 }
@@ -932,6 +971,11 @@ extern "C" int gui_pump(){
  MSG m;while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){
   if(m.message==WM_QUIT)closed=true;
   if(m.message==WM_KEYDOWN&&screen==0&&!fullScreen){
+   if((m.wParam==VK_UP||m.wParam==VK_DOWN)&&(GetFocus()==ctrl[HOME_SAMPLE]||GetFocus()==ctrl[HOME_RECENT])){
+    RECT r;GetClientRect(wnd,&r);auto h=homeLayout(r.right);auto it=std::find(h.items.begin(),h.items.end(),GetDlgCtrlID(GetFocus()));
+    if(it!=h.items.end()){int n=std::clamp((int)(it-h.items.begin())+(m.wParam==VK_UP?-1:1),0,(int)h.items.size()-1);homeSelected=h.items[n];layout();SetFocus(ctrl[homeSelected]);}
+    continue;
+   }
    if((GetKeyState(VK_CONTROL)&0x8000)&&m.wParam=='K'){SetFocus(ctrl[SEARCH]);continue;}
    if((GetKeyState(VK_CONTROL)&0x8000)&&m.wParam=='O'){queue(LOCAL);continue;}
    if(m.wParam==VK_ESCAPE&&GetFocus()==ctrl[SEARCH]&&!str(SEARCH).empty()){SetWindowTextW(ctrl[SEARCH],L"");layout();continue;}
@@ -942,23 +986,23 @@ extern "C" int gui_pump(){
     offset=m.wParam==VK_HOME?0:m.wParam==VK_END?maxOffset:std::clamp(offset+(m.wParam==VK_PRIOR?-step:step),0,maxOffset);
     if(!membersOpen){followBottom=offset>=maxOffset;if(followBottom)unread=0;layout();}else refresh();continue;
    }
-   if(m.message==WM_KEYDOWN&&m.wParam==VK_TAB&&(screen==1||screen==2)){stepFormTab((GetKeyState(VK_SHIFT)&0x8000)!=0);continue;}
+   if(m.message==WM_KEYDOWN&&m.wParam==VK_TAB){stepFormTab((GetKeyState(VK_SHIFT)&0x8000)!=0);continue;}
   if(m.message==WM_KEYDOWN&&m.wParam==VK_F11){fullscreen();continue;}
   if(fullScreen&&m.message==WM_KEYDOWN&&m.wParam==VK_ESCAPE){fullscreen();continue;}
   if(m.message==WM_KEYDOWN&&m.wParam==VK_RETURN&&GetFocus()==ctrl[MESSAGE]){if(IsWindowEnabled(ctrl[SEND]))queue(SEND);continue;}
   if(wnd&&IsDialogMessageW(wnd,&m))continue;TranslateMessage(&m);DispatchMessageW(&m);
- }if(closed)return -1;if(events.empty())return 0;int x=events.front();events.pop_front();if(x==SEEK&&!seekEvents.empty()){dispatchedSeek=seekEvents.front();seekEvents.pop_front();}return x;
+ }if(closed)return -1;if(events.empty())return 0;int x=events.front();events.pop_front();if(x==SEEK&&!seekEvents.empty()){dispatchedSeek=seekEvents.front();seekEvents.pop_front();}if(x==HOME_NEW&&!homeCreateEvents.empty()){dispatchedHome=homeCreateEvents.front();homeCreateEvents.pop_front();}return x;
 }
 extern "C" void gui_wait(unsigned ms){MsgWaitForMultipleObjectsEx(0,nullptr,ms,QS_ALLINPUT,MWMO_INPUTAVAILABLE);}
 extern "C" int gui_read(int id,wchar_t* textOut,int count){if(id<0||id>=150||!ctrl[id])return 0;return GetWindowTextW(ctrl[id],textOut,count);}
 extern "C" void gui_write(int id,const wchar_t* t){
  if(id<0||id>=150||!ctrl[id]||str(id)==t)return;SetWindowTextW(ctrl[id],t);
  if(id==ADDRESS){InvalidateRect(ctrl[MODE_PC],nullptr,FALSE);InvalidateRect(ctrl[MODE_LAN],nullptr,FALSE);}
- if(id==RECENT&&screen==0)layout();
+ if(id==RECENT){SetWindowTextW(ctrl[HOME_RECENT],mediaTitle(str(id)).c_str());if(str(id)!=recentArtKey)clearRecentArt();if(screen==0)layout();}
  if(id==STATUS||id==TIME||id==PATH||id==MEMBERS||id==NAME){
   if(screen==3&&(id==TIME||id==STATUS||id==PATH)){
    RECT r;GetClientRect(wnd,&r);int rx=r.right-sideWidth(r.right);
-   RECT dirty=id==TIME?RECT{236,r.bottom-33,rx-36,r.bottom}:RECT{0,54,rx,80};
+   RECT dirty=id==TIME?RECT{145,r.bottom-42,rx-82-(rx<560?59:88),r.bottom}:RECT{0,44,rx,83};
    if(dirty.right>dirty.left)InvalidateRect(wnd,&dirty,FALSE);return;
   }
   if(id==MEMBERS&&screen==3){if(membersOpen)layout();else InvalidateRect(ctrl[MEMBER_TOGGLE],nullptr,FALSE);}
@@ -1019,7 +1063,7 @@ extern "C" int gui_test_volume(int percent){
 extern "C" int gui_seek(){return dispatchedSeek;}
 extern "C" void gui_test_seek_queue(int value){slider=std::clamp(value,0,1000);queue(SEEK);slider=actualSlider;}
 extern "C" void gui_click(int id){if(id>=0&&id<150&&ctrl[id])SendMessageW(ctrl[id],BM_CLICK,0,0);}
-extern "C" void gui_close(){ambientGeneration.fetch_add(1);resetMotion();hideSeekTip();if(seekTip){DestroyWindow(seekTip);seekTip=nullptr;}if(controlTip){DestroyWindow(controlTip);controlTip=nullptr;}if(wnd)DestroyWindow(wnd);if(font)DeleteObject(font);if(searchBrush)DeleteObject(searchBrush);if(messageBrush)DeleteObject(messageBrush);if(fieldBrush)DeleteObject(fieldBrush);if(blackBrush)DeleteObject(blackBrush);if(sampleArt)delete sampleArt;if(gdiToken)GdiplusShutdown(gdiToken);if(com)CoUninitialize();wnd=nullptr;video=nullptr;}
+extern "C" void gui_close(){ambientGeneration.fetch_add(1);clearRecentArt();resetMotion();hideSeekTip();if(seekTip){DestroyWindow(seekTip);seekTip=nullptr;}if(controlTip){DestroyWindow(controlTip);controlTip=nullptr;}if(wnd)DestroyWindow(wnd);if(font)DeleteObject(font);if(searchBrush)DeleteObject(searchBrush);if(messageBrush)DeleteObject(messageBrush);if(fieldBrush)DeleteObject(fieldBrush);if(blackBrush)DeleteObject(blackBrush);if(sampleArt)delete sampleArt;if(gdiToken)GdiplusShutdown(gdiToken);if(com)CoUninitialize();wnd=nullptr;video=nullptr;}
 
 
 extern "C" long gui_capture(const wchar_t* file){
