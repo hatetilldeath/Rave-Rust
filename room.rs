@@ -52,6 +52,7 @@ impl RoomSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoomStatus {
     Connecting,
+    Connected,
     Reconnecting,
     MediaMismatch,
     InvitationRejected,

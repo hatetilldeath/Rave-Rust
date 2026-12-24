@@ -270,7 +270,9 @@ impl App {
         if ready() && dur() > 0 && x.hash.is_some() {
             let x = self.loading.take().unwrap();
             gui::fit();
-            self.gui.write(RECENT, x.path.label());
+            if !x.path.direct() {
+                self.gui.write(RECENT, x.path.label());
+            }
             self.loaded = Some((x.path, x.hash.unwrap(), dur()));
             self.activate(x.next)?;
         }
@@ -303,6 +305,10 @@ impl App {
     }
     fn command(&mut self, e: i32) -> Result<(), String> {
         match e {
+            HOME_DROP => {
+                self.gui.screen(1);
+                self.status("Файл выбран. Укажите имя и создайте комнату.");
+            }
             HOME_NEW => {
                 self.gui.screen(1);
                 self.status("");
@@ -427,20 +433,23 @@ impl App {
                 RoomStatus::InvitationRejected => "Приглашение неверно".into(),
                 RoomStatus::CertificateMismatch => "Не совпал сертификат комнаты".into(),
                 RoomStatus::WaitingForHost => "Ожидаем ведущего…".into(),
-                _ if v.pending_chat > 0 => format!("Чат: отправка {}", v.pending_chat),
-                _ if v.role == Some(RoomRole::Host) => "Ведущий".into(),
-                _ if v.role == Some(RoomRole::Viewer) => "В комнате".into(),
-                RoomStatus::Reconnecting => "Переподключение…".into(),
+                RoomStatus::Reconnecting => "Переподключаемся…".into(),
                 RoomStatus::Connecting => "Подключаемся…".into(),
                 RoomStatus::Other(text) => text.clone(),
+                RoomStatus::Connected if v.pending_chat > 0 => {
+                    format!("Чат: отправка {}", v.pending_chat)
+                }
+                RoomStatus::Connected if v.role == Some(RoomRole::Host) => "Ведущий".into(),
+                RoomStatus::Connected if v.role == Some(RoomRole::Viewer) => "В комнате".into(),
+                RoomStatus::Connected => "Подключаемся…".into(),
             };
             self.status(shown);
             gui::room_status(match &v.status {
                 RoomStatus::MediaMismatch
                 | RoomStatus::InvitationRejected
                 | RoomStatus::CertificateMismatch => 2,
-                _ if active => 1,
                 RoomStatus::Other(_) => 2,
+                RoomStatus::Connected if active => 1,
                 _ => 0,
             });
             if let Some(s) = &v.snapshot {
@@ -534,7 +543,11 @@ impl App {
 }
 fn stamp(ms: u64) -> String {
     let s = ms / 1000;
-    format!("{:02}:{:02}", s / 60, s % 60)
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{:02}:{:02}", s / 60, s % 60)
+    }
 }
 fn serve(bind: &str, output: Option<&Path>, advertise: Option<&str>) -> Result<(), String> {
     let mut s = server::start(bind.parse().map_err(|_| "Use numeric IP:port")?)?;
@@ -826,10 +839,37 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
     if gui::shown(HOME_SAMPLE) {
         return Err("Search filter did not hide nonmatching demo".into());
     }
-    app.gui.write(SEARCH, "");
-    if !gui::shown(HOME_SAMPLE) {
+    if !gui::shown(SEARCH_CLEAR) {
+        return Err("Search clear control unavailable".into());
+    }
+    gui::click(SEARCH_CLEAR);
+    if !gui::shown(HOME_SAMPLE) || !app.gui.read(SEARCH).is_empty() {
         return Err("Search clear did not restore demo".into());
     }
+    gui::test_motion_mode(0);
+    gui::test_hover(HOME_SAMPLE);
+    if gui::motion_active() {
+        return Err("Reduced-motion test started an animation timer".into());
+    }
+    gui::test_hover(0);
+    gui::test_motion_mode(-1);
+    let absolute = fs::canonicalize(file).map_err(err)?;
+    // Strip Win32 long-path prefix only for our synthetic local drop fixture.
+    let fixture = absolute
+        .to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .to_owned();
+    if gui::test_drop(Path::new(&fixture), 2) || !gui::test_drop(Path::new(&fixture), 1) {
+        return Err("Local single-file drop validation failed".into());
+    }
+    if app.gui.pump() != HOME_DROP {
+        return Err("Drop did not queue create-form action".into());
+    }
+    app.command(HOME_DROP)?;
+    if app.session.is_some() || app.loaded.is_some() || app.loading.is_some() {
+        return Err("File drop automatically started media or room".into());
+    }
+    app.command(CANCEL)?;
     app.gui.write(RECENT, "synthetic-recent-test.mp4");
     app.gui.write(SEARCH, "synthetic-recent");
     if !gui::shown(HOME_RECENT) || gui::shown(HOME_SAMPLE) || gui::control_y(HOME_RECENT) != 155 {
@@ -1010,6 +1050,26 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
                     );
                 }
                 app.gui.chat_update("", "");
+                verify_aspect()?;
+                let before = gui::video_metric(0);
+                gui::click(CHAT_VIS);
+                if gui::shown(MESSAGE) || gui::video_metric(0) <= before {
+                    return Err("Chat hide did not expand the player".into());
+                }
+                verify_aspect()?;
+                gui::click(CHAT_VIS);
+                if !gui::shown(MESSAGE) || gui::video_metric(0) != before {
+                    return Err("Chat show did not restore the sidebar".into());
+                }
+                verify_aspect()?;
+                let preview = gui::test_seek_hover(500);
+                if preview.abs_diff(gui::dur() / 2) > 100 || app.gui.pump() == SEEK {
+                    return Err("Seek hover advanced playback or returned wrong time".into());
+                }
+                let volume = gui::test_volume(65);
+                if volume.abs_diff(65) > 3 {
+                    return Err(format!("Local Media Foundation volume not set: {volume}"));
+                }
                 gui::click(PLAY);
                 step = 1;
             }
@@ -1021,6 +1081,7 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
             if !gui::is_full() {
                 return Err("Fullscreen button failed".into());
             }
+            verify_aspect()?;
             gui::click(FULL);
             if gui::is_full() {
                 return Err("Fullscreen exit failed".into());
@@ -1043,6 +1104,31 @@ fn review(file: &Path, folder: &Path, size: (i32, i32)) -> Result<(), String> {
     app.gui.wait(150);
     app.gui.pump();
     app.gui.capture(&folder.join("lobby.png"))?;
+    gui::test_motion_mode(1);
+    gui::test_hover(HOME_SAMPLE);
+    let begin = Instant::now();
+    while begin.elapsed() < Duration::from_millis(55) {
+        app.gui.wait(16);
+        app.gui.pump();
+    }
+    app.gui.capture(&folder.join("lobby-hover-normal.png"))?;
+    while gui::motion_active() && begin.elapsed() < Duration::from_millis(400) {
+        app.gui.wait(16);
+        app.gui.pump();
+    }
+    if gui::motion_active() {
+        return Err("Motion timer did not settle".into());
+    }
+    app.gui.capture(&folder.join("lobby-hover-settled.png"))?;
+    gui::test_motion_mode(0);
+    gui::test_hover(HOME_SAMPLE);
+    app.gui.pump();
+    if gui::motion_active() {
+        return Err("Reduced-motion animated unexpectedly".into());
+    }
+    app.gui.capture(&folder.join("lobby-hover-reduced.png"))?;
+    gui::test_hover(0);
+    gui::test_motion_mode(-1);
     app.command(HOME_JOIN)?;
     app.gui.pump();
     app.gui.capture(&folder.join("join-empty.png"))?;
@@ -1116,9 +1202,50 @@ fn review(file: &Path, folder: &Path, size: (i32, i32)) -> Result<(), String> {
             }
         }
         if playing_sent && gui::playing() && gui::pos() > 1500 {
+            verify_aspect()?;
             app.gui.capture(&folder.join("watch-room.png"))?;
+            gui::click(CHAT_VIS);
+            verify_aspect()?;
+            app.gui.wait(100);
+            app.gui.pump();
+            app.gui
+                .capture(&folder.join("watch-room-chat-hidden.png"))?;
+            gui::click(CHAT_VIS);
+            verify_aspect()?;
+            gui::click(PLAY);
+            let pause_deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let e = app.gui.pump();
+                if e < 0 {
+                    return Err("Review window closed".into());
+                }
+                if e > 0 {
+                    app.command(e)?;
+                }
+                app.tick()?;
+                let paused = app
+                    .session
+                    .as_ref()
+                    .and_then(|r| r.view().snapshot)
+                    .is_some_and(|s| !s.play);
+                if paused && !gui::playing() && !gui::motion_active() {
+                    break;
+                }
+                if Instant::now() > pause_deadline {
+                    return Err("Review pause did not settle".into());
+                }
+                app.gui.wait(40);
+            }
+            let paused_pos = gui::pos();
+            app.gui.wait(250);
+            app.gui.pump();
+            app.tick()?;
+            if gui::playing() || gui::pos().abs_diff(paused_pos) > 100 || gui::motion_active() {
+                return Err("Paused view did not remain still".into());
+            }
+            app.gui.capture(&folder.join("watch-room-paused.png"))?;
             println!(
-                "PASS own-window captures: lobby, three join states, create, actual TLS watch room"
+                "PASS own-window captures: lobby, three join states, create, actual TLS watch room and paused still frame"
             );
             return Ok(());
         }
@@ -1180,4 +1307,41 @@ fn backend_smoke() -> Result<(), String> {
         "PASS 10 backend create/join/leave cycles; max listener rebind wait={max_release_ms} ms"
     );
     Ok(())
+}
+
+fn verify_aspect() -> Result<(), String> {
+    let viewport = (gui::video_metric(0), gui::video_metric(1));
+    let fitted = (gui::video_metric(2), gui::video_metric(3));
+    let media = (gui::video_metric(4), gui::video_metric(5));
+    if viewport.0 <= 0
+        || viewport.1 <= 0
+        || fitted.0 <= 0
+        || fitted.1 <= 0
+        || media.0 < 32
+        || media.1 < 32
+    {
+        return Err("Missing native video geometry".into());
+    }
+    let expected = media.0 as f64 / media.1 as f64;
+    let actual = fitted.0 as f64 / fitted.1 as f64;
+    if fitted.0 > viewport.0 || fitted.1 > viewport.1 || (actual / expected - 1.0).abs() > 0.018 {
+        return Err(format!(
+            "Video aspect mismatch expected={expected:.4} actual={actual:.4}"
+        ));
+    }
+    println!(
+        "PASS aspect: media {}x{}, viewport {}x{}, fitted {}x{}",
+        media.0, media.1, viewport.0, viewport.1, fitted.0, fitted.1
+    );
+    Ok(())
+}
+#[cfg(test)]
+mod ui_time_tests {
+    use super::stamp;
+    #[test]
+    fn time_readout_supports_hours() {
+        assert_eq!(stamp(0), "00:00");
+        assert_eq!(stamp(61000), "01:01");
+        assert_eq!(stamp(3661000), "1:01:01");
+    }
 }

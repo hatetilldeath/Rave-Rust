@@ -68,6 +68,8 @@ fn status(text: String) -> RoomStatus {
         RoomStatus::Reconnecting
     } else if text == "Connecting..." {
         RoomStatus::Connecting
+    } else if text.starts_with("Connected host") || text.starts_with("Connected viewer") {
+        RoomStatus::Connected
     } else {
         RoomStatus::Other(text)
     }

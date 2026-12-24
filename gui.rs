@@ -16,6 +16,9 @@ pub const BROWSE: i32 = 101;
 pub const CREATE: i32 = 102;
 pub const JOIN: i32 = 103;
 pub const OPEN_OFFICIAL: i32 = 137;
+pub const CHAT_VIS: i32 = 142;
+pub const SEARCH_CLEAR: i32 = 144;
+pub const HOME_DROP: i32 = 145;
 pub const HOME_INVITE_CTA: i32 = 138;
 pub const INVITE_CHANGED: i32 = 141;
 pub const RECENT: i32 = 20;
@@ -55,7 +58,15 @@ extern "C" {
     fn gui_read(id: i32, out: *mut u16, n: i32) -> i32;
     fn gui_write(id: i32, text: *const u16);
     fn gui_enable(id: i32, yes: i32);
-    fn gui_progress(v: i32);
+    fn gui_progress(v: i32, duration: u64);
+    fn gui_fit_video();
+    fn gui_video_metric(which: i32) -> i32;
+    fn gui_test_motion_mode(value: i32);
+    fn gui_test_hover(id: i32);
+    fn gui_motion_active() -> i32;
+    fn gui_test_drop(path: *const u16, count: u32) -> i32;
+    fn gui_test_seek_hover(permille: i32) -> u64;
+    fn gui_test_volume(percent: i32) -> i32;
     fn gui_seek() -> i32;
     fn gui_close();
     #[link_name = "open_url"]
@@ -71,7 +82,7 @@ extern "C" {
     fn media_play(p: i32) -> i32;
     fn media_seek(p: f64) -> i32;
     fn media_frames() -> i64;
-    fn fit_media();
+
     fn media_rate(n: f64) -> i32;
     fn media_seeking() -> i32;
     fn gui_click(id: i32);
@@ -107,7 +118,7 @@ impl Gui {
         unsafe { gui_enable(id, yes as i32) }
     }
     pub fn progress(&self, p: u64, d: u64) {
-        unsafe { gui_progress((p.saturating_mul(1000) / d.max(1)).min(1000) as i32) }
+        unsafe { gui_progress((p.saturating_mul(1000) / d.max(1)).min(1000) as i32, d) }
     }
     pub fn seek_value(&self) -> u64 {
         unsafe { gui_seek().max(0) as u64 }
@@ -182,7 +193,7 @@ pub fn frames() -> i64 {
 }
 
 pub fn fit() {
-    unsafe { fit_media() }
+    unsafe { gui_fit_video() }
 }
 pub fn rate(n: f64) {
     let _ = unsafe { media_rate(n) };
@@ -263,4 +274,28 @@ pub fn test_chat_wheel(inside: bool, delta: i32) {
 
 pub fn control_y(id: i32) -> i32 {
     unsafe { gui_control_y(id) }
+}
+
+pub fn video_metric(which: i32) -> i32 {
+    unsafe { gui_video_metric(which) }
+}
+pub fn test_seek_hover(permille: i32) -> u64 {
+    unsafe { gui_test_seek_hover(permille) }
+}
+pub fn test_volume(percent: i32) -> i32 {
+    unsafe { gui_test_volume(percent) }
+}
+
+pub fn test_motion_mode(value: i32) {
+    unsafe { gui_test_motion_mode(value) }
+}
+pub fn test_hover(id: i32) {
+    unsafe { gui_test_hover(id) }
+}
+pub fn motion_active() -> bool {
+    unsafe { gui_motion_active() != 0 }
+}
+pub fn test_drop(path: &Path, count: u32) -> bool {
+    let w = wide(path.as_os_str());
+    unsafe { gui_test_drop(w.as_ptr(), count) != 0 }
 }

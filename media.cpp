@@ -1,14 +1,17 @@
 // System player adapter; the window, network and room logic live elsewhere.
 #define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #include <windows.h>
 #include <mfapi.h>
 #include <mfmediaengine.h>
 #include <wrl/client.h>
 #include <shlwapi.h>
 #include <atomic>
+#include <algorithm>
+#include <cmath>
 using Microsoft::WRL::ComPtr;
 static ComPtr<IMFMediaEngine> engine; static ComPtr<IMFMediaEngineEx> display;
-static HWND surface=nullptr; static bool mf=false; static std::atomic<LONG> failure{0};
+static HWND surface=nullptr; static bool mf=false; static std::atomic<LONG> failure{0}; static double localVolume=1.0;
 class Notify final: public IMFMediaEngineNotify {
  volatile LONG refs=1;
 public:
@@ -23,11 +26,16 @@ public:
 };
 #define TRYHR(x) {HRESULT r=(x);if(FAILED(r))return static_cast<long>(r);}
 extern "C" void close_media(){if(engine)engine->Shutdown();display.Reset();engine.Reset();surface=nullptr;if(mf)MFShutdown();mf=false;failure=0;}
-extern "C" void fit_media(){if(!surface||!display||!engine)return;RECT r;GetClientRect(surface,&r);DWORD w=0,h=0;LONG cw=r.right,ch=r.bottom;
- if(cw<=0||ch<=0)return;if(SUCCEEDED(engine->GetNativeVideoSize(&w,&h))&&w&&h){
-  if(double(cw)/ch>double(w)/h){LONG a=LONG(double(ch)*w/h);r.left=(cw-a)/2;r.right=r.left+a;}
-  else {LONG a=LONG(double(cw)*h/w);r.top=(ch-a)/2;r.bottom=r.top+a;}}
- MFARGB black{};display->UpdateVideoStream(nullptr,&r,&black);
+// GetNativeVideoSize is display-aspect-corrected (Microsoft Media Foundation).
+extern "C" int media_native_size(DWORD* w,DWORD* h){
+ if(!w||!h)return 0;*w=*h=0;
+ return engine&&SUCCEEDED(engine->GetNativeVideoSize(w,h))&&*w>0&&*h>0&&*w<=32768&&*h<=32768;
+}
+extern "C" void fit_media(){
+ if(!surface||!display||!engine)return;
+ RECT client;GetClientRect(surface,&client);if(client.right<=0||client.bottom<=0)return;
+ // The child HWND itself is aspect-fitted by native.cpp. Use the entire child.
+ MFARGB black{};display->UpdateVideoStream(nullptr,&client,&black);
 }
 static long open_source(HWND hwnd,const wchar_t* file,int mute,bool direct){
  close_media();surface=hwnd;TRYHR(MFStartup(MF_VERSION));mf=true;
@@ -37,7 +45,7 @@ static long open_source(HWND hwnd,const wchar_t* file,int mute,bool direct){
  TRYHR(fac->CreateInstance(0,at.Get(),&engine));TRYHR(engine.As(&display));
  wchar_t url[4096]={};DWORD n=4096;if(!direct){TRYHR(UrlCreateFromPathW(file,url,&n,0));}
  BSTR b=SysAllocString(direct?file:url);if(!b)return E_OUTOFMEMORY;HRESULT result=engine->SetSource(b);SysFreeString(b);TRYHR(result);
- if(mute)engine->SetMuted(TRUE);return S_OK;
+ engine->SetVolume(localVolume);if(mute)engine->SetMuted(TRUE);return S_OK;
 }
 extern "C" long open_media(HWND hwnd,const wchar_t* file,int mute){return open_source(hwnd,file,mute,false);} extern "C" long open_url(HWND hwnd,const wchar_t* url,int mute){return open_source(hwnd,url,mute,true);}
 extern "C" int media_ready(){return engine && engine->GetReadyState()>=MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA;}
@@ -55,3 +63,13 @@ extern "C" long media_rate(double n){return engine?engine->SetPlaybackRate(n):E_
 extern "C" int media_seeking(){return engine&&engine->IsSeeking();}
 
 extern "C" int media_toggle_mute(){if(!engine)return 0;BOOL m=!engine->GetMuted();engine->SetMuted(m);return m?1:0;}
+
+extern "C" int media_set_volume(int percent){
+ if(!engine)return 0;
+ double value=std::clamp(percent,0,100)/100.0;
+ if(FAILED(engine->SetVolume(value)))return 0;
+ localVolume=value;return 1;
+}
+extern "C" int media_volume_value(){
+ return (int)std::lround((engine?engine->GetVolume():localVolume)*100.0);
+}
