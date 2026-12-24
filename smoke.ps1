@@ -14,7 +14,10 @@ function EphemeralPort($address){
 $port=EphemeralPort '127.0.0.1'
 $server=$null;$hostp=$null;$guestp=$null;$probe=$null;$proxy=$null;$mediaServer=$null;$samples=@();$timer=[Diagnostics.Stopwatch]::StartNew()
 function Launch($label,[string[]]$argv){
- Start-Process -FilePath $exe -WorkingDirectory $dir -WindowStyle Hidden -PassThru -ArgumentList $argv -RedirectStandardOutput (Join-Path $log "$label.out.txt") -RedirectStandardError (Join-Path $log "$label.err.txt")
+ $p=Start-Process -FilePath $exe -WorkingDirectory $dir -WindowStyle Hidden -PassThru -ArgumentList $argv -RedirectStandardOutput (Join-Path $log "$label.out.txt") -RedirectStandardError (Join-Path $log "$label.err.txt")
+ # Acquire the process handle while it is alive; Windows PowerShell can otherwise lose ExitCode.
+ $null=$p.Handle
+ return $p
 }
 try {
  $server=Launch 'server' @('--test-server',"127.0.0.1:$port",('"' + $inv + '"'))
@@ -44,7 +47,11 @@ try {
  }
  if($samples.Count){$samples|Export-Csv -NoTypeInformation -Path (Join-Path $log 'memory.csv')}
  foreach($name in @('server','host','guest','probe','proxy','media')){foreach($ext in @('out','err')){$f=Join-Path $log "$name.$ext.txt";if(Test-Path -LiteralPath $f){Get-Content -LiteralPath $f}}}
- foreach($p in @($hostp,$guestp,$probe)){if(!$p.HasExited -or $p.ExitCode -ne 0){throw "Smoke failed: process $($p.Id)"}}
+ foreach($p in @($hostp,$guestp,$probe)){
+   if(!$p.HasExited){throw "Smoke timed out: process $($p.Id)"}
+   $p.WaitForExit()
+   if($null -eq $p.ExitCode -or $p.ExitCode -ne 0){throw "Smoke failed: process $($p.Id), exit=$($p.ExitCode)"}
+ }
  "PASS network run (delay=$Delay): $log"
 } finally {
  foreach($p in @($hostp,$guestp,$probe,$proxy,$mediaServer,$server)){if($null -ne $p -and !$p.HasExited){$p.Kill();$p.WaitForExit()}}

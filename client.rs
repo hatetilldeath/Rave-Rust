@@ -1,4 +1,8 @@
-use crate::{protocol::*, trust};
+use crate::{
+    protocol::*,
+    room::{ChatLine, Member, RoomCommandError, RoomSnapshot},
+    trust,
+};
 use rustls::{pki_types::ServerName, ClientConfig, ClientConnection, StreamOwned};
 use std::{
     collections::VecDeque,
@@ -12,35 +16,12 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-#[derive(Debug, Clone)]
-pub struct Snapshot {
-    pub rev: u64,
-    pub pos: u64,
-    pub play: bool,
-    pub dur: u64,
-    pub members: Vec<Person>,
-    pub chat: Vec<Line>,
-    pub received: Instant,
-    pub age_ms: u64,
-    pub rtt: u64,
-}
-impl Snapshot {
-    pub fn target(&self) -> u64 {
-        self.pos
-            .saturating_add(if self.play {
-                self.age_ms + self.received.elapsed().as_millis() as u64
-            } else {
-                0
-            })
-            .min(self.dur)
-    }
-}
 #[derive(Clone)]
 pub struct View {
     pub status: String,
     pub role: Option<bool>,
     pub id: Option<u64>,
-    pub snapshot: Option<Snapshot>,
+    pub snapshot: Option<Arc<RoomSnapshot>>,
     pub generation: u64,
     pub pending_chat: usize,
 }
@@ -56,14 +37,54 @@ impl Default for View {
         }
     }
 }
+struct Queued {
+    request: Request,
+    generation: Option<u64>,
+}
 pub struct Client {
-    pub view: Arc<Mutex<View>>,
-    pub tx: SyncSender<Request>,
+    view: Arc<Mutex<View>>,
+    tx: SyncSender<Queued>,
     stop: Arc<AtomicBool>,
-    pub connected: Arc<AtomicBool>,
+    connected: Arc<AtomicBool>,
     next_chat: AtomicU64,
 }
 impl Client {
+    pub(crate) fn view(&self) -> View {
+        self.view.lock().unwrap().clone()
+    }
+    pub(crate) fn is_connected(&self) -> bool {
+        self.connected.load(Ordering::Acquire)
+    }
+    pub(crate) fn set_playback(&self, pos: u64, play: bool) -> Result<(), RoomCommandError> {
+        if !self.is_connected() {
+            return Err(RoomCommandError::NotConnected);
+        }
+        let generation = {
+            let view = self.view.lock().unwrap();
+            if !self.is_connected() {
+                return Err(RoomCommandError::NotConnected);
+            }
+            if view.role != Some(true) {
+                return Err(RoomCommandError::NotHost);
+            }
+            view.generation
+        };
+        self.tx
+            .try_send(Queued {
+                request: Request::Set { pos, play },
+                generation: Some(generation),
+            })
+            .map_err(|_| RoomCommandError::QueueUnavailable)
+    }
+    pub(crate) fn reconnect_for_test(&self) -> Result<(), String> {
+        let generation = self.view.lock().unwrap().generation;
+        self.tx
+            .try_send(Queued {
+                request: Request::Bye,
+                generation: Some(generation),
+            })
+            .map_err(|e| e.to_string())
+    }
     pub fn say(&self, text: String) -> bool {
         if !text_ok(&text, 180)
             || !self.connected.load(Ordering::Acquire)
@@ -72,7 +93,12 @@ impl Client {
             return false;
         }
         let tag = self.next_chat.fetch_add(1, Ordering::Relaxed);
-        self.tx.try_send(Request::Say { text, tag }).is_ok()
+        self.tx
+            .try_send(Queued {
+                request: Request::Say { text, tag },
+                generation: None,
+            })
+            .is_ok()
     }
 }
 impl Drop for Client {
@@ -159,8 +185,8 @@ pub fn connect(inv: Invite, name: String, media: String, dur: u64) -> Client {
                 delay = 250;
             }
             while let Ok(q) = rx.try_recv() {
-                if matches!(q, Request::Say { .. }) && pending.len() < 8 {
-                    pending.push_back(q);
+                if matches!(q.request, Request::Say { .. }) && pending.len() < 8 {
+                    pending.push_back(q.request);
                 }
             } // never replay stale playback controls
             let mut state = view.lock().unwrap();
@@ -226,7 +252,7 @@ fn session(
     media: &str,
     dur: u64,
     cfg: Arc<ClientConfig>,
-    rx: &Receiver<Request>,
+    rx: &Receiver<Queued>,
     view: &Arc<Mutex<View>>,
     stop: &AtomicBool,
     connected: &AtomicBool,
@@ -310,8 +336,16 @@ fn session(
             return Err(Failure::Retry("Room timed out".into()));
         }
         for _ in 0..12 {
+            if stop.load(Ordering::Acquire) {
+                let _ = send(&mut stream, &Request::Bye);
+                return Ok(());
+            }
             match rx.try_recv() {
                 Ok(q) => {
+                    if q.generation.is_some_and(|epoch| epoch != generation) {
+                        continue;
+                    }
+                    let q = q.request;
                     if matches!(q, Request::Say { .. }) {
                         if pending.len() >= 8 {
                             view.lock().unwrap().status = "Chat queue is full".into();
@@ -373,17 +407,32 @@ fn session(
                     if host { "host" } else { "viewer" },
                     rtt
                 );
-                v.snapshot = Some(Snapshot {
+                v.snapshot = Some(Arc::new(RoomSnapshot {
                     rev,
                     pos,
                     play,
                     dur,
-                    members,
-                    chat,
+                    members: members
+                        .into_iter()
+                        .map(|p| Member {
+                            id: p.id,
+                            name: p.name,
+                            host: p.host,
+                        })
+                        .collect(),
+                    chat: chat
+                        .into_iter()
+                        .map(|l| ChatLine {
+                            id: l.id,
+                            from: l.from,
+                            name: l.name,
+                            text: l.text,
+                        })
+                        .collect(),
                     received: now,
                     age_ms: age,
                     rtt,
-                });
+                }));
                 v.pending_chat = pending.len();
             }
             Some(Reply::Ack { tag }) => {

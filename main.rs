@@ -1,15 +1,19 @@
 #![allow(clippy::needless_return)]
 mod client;
 mod gui;
+mod handoff;
+mod local_backend;
 mod netlab;
 mod protocol;
+mod room;
 mod server;
 mod source;
 mod trust;
 use crate::{
-    client::{Client, Snapshot},
     gui::*,
-    protocol::{text_ok, Invite, Request},
+    local_backend::LocalRoomBackend,
+    protocol::Invite,
+    room::{text_ok, ChatLine, Member, RoomBackend, RoomRole, RoomSnapshot, RoomStatus},
 };
 use source::Source;
 use std::{
@@ -19,10 +23,7 @@ use std::{
     io::Write,
     net::SocketAddr,
     path::Path,
-    sync::{
-        atomic::Ordering,
-        mpsc::{self, Receiver, TryRecvError},
-    },
+    sync::mpsc::{self, Receiver, TryRecvError},
     thread,
     time::{Duration, Instant},
 };
@@ -47,20 +48,20 @@ impl Syncer {
             rate_when: Instant::now(),
         }
     }
-    fn adjust(&mut self, v: Option<&Snapshot>, generation: u64) -> Result<(), String> {
-        let Some(v) = v else {
+    fn adjust(&mut self, v: Option<&RoomSnapshot>, generation: u64) -> Result<(), String> {
+        let Some(v) = v.filter(|snapshot| snapshot.received.elapsed() <= Duration::from_secs(2))
+        else {
             if playing() {
                 play(false)?;
+            }
+            if self.rate != 1.0 {
+                gui::rate(1.0);
+                self.rate = 1.0;
+                self.rate_when = Instant::now();
             }
             self.last = None;
             return Ok(());
         };
-        if v.received.elapsed() > Duration::from_secs(2) {
-            if playing() {
-                play(false)?;
-            }
-            return Ok(());
-        }
         let changed = self.last != Some((generation, v.rev));
         let target = v.target();
         let delta = pos().abs_diff(target);
@@ -132,11 +133,10 @@ struct App {
     gui: Gui,
     loaded: Option<(Source, String, u64)>,
     loading: Option<Loading>,
-    room: Option<server::Server>,
-    client: Option<Client>,
+    session: Option<Box<dyn RoomBackend>>,
     sync: Syncer,
-    last_chat: Vec<protocol::Line>,
-    last_members: Vec<protocol::Person>,
+    last_chat: Vec<ChatLine>,
+    last_members: Vec<Member>,
 }
 impl App {
     fn new(hidden: bool) -> Result<Self, String> {
@@ -144,8 +144,7 @@ impl App {
             gui: Gui::new(hidden)?,
             loaded: None,
             loading: None,
-            room: None,
-            client: None,
+            session: None,
             sync: Syncer::new(),
             last_chat: vec![],
             last_members: vec![],
@@ -155,8 +154,7 @@ impl App {
         self.gui.write(STATUS, x);
     }
     fn close_room(&mut self) {
-        self.client.take();
-        self.room.take();
+        self.session.take();
         self.sync = Syncer::new();
         self.last_chat.clear();
         self.last_members.clear();
@@ -172,7 +170,7 @@ impl App {
         self.status("Вы вышли из комнаты");
     }
     fn begin(&mut self, next: Action) -> Result<(), String> {
-        if self.client.is_some() {
+        if self.session.is_some() {
             return Err("Leave the current room before selecting media".into());
         }
         let path = Source::parse(&self.gui.read(PATH))?;
@@ -222,25 +220,23 @@ impl App {
         if !text_ok(&name, 24) {
             return Err("Enter a display name (1–24 characters)".into());
         }
-        let inv = match action {
+        let session = match action {
             Action::Create => {
-                let bind: SocketAddr = self
-                    .gui
-                    .read(ADDRESS)
-                    .to_string_lossy()
-                    .trim()
-                    .parse()
-                    .map_err(|_| "Use a numeric IP:port, for example 127.0.0.1:39652")?;
-                let s = server::start(bind).map_err(|e| format!("Create room: {e}"))?;
-                self.gui.write(INVITE, s.guest.encode());
-                let invite = s.host.clone();
-                self.room = Some(s);
-                invite
+                let (session, invitation) = LocalRoomBackend::create(
+                    &self.gui.read(ADDRESS).to_string_lossy(),
+                    name,
+                    media,
+                    dur,
+                )?;
+                self.gui.write(INVITE, invitation);
+                session
             }
-            Action::Join => Invite::parse(&self.gui.read(INVITE).to_string_lossy())?,
+            Action::Join => {
+                LocalRoomBackend::join(&self.gui.read(INVITE).to_string_lossy(), name, media, dur)?
+            }
             _ => unreachable!(),
         };
-        self.client = Some(client::connect(inv, name, media, dur));
+        self.session = Some(Box::new(session));
         self.sync = Syncer::new();
         self.gui.screen(3);
         gui::fit();
@@ -270,12 +266,16 @@ impl App {
         }
         Ok(())
     }
-    fn send(&self, m: Request) {
-        if let Some(c) = &self.client {
-            if c.connected.load(Ordering::Relaxed) {
-                let _ = c.tx.try_send(m);
-            }
+    fn open_official_with(
+        &self,
+        launch: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.session.is_some() || self.loading.is_some() {
+            return Err("Сначала завершите текущую операцию или выйдите из комнаты.".into());
         }
+        handoff::open_with(&self.gui.read(INVITE).to_string_lossy(), launch)?;
+        self.status("Ссылка передана системе. Завершите вход в оригинальном Rave.");
+        Ok(())
     }
     fn command(&mut self, e: i32) -> Result<(), String> {
         match e {
@@ -335,6 +335,7 @@ impl App {
             BROWSE => self.begin(Action::Choose)?,
             CREATE => self.begin(Action::Create)?,
             JOIN => self.begin(Action::Join)?,
+            OPEN_OFFICIAL => self.open_official_with(gui::open_official)?,
             LEAVE => self.close_room(),
             PLAY | BACK | FWD | SEEK => {
                 let p = pos();
@@ -345,10 +346,10 @@ impl App {
                     SEEK => self.gui.seek_value().saturating_mul(d) / 1000,
                     _ => p,
                 };
-                self.send(Request::Set {
-                    pos: q,
-                    play: if e == PLAY { !playing() } else { playing() },
-                })
+                if let Some(room) = &self.session {
+                    room.set_playback(q, if e == PLAY { !playing() } else { playing() })
+                        .map_err(err)?;
+                }
             }
             MUTE => {
                 let m = gui::toggle_mute();
@@ -363,10 +364,8 @@ impl App {
             }
             SEND => {
                 let s = self.gui.read(MESSAGE).to_string_lossy().trim().to_owned();
-                if text_ok(&s, 180) {
-                    if self.client.as_ref().is_some_and(|c| c.say(s)) {
-                        self.gui.write(MESSAGE, "");
-                    }
+                if text_ok(&s, 180) && self.session.as_ref().is_some_and(|c| c.send_chat(s)) {
+                    self.gui.write(MESSAGE, "");
                 }
             }
             _ => {}
@@ -385,32 +384,21 @@ impl App {
         }
         let mut active = false;
         let mut authority = false;
-        if let Some(c) = &self.client {
-            let v = c.view.lock().unwrap().clone();
+        if let Some(c) = &self.session {
+            let v = c.view();
             active = v.role.is_some();
-            authority = v.role == Some(true);
-            let shown = if v.status.contains("Video differs") {
-                "Выбран другой видеоролик".into()
-            } else if v.status.contains("Invalid invitation") {
-                "Приглашение неверно".into()
-            } else if v.status.contains("certificate mismatch") {
-                "Не совпал сертификат комнаты".into()
-            } else if v.status.contains("Host has not") {
-                "Ожидаем ведущего…".into()
-            } else if v.pending_chat > 0 {
-                format!("Чат: отправка {}", v.pending_chat)
-            } else if v.role == Some(true) {
-                "Ведущий".to_owned()
-            } else if v.role == Some(false) {
-                "В комнате".to_owned()
-            } else {
-                if v.status.contains("reconnecting") {
-                    "Переподключение…".to_owned()
-                } else if v.status == "Connecting..." {
-                    "Подключаемся…".to_owned()
-                } else {
-                    v.status.clone()
-                }
+            authority = v.role == Some(RoomRole::Host);
+            let shown = match &v.status {
+                RoomStatus::MediaMismatch => "Выбран другой видеоролик".into(),
+                RoomStatus::InvitationRejected => "Приглашение неверно".into(),
+                RoomStatus::CertificateMismatch => "Не совпал сертификат комнаты".into(),
+                RoomStatus::WaitingForHost => "Ожидаем ведущего…".into(),
+                _ if v.pending_chat > 0 => format!("Чат: отправка {}", v.pending_chat),
+                _ if v.role == Some(RoomRole::Host) => "Ведущий".into(),
+                _ if v.role == Some(RoomRole::Viewer) => "В комнате".into(),
+                RoomStatus::Reconnecting => "Переподключение…".into(),
+                RoomStatus::Connecting => "Подключаемся…".into(),
+                RoomStatus::Other(text) => text.clone(),
             };
             self.status(shown);
             if let Some(s) = &v.snapshot {
@@ -437,15 +425,19 @@ impl App {
                     self.last_chat = s.chat.clone();
                 }
             }
-            self.sync.adjust(v.snapshot.as_ref(), v.generation)?;
+            self.sync.adjust(v.snapshot.as_deref(), v.generation)?;
         }
         self.gui
-            .enable(CREATE, self.client.is_none() && self.loading.is_none());
+            .enable(CREATE, self.session.is_none() && self.loading.is_none());
         self.gui
-            .enable(JOIN, self.client.is_none() && self.loading.is_none());
+            .enable(JOIN, self.session.is_none() && self.loading.is_none());
+        self.gui.enable(
+            OPEN_OFFICIAL,
+            self.session.is_none() && self.loading.is_none(),
+        );
         self.gui
-            .enable(BROWSE, self.client.is_none() && self.loading.is_none());
-        self.gui.enable(LEAVE, self.client.is_some());
+            .enable(BROWSE, self.session.is_none() && self.loading.is_none());
+        self.gui.enable(LEAVE, self.session.is_some());
         for id in [PLAY, BACK, FWD, SEEK] {
             self.gui.enable(id, authority && active);
         }
@@ -481,7 +473,7 @@ impl App {
                 self.status(e);
             }
             self.gui
-                .wait(if self.client.is_some() || self.loading.is_some() {
+                .wait(if self.session.is_some() || self.loading.is_some() {
                     45
                 } else {
                     180
@@ -536,7 +528,7 @@ fn automation(mode: &str, invfile: &Path, file: &Path) -> Result<(), String> {
         g.wait(30)
     }
     gui::fit();
-    let c = client::connect(
+    let c = LocalRoomBackend::join_typed(
         inv,
         if h {
             "SmokeHost".into()
@@ -567,8 +559,8 @@ fn automation(mode: &str, invfile: &Path, file: &Path) -> Result<(), String> {
         if start.elapsed() > Duration::from_secs(26) {
             return Err(format!("Smoke timeout {mode}: stage={stage} states={seen:06b} generation={latest_gen} peers={peers} chat={chat_seen} paused={paused}"));
         }
-        let v = c.view.lock().unwrap().clone();
-        sync.adjust(v.snapshot.as_ref(), v.generation)?;
+        let v = c.view();
+        sync.adjust(v.snapshot.as_deref(), v.generation)?;
         latest_gen = latest_gen.max(v.generation);
         if let Some(id) = v.id {
             if original_id.is_some_and(|old| old != id) {
@@ -577,7 +569,7 @@ fn automation(mode: &str, invfile: &Path, file: &Path) -> Result<(), String> {
             original_id = Some(id);
         }
         if let Some(role) = v.role {
-            if role != h {
+            if (role == RoomRole::Host) != h {
                 return Err("Room role changed".into());
             }
         }
@@ -602,27 +594,15 @@ fn automation(mode: &str, invfile: &Path, file: &Path) -> Result<(), String> {
                 if let Some(t) = demo {
                     let age = t.elapsed().as_millis();
                     let command = match stage {
-                        0 if age > 200 => Some(Request::Set { pos: 0, play: true }),
-                        1 if age > 1800 => Some(Request::Set {
-                            pos: 6000,
-                            play: true,
-                        }),
-                        2 if age > 3200 => Some(Request::Set {
-                            pos: pos(),
-                            play: false,
-                        }),
-                        3 if age > 4600 => Some(Request::Set {
-                            pos: pos(),
-                            play: true,
-                        }),
-                        4 if age > 6500 => Some(Request::Set {
-                            pos: pos(),
-                            play: false,
-                        }),
+                        0 if age > 200 => Some((0, true)),
+                        1 if age > 1800 => Some((6000, true)),
+                        2 if age > 3200 => Some((pos(), false)),
+                        3 if age > 4600 => Some((pos(), true)),
+                        4 if age > 6500 => Some((pos(), false)),
                         _ => None,
                     };
-                    if let Some(m) = command {
-                        c.tx.try_send(m).map_err(err)?;
+                    if let Some((position, play)) = command {
+                        c.set_playback(position, play).map_err(err)?;
                         stage += 1;
                     }
                     if age > 9300 && stage == 5 && chat_seen && peers {
@@ -637,13 +617,18 @@ fn automation(mode: &str, invfile: &Path, file: &Path) -> Result<(), String> {
                 if let Some(t) = demo {
                     let age = t.elapsed().as_millis();
                     if age > 600 && stage == 0 {
-                        if !c.say("Hello from guest".into()) {
+                        if c.set_playback(s.pos, !s.play) != Err(room::RoomCommandError::NotHost) {
+                            return Err(
+                                "Guest playback command was not rejected by the backend".into()
+                            );
+                        }
+                        if !c.send_chat("Hello from guest".into()) {
                             return Err("Unable to queue chat".into());
                         }
                         stage = 1;
                     }
                     if mode == "guest" && age > 3400 && !reconnect && s.rev >= 3 {
-                        c.tx.try_send(Request::Bye).map_err(err)?;
+                        c.reconnect_for_test()?;
                         reconnect = true;
                     }
                     if s.play
@@ -675,27 +660,42 @@ fn verify_security(invfile: &Path, file: &Path) -> Result<(), String> {
     let pair = fs::read_to_string(invfile).map_err(err)?;
     let g = Invite::parse(pair.lines().nth(1).ok_or("Missing guest invite")?)?;
     let h = Source::parse(file.as_os_str())?.id()?;
-    for (mut i, media, expect) in [
-        (g.clone(), "0".repeat(64), "Video differs"),
-        (g.clone(), h.clone(), "Invalid invitation"),
-        (g.clone(), h, "Invitation certificate mismatch"),
+    for (mut i, media, expect, label) in [
+        (
+            g.clone(),
+            "0".repeat(64),
+            RoomStatus::MediaMismatch,
+            "Video differs",
+        ),
+        (
+            g.clone(),
+            h.clone(),
+            RoomStatus::InvitationRejected,
+            "Invalid invitation",
+        ),
+        (
+            g.clone(),
+            h,
+            RoomStatus::CertificateMismatch,
+            "Invitation certificate mismatch",
+        ),
     ] {
-        if expect == "Invitation certificate mismatch" {
+        if expect == RoomStatus::CertificateMismatch {
             i.pin[0] ^= 1;
         }
-        if expect == "Invalid invitation" {
+        if expect == RoomStatus::InvitationRejected {
             i.token = protocol::secret();
         }
-        let c = client::connect(i, "Probe".into(), media, 12000);
+        let c = LocalRoomBackend::join_typed(i, "Probe".into(), media, 12000);
         let until = Instant::now() + Duration::from_secs(5);
         loop {
-            let status = c.view.lock().unwrap().status.clone();
-            if status.contains(expect) {
-                println!("PASS {expect}");
+            let status = c.view().status;
+            if status == expect {
+                println!("PASS {label}");
                 break;
             }
             if Instant::now() > until {
-                return Err(format!("Security probe: unexpected {status}"));
+                return Err(format!("Security probe: unexpected {status:?}"));
             }
             thread::sleep(Duration::from_millis(50))
         }
@@ -710,6 +710,7 @@ fn run() -> Result<(), String> {
             return review(Path::new(&args[2]), Path::new(&args[3]))
         }
         Some("--ui-smoke") if args.len() == 3 => return ui_smoke(Path::new(&args[2])),
+        Some("--backend-smoke") if args.len() == 2 => return backend_smoke(),
         Some("--test-media") if args.len() == 4 => {
             return netlab::media(
                 args[2].to_string_lossy().parse().map_err(err)?,
@@ -771,6 +772,39 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
     if !gui::shown(HOME_SAMPLE) {
         return Err("Search clear did not restore demo".into());
     }
+    gui::click(HOME_JOIN);
+    let e = app.gui.pump();
+    if e != HOME_JOIN {
+        return Err("Native lobby Join event failed".into());
+    }
+    app.command(e)?;
+    if !gui::shown(OPEN_OFFICIAL) {
+        return Err("Official handoff button not shown".into());
+    }
+    let sample = "https://rave.watch/example-not-a-real-room?test=a%2Fb";
+    app.gui.write(INVITE, sample);
+    gui::click(OPEN_OFFICIAL);
+    if app.gui.pump() != OPEN_OFFICIAL {
+        return Err("Official handoff button event failed".into());
+    }
+    let mut called = false;
+    app.open_official_with(|url| {
+        if url != sample {
+            return Err("Official invitation not forwarded unchanged".into());
+        }
+        called = true;
+        Ok(())
+    })?;
+    if !called || app.session.is_some() || app.loaded.is_some() || app.loading.is_some() {
+        return Err("Official handoff must not create a native room or load media".into());
+    }
+    app.gui.write(INVITE, "");
+    gui::click(CANCEL);
+    if app.gui.pump() != CANCEL {
+        return Err("Official handoff form Back event failed".into());
+    }
+    app.command(CANCEL)?;
+    println!("PASS explicit official-link handoff (fake opener, no network, no media load)");
     gui::click(HOME_NEW);
     let e = app.gui.pump();
     if e != HOME_NEW {
@@ -834,7 +868,7 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
             }
             gui::click(LEAVE);
             step = 3;
-        } else if step == 3 && app.client.is_none() && app.gui.read(MEMBERS).is_empty() {
+        } else if step == 3 && app.session.is_none() && app.gui.read(MEMBERS).is_empty() {
             println!("PASS GUI event path: local search, native lobby, create room, member, Play, mute, fullscreen and exit, Leave");
             return Ok(());
         }
@@ -874,24 +908,20 @@ fn review(file: &Path, folder: &Path) -> Result<(), String> {
             return Err("Review timed out".into());
         }
         if viewer.is_none() {
-            if let (Some(room), Some((_, id, d))) = (&app.room, &app.loaded) {
-                if app
-                    .client
-                    .as_ref()
-                    .is_some_and(|c| c.connected.load(Ordering::Relaxed))
-                {
-                    viewer = Some(client::connect(
-                        room.guest.clone(),
+            if let Some((_, id, d)) = &app.loaded {
+                if app.session.as_ref().is_some_and(|room| room.is_connected()) {
+                    viewer = Some(LocalRoomBackend::join(
+                        &app.gui.read(INVITE).to_string_lossy(),
                         "Тестовый гость".into(),
                         id.clone(),
                         *d,
-                    ));
+                    )?);
                 }
             }
         }
         if let Some(v) = &viewer {
-            if !guest_sent && v.connected.load(Ordering::Relaxed) {
-                if !v.say("Проверка чата: сообщение доставлено!".into())
+            if !guest_sent && v.is_connected() {
+                if !v.send_chat("Проверка чата: сообщение доставлено!".into())
                 {
                     return Err("Unable to queue review chat".into());
                 }
@@ -912,5 +942,60 @@ fn review(file: &Path, folder: &Path) -> Result<(), String> {
         }
         app.gui.wait(40)
     }
+    Ok(())
+}
+
+fn backend_smoke() -> Result<(), String> {
+    use std::net::TcpListener;
+    let id = "0".repeat(64);
+    let mut max_release_ms = 0;
+    for _ in 0..10 {
+        let (host, invite) =
+            LocalRoomBackend::create("127.0.0.1:0", "Lifecycle host".into(), id.clone(), 12000)?;
+        let addr = Invite::parse(&invite)?.addr;
+        let until = Instant::now() + Duration::from_secs(5);
+        while host.view().snapshot.is_none() {
+            if Instant::now() > until {
+                return Err("Host startup timed out".into());
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let guest = LocalRoomBackend::join(&invite, "Lifecycle guest".into(), id.clone(), 12000)?;
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let v = guest.view();
+            if v.role == Some(RoomRole::Viewer)
+                && v.snapshot.as_ref().is_some_and(|s| s.members.len() == 2)
+            {
+                break;
+            }
+            if Instant::now() > until {
+                return Err("Guest startup timed out".into());
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        if guest.set_playback(1000, true) != Err(room::RoomCommandError::NotHost) {
+            return Err("Viewer unexpectedly controlled playback".into());
+        }
+        drop(guest);
+        drop(host);
+        let released = Instant::now();
+        loop {
+            match TcpListener::bind(addr) {
+                Ok(listener) => {
+                    drop(listener);
+                    break;
+                }
+                Err(_) if released.elapsed() < Duration::from_secs(3) => {
+                    thread::sleep(Duration::from_millis(15));
+                }
+                Err(e) => return Err(format!("Listener not released after Leave: {e}")),
+            }
+        }
+        max_release_ms = max_release_ms.max(released.elapsed().as_millis());
+    }
+    println!(
+        "PASS 10 backend create/join/leave cycles; max listener rebind wait={max_release_ms} ms"
+    );
     Ok(())
 }

@@ -9,7 +9,7 @@ fn main() {
     println!("cargo:rustc-link-lib=static=adapter");
     for n in [
         "ole32", "oleaut32", "shlwapi", "mfplat", "mfuuid", "uuid", "gdi32", "user32", "comdlg32",
-        "comctl32", "dwmapi", "crypt32", "ncrypt", "gdiplus", "iphlpapi", "ws2_32",
+        "comctl32", "dwmapi", "shell32", "crypt32", "ncrypt", "gdiplus", "iphlpapi", "ws2_32",
     ] {
         println!("cargo:rustc-link-lib={n}");
     }

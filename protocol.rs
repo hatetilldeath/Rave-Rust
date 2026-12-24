@@ -26,12 +26,7 @@ pub fn equal(a: &str, b: &str) -> bool {
 pub fn media_ok(x: &str, d: u64) -> bool {
     x.len() == 64 && x.bytes().all(|c| c.is_ascii_hexdigit()) && d > 0 && d <= MAX_DUR
 }
-pub fn text_ok(x: &str, max: usize) -> bool {
-    !x.trim().is_empty()
-        && x.chars().count() <= max
-        && x.len() <= max * 4
-        && !x.chars().any(|c| c.is_control())
-}
+pub use crate::room::text_ok;
 pub fn fingerprint(bytes: &[u8]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes).into()

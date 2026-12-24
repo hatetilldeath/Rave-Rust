@@ -15,6 +15,7 @@ pub const TIME: i32 = 18;
 pub const BROWSE: i32 = 101;
 pub const CREATE: i32 = 102;
 pub const JOIN: i32 = 103;
+pub const OPEN_OFFICIAL: i32 = 137;
 pub const LEAVE: i32 = 104;
 pub const PLAY: i32 = 106;
 pub const BACK: i32 = 107;
@@ -30,6 +31,7 @@ pub const LOCAL: i32 = 123;
 pub const CANCEL: i32 = 125;
 extern "C" {
     fn gui_open(hidden: i32) -> i32;
+    fn gui_open_official(url: *const u16) -> i32;
     fn gui_screen(page: i32);
     fn gui_browse();
     fn gui_is_full() -> i32;
@@ -211,3 +213,14 @@ pub fn lan_address() -> Option<OsString> {
 pub const MODE_PC: i32 = 134;
 pub const MODE_LAN: i32 = 135;
 pub const DIRECT_URL: i32 = 136;
+
+/// Invoke the standard Windows URL handler, not cmd.exe or our media engine.
+/// The caller must pass an already validated, explicitly requested URL.
+pub fn open_official(url: &str) -> Result<(), String> {
+    let url = wide(OsStr::new(url));
+    if unsafe { gui_open_official(url.as_ptr()) } == 0 {
+        Ok(())
+    } else {
+        Err("Не удалось передать ссылку системному обработчику.".into())
+    }
+}

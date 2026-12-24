@@ -5,6 +5,7 @@
 #include <objbase.h>
 #include <commctrl.h>
 #include <commdlg.h>
+#include <shellapi.h>
 #include <dwmapi.h>
 #include <gdiplus.h>
 #include <deque>
@@ -21,7 +22,7 @@ static ULONG_PTR gdiToken=0;static Image* sampleArt=nullptr;
 static std::deque<int> events;
 enum ID{PATH=10,NAME=11,ADDRESS=12,INVITE=13,MESSAGE=14,STATUS=15,MEMBERS=16,CHAT=17,TIME=18,
  BROWSE=101,CREATE=102,JOIN=103,LEAVE=104,COPY=105,PLAY=106,BACK=107,FWD=108,SEND=109,SEEK=110,
- HOME_NEW=120,HOME_JOIN=121,HOME_SAMPLE=122,LOCAL=123,ADVANCED=124,CANCEL=125,MEMBER_TOGGLE=126,MUTE=127,FULL=128,MENU=129,WIN_MIN=130,WIN_MAX=131,WIN_CLOSE=132,HOME_RECENT=133,MODE_PC=134,MODE_LAN=135,DIRECT_URL=136,SEARCH=19};
+ HOME_NEW=120,HOME_JOIN=121,HOME_SAMPLE=122,LOCAL=123,ADVANCED=124,CANCEL=125,MEMBER_TOGGLE=126,MUTE=127,FULL=128,MENU=129,WIN_MIN=130,WIN_MAX=131,WIN_CLOSE=132,HOME_RECENT=133,MODE_PC=134,MODE_LAN=135,DIRECT_URL=136,OPEN_OFFICIAL=137,SEARCH=19};
 static HWND ctrl[150]={};
 static int screen=0,hovered=0,slider=0,chatScroll=0;static bool dragging=false,fullScreen=false;static WINDOWPLACEMENT restorePlace{sizeof(WINDOWPLACEMENT)};static LONG_PTR restoreStyle=0;static std::wstring trim(std::wstring);
 static RECT roomChat{};
@@ -86,7 +87,7 @@ static void place(int id,int x,int y,int w,int h,bool visible=true){
  if(!ctrl[id])return;MoveWindow(ctrl[id],x,y,std::max(1,w),std::max(1,h),FALSE);ShowWindow(ctrl[id],visible?SW_SHOWNA:SW_HIDE);
 }
 static void hideAll(){
- for(int i:{PATH,NAME,ADDRESS,INVITE,MESSAGE,BROWSE,CREATE,JOIN,LEAVE,COPY,PLAY,BACK,FWD,SEND,SEEK,HOME_NEW,HOME_JOIN,HOME_SAMPLE,LOCAL,ADVANCED,CANCEL,MEMBER_TOGGLE,MUTE,FULL,MENU,WIN_MIN,WIN_MAX,WIN_CLOSE,HOME_RECENT,SEARCH,MODE_PC,MODE_LAN,DIRECT_URL})if(ctrl[i])ShowWindow(ctrl[i],SW_HIDE);
+ for(int i:{PATH,NAME,ADDRESS,INVITE,MESSAGE,BROWSE,CREATE,JOIN,LEAVE,COPY,PLAY,BACK,FWD,SEND,SEEK,HOME_NEW,HOME_JOIN,HOME_SAMPLE,LOCAL,ADVANCED,CANCEL,MEMBER_TOGGLE,MUTE,FULL,MENU,WIN_MIN,WIN_MAX,WIN_CLOSE,HOME_RECENT,SEARCH,MODE_PC,MODE_LAN,DIRECT_URL,OPEN_OFFICIAL})if(ctrl[i])ShowWindow(ctrl[i],SW_HIDE);
  if(video)ShowWindow(video,SW_HIDE);
 }
 static void layout(){
@@ -112,7 +113,12 @@ static void layout(){
   if(screen==2)place(INVITE,x+5,y+225,formW-10,32);
   else{int half=(formW-16)/2;place(MODE_PC,x+5,y+212,half,34);place(MODE_LAN,x+5+half+6,y+212,half,34);place(ADVANCED,x+5,y+251,formW-10,29);if(advanced)place(ADDRESS,x+5,y+302,formW-10,31);}
   int by=y+(screen==1?(advanced?351:294):285);
-  place(screen==1?CREATE:JOIN,x+5,by,formW-10,42);
+  if(screen==1)place(CREATE,x+5,by,formW-10,42);
+  else{
+   int joinW=(formW-16)/2;
+   place(JOIN,x+5,by,joinW,42);
+   place(OPEN_OFFICIAL,x+5+joinW+6,by,formW-10-joinW-6,42);
+  }
  } else {
    int side=fullScreen?0:std::clamp(W*31/100,285,370),rx=W-side, left=rx;
    if(!fullScreen){place(LEAVE,8,8,44,38);place(MEMBER_TOGGLE,W-149,9,49,35);place(COPY,rx+14,123,side-28,34);}
@@ -357,7 +363,7 @@ extern "C" long gui_open(int hidden){
  edit(PATH,ES_AUTOHSCROLL,3500,L"Выбрать видео");edit(INVITE,ES_AUTOHSCROLL,14000,L"Вставить приглашение");edit(MESSAGE,ES_AUTOHSCROLL,180,L"Сообщение…");edit(SEARCH,ES_AUTOHSCROLL,100,L"Поиск локального видео…");
  // hidden backing controls are kept for the Rust API and tests.
  edit(STATUS,ES_AUTOHSCROLL,2000);edit(MEMBERS,ES_MULTILINE,3000);edit(CHAT,ES_MULTILINE,12000);edit(TIME,ES_AUTOHSCROLL,100);
- btn(BROWSE,L"Выбрать");btn(CREATE,L"Создать комнату");btn(JOIN,L"Войти в комнату");btn(LEAVE,L"Выйти");btn(COPY,L"Скопировать ссылку");
+ btn(BROWSE,L"Выбрать");btn(CREATE,L"Создать комнату");btn(JOIN,L"Войти в Rave-Rust");btn(OPEN_OFFICIAL,L"Открыть в оригинальном Rave");btn(LEAVE,L"Выйти");btn(COPY,L"Скопировать ссылку");
  btn(PLAY,L"Играть");btn(BACK,L"");btn(FWD,L"");btn(SEND,L"");
  btn(HOME_NEW,L"Создать");btn(HOME_JOIN,L"Войти");btn(HOME_SAMPLE,L"Демонстрационное видео   ·   12 сек.");btn(LOCAL,L"Локальное видео");btn(ADVANCED,L"Настройки сети");btn(CANCEL,L"Назад");btn(MEMBER_TOGGLE,L"Участники");btn(MUTE,L"Выключить звук");btn(FULL,L"На весь экран");btn(MENU,L"Меню");btn(WIN_MIN,L"Свернуть");btn(WIN_MAX,L"Развернуть");btn(WIN_CLOSE,L"Закрыть");btn(HOME_RECENT,L"Недавнее видео");btn(MODE_PC,L"Этот ПК");btn(MODE_LAN,L"Локальная сеть");btn(DIRECT_URL,L"Веб-видео");
  video=CreateWindowExW(0,L"RaveRustVideoV3",L"",WS_CHILD,0,0,1,1,wnd,nullptr,instance,nullptr);
@@ -389,4 +395,11 @@ extern "C" long gui_capture(const wchar_t* file){
  }
  DeleteObject(bmp);DeleteDC(mem);ReleaseDC(wnd,screenDc);
  return ok&&result==Ok?S_OK:E_FAIL;
+}
+
+// Only the Rust validator calls this, following an explicit user action.
+extern "C" int gui_open_official(const wchar_t* url){
+ if(!url||!*url)return -1;
+ auto result=ShellExecuteW(wnd,L"open",url,nullptr,nullptr,SW_SHOWNORMAL);
+ return (INT_PTR)result>32?0:-1;
 }
