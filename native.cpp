@@ -436,11 +436,11 @@ static void drawSetup(Graphics& g,int W,int H){
    label(L"То же видео, что у ведущего",y+181);field(PATH,y+203,fw-123);
    bottom=y+320;
   }else if(joinMode==2){
-   text(g,L"Ссылка на rave.watch",RectF(x+5,y+105,fw-10,21),15,white,true);
+   text(g,L"Ссылка Rave: rave.link / rave.watch",RectF(x+5,y+105,fw-10,21),15,white,true);
    text(g,L"Проверить тип комнаты можно только в Rave; откроется отдельно.",RectF(x+5,y+126,fw-10,22),13,muted);
    bottom=y+198;
   }else{
-   if(joinMode==0)text(g,L"Вставьте ссылку Rave-Rust или rave.watch. Мы покажем подходящий способ входа.",RectF(x+5,y+110,fw-10,55),14,muted,false,0,true);
+   if(joinMode==0)text(g,L"Вставьте ссылку Rave-Rust, rave.link или rave.watch. Мы покажем подходящий способ входа.",RectF(x+5,y+110,fw-10,55),14,muted,false,0,true);
    bottom=y+104;
   }
  }else{

@@ -1,8 +1,8 @@
 //! Opening an original Rave invitation is a user-initiated OS handoff,
 //! not a room backend. No network requests, tracing or URL rewriting here.
 const MAX_URL: usize = 2048;
-const PREFIX: &str = "https://rave.watch/";
-const INVALID: &str = "Нужна несистемная HTTPS-ссылка с rave.watch.";
+const PREFIXES: [&str; 2] = ["https://rave.watch/", "https://rave.link/"];
+const INVALID: &str = "Нужна несистемная HTTPS-ссылка rave.link или rave.watch.";
 
 fn hex_digit(c: u8) -> Option<u8> {
     match c {
@@ -23,6 +23,7 @@ fn forbidden(c: u8) -> bool {
 // /__/auth/handler/ and /_/*. These are service paths, not room candidates.
 // Decode escaped path segments only for exclusion checks; never rewrite the URL.
 // https://rave.watch/.well-known/apple-app-site-association
+// Apply known service exclusions conservatively on both official association hosts.
 fn excluded_service_path(path: &str) -> bool {
     let mut value = path.as_bytes().to_vec();
     for _ in 0..4 {
@@ -68,7 +69,10 @@ fn excluded_service_path(path: &str) -> bool {
 /// This does not identify a room or validate a private room ID. Custom URI
 /// grammars, known service paths and other hosts are deliberately not accepted.
 pub(crate) fn validate(raw: &str) -> Result<&str, String> {
-    if raw.len() > MAX_URL || !raw.is_ascii() || !raw.starts_with(PREFIX) {
+    if raw.len() > MAX_URL
+        || !raw.is_ascii()
+        || !PREFIXES.iter().any(|prefix| raw.starts_with(prefix))
+    {
         return Err(INVALID.into());
     }
     let bytes = raw.as_bytes();
@@ -95,7 +99,7 @@ pub(crate) fn validate(raw: &str) -> Result<&str, String> {
     }
     let parsed = url::Url::parse(raw).map_err(|_| INVALID)?;
     if parsed.scheme() != "https"
-        || parsed.host_str() != Some("rave.watch")
+        || !matches!(parsed.host_str(), Some("rave.watch" | "rave.link"))
         || parsed.port().is_some()
         || !parsed.username().is_empty()
         || parsed.password().is_some()
@@ -121,15 +125,17 @@ mod tests {
     #[test]
     fn passes_exact_invitation_without_network() {
         // Synthetic shape for a unit test only, never opened by the OS.
-        let link = "https://rave.watch/example-not-a-real-room?a=b%2Fc#fragment";
-        let mut opened = 0;
-        open_with(link, |passed| {
-            opened += 1;
-            assert_eq!(passed, link);
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(opened, 1);
+        for host in ["rave.watch", "rave.link"] {
+            let link = format!("https://{host}/example-not-a-real-room?a=b%2Fc#fragment");
+            let mut opened = 0;
+            open_with(&link, |passed| {
+                opened += 1;
+                assert_eq!(passed, link);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(opened, 1);
+        }
     }
 
     #[test]
@@ -164,34 +170,72 @@ mod tests {
         ] {
             assert!(open_with(link, |_| panic!("invalid URI reached opener")).is_err());
         }
-        let long = format!("https://rave.watch/{}", "X".repeat(MAX_URL));
-        assert!(open_with(&long, |_| panic!("oversized URI reached opener")).is_err());
+        // The second host must satisfy exactly the same canonical URL checks.
+        for link in [
+            "http://rave.link/X",
+            "https://rave.link/",
+            "https://rave.link.evil.example/X",
+            "https://rave.link@evil.example/X",
+            "https://evil@rave.link/X",
+            "https://rave.link:443/X",
+            "https://rave.link:444/X",
+            "https://rave.link\\@evil.example/X",
+            "https://rave.link./X",
+            "https://RAVE.LINK/X",
+            "HTTPS://rave.link/X",
+            " https://rave.link/X",
+            "https://rave.link/X\n",
+            "https://rave.link/X\u{0}",
+            "https://rave.link/X%00",
+            "https://rave.link/X%0a",
+            "https://rave.link/X%5c",
+            "https://rave.link/X%2",
+            "https://rave.link/X%zz",
+            "https://rave.link/X\u{202e}",
+            "https://rave.link/X/../",
+            "https://%72ave.link/X",
+            "https://rave.link?example=1",
+            "https://rave.link/#fragment",
+            "https://sub.rave.link/X",
+            "//rave.link/X",
+        ] {
+            assert!(open_with(link, |_| panic!("invalid URI reached opener")).is_err());
+        }
+        for host in ["rave.watch", "rave.link"] {
+            let long = format!("https://{host}/{}", "X".repeat(MAX_URL));
+            assert!(open_with(&long, |_| panic!("oversized URI reached opener")).is_err());
+        }
     }
 
     #[test]
     fn public_service_paths_never_launch() {
-        for uri in [
-            "https://rave.watch/__/auth/action/",
-            "https://rave.watch/__/auth/action?example=1",
-            "https://rave.watch/__/auth/handler/",
-            "https://rave.watch/_/service-example",
-            "https://rave.watch/.well-known/assetlinks.json",
-            "https://rave.watch/.well-known/apple-app-site-association",
-            "https://rave.watch/%5F%5F/auth/%68andler/",
-            "https://rave.watch/%5f%2fservice-example",
-            "https://rave.watch/%255f%252fservice-example",
-        ] {
-            assert!(open_with(uri, |_| panic!("service path reached opener")).is_err());
+        for host in ["rave.watch", "rave.link"] {
+            for path in [
+                "/__/auth/action/",
+                "/__/auth/action?example=1",
+                "/__/auth/handler/",
+                "/_/service-example",
+                "/.well-known/assetlinks.json",
+                "/.well-known/apple-app-site-association",
+                "/%5F%5F/auth/%68andler/",
+                "/%5f%2fservice-example",
+                "/%255f%252fservice-example",
+            ] {
+                let uri = format!("https://{host}{path}");
+                assert!(open_with(&uri, |_| panic!("service path reached opener")).is_err());
+            }
+            // Do not guess a private identifier grammar or exclude unrelated paths.
+            let uri = format!("https://{host}/example-not-a-real-room?test=a%2Fb");
+            assert!(validate(&uri).is_ok());
         }
-        // Do not guess the private room identifier grammar or exclude unrelated paths.
-        assert!(validate("https://rave.watch/example-not-a-real-room?test=a%2Fb").is_ok());
     }
 
     #[test]
     fn handoff_failure_is_not_a_join() {
-        let e = open_with("https://rave.watch/example-not-a-real-room", |_| {
-            Err("No associated application".into())
-        });
-        assert_eq!(e, Err("No associated application".into()));
+        for host in ["rave.watch", "rave.link"] {
+            let url = format!("https://{host}/example-not-a-real-room");
+            let e = open_with(&url, |_| Err("No associated application".into()));
+            assert_eq!(e, Err("No associated application".into()));
+        }
     }
 }

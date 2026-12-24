@@ -128,12 +128,14 @@ mod tests {
     }
     #[test]
     fn external_link_is_not_a_local_invite() {
-        assert!(LocalRoomBackend::join(
-            "https://rave.watch/example-not-a-real-room",
-            "Test".into(),
-            "0".repeat(64),
-            12000
-        )
-        .is_err());
+        for host in ["rave.watch", "rave.link"] {
+            assert!(LocalRoomBackend::join(
+                &format!("https://{host}/example-not-a-real-room"),
+                "Test".into(),
+                "0".repeat(64),
+                12000
+            )
+            .is_err());
+        }
     }
 }

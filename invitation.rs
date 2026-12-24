@@ -32,12 +32,19 @@ mod tests {
         }
         .encode();
         assert_eq!(classify(&invite), Kind::Own);
-        assert_eq!(
-            classify("https://rave.watch/example-not-a-real-room"),
-            Kind::Official
-        );
+        for host in ["rave.watch", "rave.link"] {
+            assert_eq!(
+                classify(&format!("https://{host}/example-not-a-real-room")),
+                Kind::Official
+            );
+        }
         for raw in [
             "https://rave.watch.evil.example/X",
+            "https://rave.link.evil.example/X",
+            "https://rave.link/",
+            "https://rave.link:443/X",
+            "https://rave.link/__/auth/handler/",
+            "https://rave.link/.well-known/assetlinks.json",
             "rave-rust://join/invalid",
             "https://rave.watch/",
             "https://rave.watch/__/auth/handler/",

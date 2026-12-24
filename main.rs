@@ -427,7 +427,7 @@ impl App {
         if self.loading.is_none() {
             self.status(match kind {
                 invitation::Kind::Empty | invitation::Kind::Own | invitation::Kind::Official => "",
-                invitation::Kind::Invalid => "Ссылка не распознана. Вставьте приглашение Rave-Rust или HTTPS-ссылку rave.watch.",
+                invitation::Kind::Invalid => "Ссылка не распознана. Вставьте приглашение Rave-Rust или HTTPS-ссылку rave.link или rave.watch.",
             });
         }
     }
@@ -1048,42 +1048,50 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
     if gui::shown(OPEN_OFFICIAL) || gui::shown(PATH) || gui::shown(NAME) {
         return Err("Empty invite must not show media/name/launch".into());
     }
-    app.gui
-        .write(INVITE, "https://rave.watch.evil.example/test");
-    if app.gui.pump() != INVITE_CHANGED {
-        return Err("Missing invite change event".into());
-    }
-    app.command(INVITE_CHANGED)?;
-    if gui::shown(OPEN_OFFICIAL)
-        || gui::shown(JOIN)
-        || app.begin(Action::Join).is_ok()
-        || app.loading.is_some()
-    {
-        return Err("Invalid invite routed to media or action".into());
-    }
-    let sample = "https://rave.watch/example-not-a-real-room?test=a%2Fb";
-    app.gui.write(INVITE, sample);
-    if app.gui.pump() != INVITE_CHANGED {
-        return Err("Missing official invite change".into());
-    }
-    app.command(INVITE_CHANGED)?;
-    if !gui::shown(OPEN_OFFICIAL) || gui::shown(NAME) || gui::shown(PATH) || gui::shown(JOIN) {
-        return Err("Official invitation must show only external action".into());
-    }
-    gui::click(OPEN_OFFICIAL);
-    if app.gui.pump() != OPEN_OFFICIAL {
-        return Err("Official handoff button event failed".into());
-    }
-    let mut called = false;
-    app.open_official_with(|url| {
-        if url != sample {
-            return Err("Official invitation not forwarded unchanged".into());
+    for host in ["rave.watch", "rave.link"] {
+        for invalid in [
+            format!("https://{host}.evil.example/test"),
+            format!("https://{host}/__/auth/handler/"),
+        ] {
+            app.gui.write(INVITE, &invalid);
+            if app.gui.pump() != INVITE_CHANGED {
+                return Err("Missing invite change event".into());
+            }
+            app.command(INVITE_CHANGED)?;
+            if gui::shown(OPEN_OFFICIAL)
+                || gui::shown(JOIN)
+                || app.begin(Action::Join).is_ok()
+                || app.loading.is_some()
+            {
+                return Err("Invalid invite routed to media or action".into());
+            }
+            app.open_official_with(|_| panic!("Invalid invite reached opener"))
+                .expect_err("Invalid invite accepted by opener");
         }
-        called = true;
-        Ok(())
-    })?;
-    if !called || app.session.is_some() || app.loaded.is_some() || app.loading.is_some() {
-        return Err("Official handoff must not create a native room or load media".into());
+        let sample = format!("https://{host}/example-not-a-real-room?test=a%2Fb");
+        app.gui.write(INVITE, &sample);
+        if app.gui.pump() != INVITE_CHANGED {
+            return Err("Missing official invite change".into());
+        }
+        app.command(INVITE_CHANGED)?;
+        if !gui::shown(OPEN_OFFICIAL) || gui::shown(NAME) || gui::shown(PATH) || gui::shown(JOIN) {
+            return Err("Official invitation must show only external action".into());
+        }
+        gui::click(OPEN_OFFICIAL);
+        if app.gui.pump() != OPEN_OFFICIAL {
+            return Err("Official handoff button event failed".into());
+        }
+        let mut called = 0;
+        app.open_official_with(|url| {
+            if url != sample {
+                return Err("Official invitation not forwarded unchanged".into());
+            }
+            called += 1;
+            Ok(())
+        })?;
+        if called != 1 || app.session.is_some() || app.loaded.is_some() || app.loading.is_some() {
+            return Err("Official handoff must not create a native room or load media".into());
+        }
     }
     let own = Invite {
         addr: "127.0.0.1:39652".parse().unwrap(),
@@ -1323,6 +1331,11 @@ fn review(file: &Path, folder: &Path, size: (i32, i32)) -> Result<(), String> {
     app.refresh_join();
     app.gui.pump();
     app.gui.capture(&folder.join("join-official.png"))?;
+    app.gui
+        .write(INVITE, "https://rave.link/example-not-a-real-room");
+    app.refresh_join();
+    app.gui.pump();
+    app.gui.capture(&folder.join("join-official-link.png"))?;
     let demo_invite = Invite {
         addr: "127.0.0.1:39652".parse().unwrap(),
         token: "0".repeat(48),
