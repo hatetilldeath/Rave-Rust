@@ -67,6 +67,13 @@ impl Client {
             if view.role != Some(true) {
                 return Err(RoomCommandError::NotHost);
             }
+            if !view
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.received.elapsed() <= Duration::from_secs(2))
+            {
+                return Err(RoomCommandError::NotConnected);
+            }
             view.generation
         };
         self.tx
@@ -179,7 +186,8 @@ pub fn connect(inv: Invite, name: String, media: String, dur: u64) -> Client {
         };
         let session_key = secret();
         let mut generation = 0;
-        let mut delay = 250;
+        let mut delay = 250u64;
+        let mut last_fast_retry: Option<Instant> = None;
         let mut pending = VecDeque::new();
         while !exiting.load(Ordering::Acquire) {
             generation += 1;
@@ -198,8 +206,24 @@ pub fn connect(inv: Invite, name: String, media: String, dur: u64) -> Client {
                 &mut pending,
             );
             let had_connection = c.swap(false, Ordering::AcqRel);
-            if had_connection {
-                delay = 250;
+            // A previously healthy socket can be retried promptly once.
+            // Failed TLS/Hello/no-snapshot attempts and rapid flaps retain
+            // bounded exponential backoff; never replay playback controls.
+            let healthy = had_connection
+                && view
+                    .lock()
+                    .unwrap()
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.received.elapsed() <= Duration::from_secs(2));
+            let now = Instant::now();
+            if healthy
+                && last_fast_retry.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(3))
+            {
+                delay = 120;
+                last_fast_retry = Some(now);
+            } else if had_connection {
+                delay = delay.max(250);
             }
             while let Ok(q) = rx.try_recv() {
                 if matches!(q.request, Request::Say { .. }) && pending.len() < 8 {
@@ -227,7 +251,7 @@ pub fn connect(inv: Invite, name: String, media: String, dur: u64) -> Client {
             while Instant::now() < until && !exiting.load(Ordering::Relaxed) {
                 thread::sleep(Duration::from_millis(40))
             }
-            delay = (delay * 2).min(2200);
+            delay = (delay * 2).clamp(250, 2200);
         }
     });
     Client {

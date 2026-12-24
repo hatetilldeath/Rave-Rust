@@ -1,4 +1,4 @@
-# Rave-Rust · v0.11.1 (Windows x64)
+# Rave-Rust · v0.12.0 (Windows x64)
 Самостоятельный лёгкий клиент для совместного просмотра. Это не официальный Rave: не обращается к его комнатам, аккаунтам или закрытому коду. Можно явно передать приглашение оригинальному приложению через Windows, но это не нативный вход. Визуальная база v0.4 подобрана по публичным Windows-скриншотам Rave, с собственными названием, иконками и кодом.
 
 ## Запустить
@@ -32,6 +32,13 @@ ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=24 -t 12 -an -c:v libx264 -preset
 - `cmd.exe /d /c START.cmd --ui-smoke test-pattern.mp4`: реальные UI-события поиска, создания, сетевого выбора (LAN адрес обнаружен, но LAN порт не открыт), Play, mute, fullscreen/exit и Leave.
 - `smoke.ps1`, `smoke.ps1 -Delay`, `smoke.ps1 -Url`: отдельные процессы сервера и двух клиентов, отрицательные проверки доступа. См. NETWORK.md.
 - `Rave-Rust.exe --review watch-demo.mp4 <папка>`: собственные живые окна и TLS demo (реальный тестовый гость и реально доставленное сообщение); позволяет визуально проверить приложение. Скриншоты в архиве.
+
+## v0.12.0 — быстрые команды ведущего и восстановление после разрыва
+Двойное нажатие Play/Pause и повторные ±10 с используют состояние комнаты и последнюю принятую в очередь команду, а не запаздывающее состояние декодера. Это подтверждено реальными нативными событиями GUI (6 committed revisions). Неактуальная команда не повторяется после смены поколения подключения.
+
+В повторённом rapid-тесте (9 baseline + 9 candidate, 19 реально committed команд за trial) обе версии прошли strict gate. Время до свежего snapshot после короткого принудительного разрыва, медиана direct/delay/HTTP: **350→190 / 669→510 / 352→191 мс**; медиана convergence воспроизведения после разрыва 722→564 мс. Steady clock p95 52/46/48→45/47/44 мс. При этом median latest-burst settle 179→220 мс: не каждое seek быстрее. Отдельная блокировка соединения 3,6 с и 7 команд ведущего во время отсутствия гостя прошли; гость оставался на паузе, затем получил последнюю revision. Прежний long gate повторён: 9/9, steady p95 44/45/44 мс, stricter actual-state 45/45 transitions.
+
+Wire v5, TLS, медиа, UI layout и handoff rave.link/rave.watch не заменены. Это measured own-room improvement, не native протокол оригинального Rave. Подробности **RESULTS-v0.12.md**, воспроизведение **benchmarks/sync/README.md**.
 
 ## v0.11.1
 Поддерживается официальный HTTPS-домен rave.link наряду с rave.watch для явного системного открытия ссылки. Оба домена публикуют Android App Links для com.wemesh.android с одним совпадающим отпечатком сертификата и Apple Universal Links с одним совпадающим идентификатором приложения. [Android rave.link](https://rave.link/.well-known/assetlinks.json), [Android rave.watch](https://rave.watch/.well-known/assetlinks.json), [Apple rave.link](https://rave.link/.well-known/apple-app-site-association), [Apple rave.watch](https://rave.watch/.well-known/apple-app-site-association). Тесты используют синтетические ссылки и fake opener, без реального приглашения. Свои комнаты, протокол, медиа и синхронизация не изменены. Это не нативное подключение к комнатам оригинального Rave.

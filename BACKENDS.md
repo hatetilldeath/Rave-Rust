@@ -1,4 +1,4 @@
-# Room backend и внешние приглашения (v0.11.1)
+# Room backend и внешние приглашения (v0.12.0)
 
 ## Граница архитектуры
 
@@ -17,3 +17,7 @@ UI и Syncer используют room.rs: минимальный объект-�
 ## Проверки
 
 cargo test --release --offline; Rave-Rust.exe --backend-smoke; START.cmd --ui-smoke test-pattern.mp4; три сценария smoke.ps1. Backend lifecycle проверяется на разрешённой локальной песочнице, не на оригинальном сервисе.
+
+
+## v0.12 host intent and reconnect
+HostControls ведёт generation-scoped last queued desired playback, пока fresh snapshot не достигнет ожидаемой revision. Это projection для собственных wire v5 комнат (одна revision на Set), не ACK, не гарантированная доставка. Failed queue не меняет intent; смена поколения, потеря authority или stale snapshot сбрасывает его, replay отсутствует. Команды разрешены только после fresh snapshot. Syncer отделяет observed от applied/issued epoch; устаревший физический seek завершается без обучения lead, новый revision сохраняет право первой коррекции.

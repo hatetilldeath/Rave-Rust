@@ -16,10 +16,11 @@ def wait_for(cond,proc,timeout,reason):
   if proc.poll() is not None:raise RuntimeError(f'{reason}: process exited ({proc.returncode})')
   time.sleep(.05)
  raise RuntimeError(reason)
-def run_trial(exe,base,scenario,i,frames=False,fast_frames=False):
+def run_trial(exe,base,scenario,i,frames=False,fast_frames=False,rapid=False):
  d=base/f'{scenario}-{i:02d}';d.mkdir();procs=[];files=[];inv=d/'ephemeral-invites.txt';ginv=d/'ephemeral-guest.txt'
  def launch(name,args):
-  out=(d/f'{name}.stdout').open('wb');err=(d/f'{name}.stderr').open('wb');files.extend([out,err]);env=os.environ.copy();env.pop("RAVE_SYNC_BENCH_FRAMES",None);env.pop("RAVE_SYNC_BENCH_FAST_FRAMES",None);
+  out=(d/f'{name}.stdout').open('wb');err=(d/f'{name}.stderr').open('wb');files.extend([out,err]);env=os.environ.copy();env.pop("RAVE_SYNC_BENCH_FRAMES",None);env.pop("RAVE_SYNC_BENCH_FAST_FRAMES",None);env.pop("RAVE_SYNC_BENCH_RAPID",None)
+  if rapid:env["RAVE_SYNC_BENCH_RAPID"]="1"
   if frames and name in ("host","guest"):env["RAVE_SYNC_BENCH_FRAMES"]="1"
   if fast_frames and name in ("host","guest"):env["RAVE_SYNC_BENCH_FAST_FRAMES"]="1"
   p=subprocess.Popen([str(exe),*map(str,args)],cwd=ROOT,stdout=out,stderr=err,creationflags=CREATE_NO_WINDOW,env=env);procs.append(p);return p
@@ -36,6 +37,9 @@ def run_trial(exe,base,scenario,i,frames=False,fast_frames=False):
    if (h.poll() not in (None,0)) or (g.poll() not in (None,0)):break
    time.sleep(.1)
   if h.poll()!=0 or g.poll()!=0:raise RuntimeError(f'host exit={h.poll()} guest exit={g.poll()}')
+  if rapid:
+   from rapid_bench import analyze_trial
+   return analyze_trial(d,scenario,f'{i:02d}')
   rows,events=merge_trial(d,scenario,f'{i:02d}')
   print(f'{base.name} {scenario} trial={i} PASS states/ACK/identity; samples={len(rows)}; events={len(events)}',flush=True)
   return rows
@@ -93,5 +97,5 @@ def main():
   with f.open('w',encoding='utf-8',newline='') as fp:w=csv.DictWriter(fp,fieldnames=FIELDS);w.writeheader();w.writerows(summary)
   ret=subprocess.run([sys.executable,str(TOOL/'sync_bench.py'),'analyze',str(f),'--json',str(base/'report.json')]);print(f'Analyzer exit={ret.returncode}; 0=gate passed, 2=gate failed',flush=True)
  (base/'harness-failures.json').write_text(json.dumps(failures,ensure_ascii=False,indent=2),encoding='utf-8')
- return 1 if failures or not summary else 0
+ return 1 if failures or not summary else ret.returncode
 if __name__=='__main__':sys.exit(main())

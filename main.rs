@@ -2,6 +2,7 @@
 #[cfg(feature = "sync-bench")]
 mod bench;
 mod client;
+mod controls;
 mod gui;
 mod handoff;
 mod invitation;
@@ -13,6 +14,7 @@ mod server;
 mod source;
 mod trust;
 use crate::{
+    controls::{Control, HostControls},
     gui::*,
     local_backend::LocalRoomBackend,
     protocol::Invite,
@@ -80,6 +82,8 @@ struct PendingSeek {
 struct Syncer {
     last: Option<(u64, u64)>,
     accepted: Option<(u64, u64)>,
+    applied: Option<(u64, u64)>,
+    correction_epoch: Option<(u64, u64)>,
     fix: Instant,
     transition: Instant,
     rate: f64,
@@ -92,6 +96,8 @@ impl Syncer {
         Self {
             last: None,
             accepted: None,
+            applied: None,
+            correction_epoch: None,
             fix: Instant::now() - Duration::from_secs(1),
             transition: Instant::now(),
             rate: 1.0,
@@ -128,6 +134,8 @@ impl Syncer {
             }
             self.apply_rate(1.0, now, false);
             self.last = None;
+            self.applied = None;
+            self.correction_epoch = None;
             self.pending = None;
             return Ok(());
         };
@@ -153,20 +161,31 @@ impl Syncer {
                 pending.saw_seeking = true;
             }
             let elapsed = now.duration_since(pending.issued);
-            let settled = !seeking
-                && (pending.saw_seeking || elapsed >= Duration::from_millis(80))
-                && (current.abs_diff(pending.aim) <= 350 || elapsed >= Duration::from_millis(500));
-            if settled {
-                if pending.epoch == epoch
-                    && pending.room_play
-                    && v.play
-                    && elapsed < Duration::from_millis(1200)
-                {
-                    self.lead
-                        .observe(pending.starting, target as i64 - current as i64);
+            if pending.epoch != epoch {
+                // Superseded intent is not the new revision's correction.
+                // Never overlap physical seeks, but release old metadata as
+                // soon as Media Foundation reports that seeking has ended.
+                // No lead training from a superseded landing.
+                if seeking && elapsed < Duration::from_millis(1500) {
+                    self.pending = Some(pending);
                 }
-            } else if elapsed < Duration::from_millis(1500) {
-                self.pending = Some(pending);
+            } else {
+                let landed = !seeking
+                    && (pending.saw_seeking || elapsed >= Duration::from_millis(80))
+                    && current.abs_diff(pending.aim) <= 350;
+                let timeout_release = !seeking && elapsed >= Duration::from_millis(500);
+                if landed {
+                    if pending.room_play
+                        && v.play
+                        && pending.aim < v.dur
+                        && elapsed < Duration::from_millis(1200)
+                    {
+                        self.lead
+                            .observe(pending.starting, target as i64 - current as i64);
+                    }
+                } else if !timeout_release && elapsed < Duration::from_millis(1500) {
+                    self.pending = Some(pending);
+                }
             }
         }
         if !v.play && playing() {
@@ -174,8 +193,13 @@ impl Syncer {
             self.apply_rate(1.0, now, true);
         }
         let delta = current.abs_diff(target);
+        // A newly observed epoch may still be waiting for an older physical
+        // seek. Consume its first-correction privilege only on issuance or
+        // actual convergence, not on snapshot arrival.
+        let unapplied = self.applied != Some(epoch);
+        let first_correction_due = unapplied && self.correction_epoch != Some(epoch);
         let gap = if v.play {
-            if changed {
+            if first_correction_due {
                 130
             } else {
                 175
@@ -186,7 +210,7 @@ impl Syncer {
         let correction = delta > gap
             && !seeking
             && self.pending.is_none()
-            && (changed || now.duration_since(self.fix) >= Duration::from_millis(650));
+            && (first_correction_due || now.duration_since(self.fix) >= Duration::from_millis(650));
         if correction {
             let starting = !playing();
             let aim = if v.play {
@@ -199,6 +223,7 @@ impl Syncer {
             self.apply_rate(1.0, now, true);
             seek(aim)?;
             self.fix = now;
+            self.correction_epoch = Some(epoch);
             seeking = gui::seeking();
             self.pending = Some(PendingSeek {
                 epoch,
@@ -222,6 +247,13 @@ impl Syncer {
             self.apply_rate(rate, now, false);
         } else {
             self.apply_rate(1.0, now, false);
+        }
+        if !gui::seeking()
+            && self.pending.is_none()
+            && playing() == v.play
+            && pos().abs_diff(v.target()) <= gap
+        {
+            self.applied = Some(epoch);
         }
         self.last = Some(epoch);
         Ok(())
@@ -264,6 +296,7 @@ struct App {
     loading: Option<Loading>,
     session: Option<Box<dyn RoomBackend>>,
     sync: Syncer,
+    controls: HostControls,
     last_chat: Vec<ChatLine>,
     last_members: Vec<Member>,
     join_draft: String,
@@ -276,6 +309,7 @@ impl App {
             loading: None,
             session: None,
             sync: Syncer::new(),
+            controls: HostControls::default(),
             last_chat: vec![],
             last_members: vec![],
             join_draft: String::new(),
@@ -287,6 +321,7 @@ impl App {
     fn close_room(&mut self) {
         self.session.take();
         self.sync = Syncer::new();
+        self.controls = HostControls::default();
         self.last_chat.clear();
         self.last_members.clear();
         self.gui.write(MEMBERS, "");
@@ -375,6 +410,7 @@ impl App {
         };
         self.session = Some(Box::new(session));
         self.sync = Syncer::new();
+        self.controls = HostControls::default();
         self.gui.screen(3);
         gui::fit();
         self.status("Подключаемся…");
@@ -506,17 +542,25 @@ impl App {
             OPEN_OFFICIAL => self.open_official_with(gui::open_official)?,
             LEAVE => self.close_room(),
             PLAY | BACK | FWD | SEEK => {
-                let p = pos();
-                let d = dur();
-                let q = match e {
-                    BACK => p.saturating_sub(10_000),
-                    FWD => p.saturating_add(10_000).min(d),
-                    SEEK => self.gui.seek_value().saturating_mul(d) / 1000,
-                    _ => p,
-                };
                 if let Some(room) = &self.session {
-                    room.set_playback(q, if e == PLAY { !playing() } else { playing() })
+                    let view = room.view();
+                    let event = match e {
+                        BACK => Control::Back,
+                        FWD => Control::Forward,
+                        SEEK => Control::Seek(
+                            self.gui
+                                .seek_value()
+                                .saturating_mul(view.snapshot.as_ref().map_or(dur(), |s| s.dur))
+                                / 1000,
+                        ),
+                        _ => Control::Toggle,
+                    };
+                    let intent = self
+                        .controls
+                        .propose(&view, room.is_connected(), event, Instant::now())
                         .map_err(err)?;
+                    room.set_playback(intent.pos, intent.play).map_err(err)?;
+                    self.controls.queued(intent);
                 }
             }
             MUTE => {
@@ -552,10 +596,15 @@ impl App {
         }
         let mut active = false;
         let mut authority = false;
+        let mut display_playing = None;
         if let Some(c) = &self.session {
             let v = c.view();
-            active = v.role.is_some();
-            authority = v.role == Some(RoomRole::Host);
+            let connected = c.is_connected();
+            active = connected && v.role.is_some();
+            if let Some((_, desired_play)) = self.controls.display(&v, connected, Instant::now()) {
+                authority = true;
+                display_playing = Some(desired_play);
+            }
             let shown = match &v.status {
                 RoomStatus::MediaMismatch => "Выбран другой видеоролик".into(),
                 RoomStatus::InvitationRejected => "Приглашение неверно".into(),
@@ -631,7 +680,7 @@ impl App {
         self.gui.enable(SEND, active);
         self.gui.write(
             PLAY,
-            if playing() {
+            if display_playing.unwrap_or_else(playing) {
                 "Пауза"
             } else {
                 "Играть"
@@ -678,7 +727,12 @@ fn stamp(ms: u64) -> String {
     }
 }
 fn serve(bind: &str, output: Option<&Path>, advertise: Option<&str>) -> Result<(), String> {
-    let mut s = server::start(bind.parse().map_err(|_| "Use numeric IP:port")?)?;
+    let bind: SocketAddr = bind.parse().map_err(|_| "Use numeric IP:port")?;
+    #[cfg(feature = "sync-bench")]
+    if output.is_some() && bind.ip().is_loopback() && bench::rapid_profile() {
+        bench::enable_commit_trace();
+    }
+    let mut s = server::start(bind)?;
     if let Some(x) = advertise {
         let addr: SocketAddr = x.parse().map_err(|_| "Invalid advertised endpoint")?;
         if addr.ip().is_unspecified() || addr.ip().is_multicast() || addr.port() == 0 {
@@ -985,6 +1039,67 @@ fn main() {
     }
 }
 
+/// Ordinary native button events sent back-to-back, before any deliberate
+/// decoder or poll wait. Assert committed authoritative state, not UI labels.
+fn rapid_ui_controls(app: &mut App) -> Result<(), String> {
+    fn snapshot(app: &App) -> Result<(u64, u64, u64, bool), String> {
+        let s = app
+            .session
+            .as_ref()
+            .and_then(|r| r.view().snapshot)
+            .ok_or("Missing rapid UI room snapshot")?;
+        Ok((s.rev, s.pos, s.dur, s.play))
+    }
+    fn pair(app: &mut App, id: i32, expected_rev: u64) -> Result<(u64, u64, u64, bool), String> {
+        for _ in 0..2 {
+            gui::click(id);
+            if app.gui.pump() != id {
+                return Err(format!("Rapid UI button event {id} lost"));
+            }
+            app.command(id)?;
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let e = app.gui.pump();
+            if e < 0 {
+                return Err("Rapid UI closed".into());
+            }
+            if e > 0 {
+                app.command(e)?;
+            }
+            app.tick()?;
+            let s = snapshot(app)?;
+            if s.0 == expected_rev {
+                return Ok(s);
+            }
+            if s.0 > expected_rev || Instant::now() > deadline {
+                return Err(format!(
+                    "Rapid UI expected revision {expected_rev}, got {}",
+                    s.0
+                ));
+            }
+            app.gui.wait(15);
+        }
+    }
+    let initial = snapshot(app)?;
+    let paused = pair(app, PLAY, initial.0 + 2)?;
+    if paused.3 || paused.1 > 1000 {
+        return Err("Two rapid toggles did not commit a paused timeline".into());
+    }
+    let forward = pair(app, FWD, paused.0 + 2)?;
+    if forward.3 || forward.1 != paused.1.saturating_add(20_000).min(paused.2) {
+        return Err("Two rapid forward controls did not accumulate".into());
+    }
+    let back = pair(app, BACK, forward.0 + 2)?;
+    if back.3 || back.1 != forward.1.saturating_sub(20_000) {
+        return Err("Two rapid back controls did not accumulate".into());
+    }
+    println!(
+        "PASS rapid real UI double toggle and repeated relative seeks; six committed revisions"
+    );
+    Ok(())
+}
+
 fn ui_smoke(file: &Path) -> Result<(), String> {
     let mut app = App::new(true)?;
     app.gui.write(SEARCH, "not found test");
@@ -1242,6 +1357,7 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
                 if volume.abs_diff(65) > 3 {
                     return Err(format!("Local Media Foundation volume not set: {volume}"));
                 }
+                rapid_ui_controls(&mut app)?;
                 gui::click(PLAY);
                 step = 1;
             }

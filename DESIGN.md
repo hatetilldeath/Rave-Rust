@@ -57,3 +57,7 @@ Mode: **Operate**, code-led. Pinned by the user: the product should feel like th
 
 ## v0.11
 Визуальный дизайн v0.10 сохранён. Улучшения относятся к синхронизации и тестированию, а не новому декоративному интерфейсу: actual rate readback, ограниченная адаптация seek landing, monotonic revision и собственный benchmark только по opt-in cargo feature. Normal release не запускает измерительные процессы, не использует WebView или внешние сервисы.
+
+
+## v0.12
+Визуальный layout прежний. Ведущий видит актуальное намерение Play/Pause вместо запаздывающего decoder flag. При отсутствии свежего snapshot управление недоступно; viewer остаётся viewer, mute/fullscreen локальны. Быстрые повторные кнопки обрабатываются последовательно через собственный authoritative backend.

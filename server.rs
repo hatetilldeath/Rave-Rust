@@ -194,6 +194,8 @@ impl Room {
                     });
                 }
                 self.timeline.set(pos, play);
+                #[cfg(feature = "sync-bench")]
+                crate::bench::record_commit(&self.timeline);
                 None
             }
             Request::Say { text, tag } => {

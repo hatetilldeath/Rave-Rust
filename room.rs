@@ -38,10 +38,13 @@ pub struct RoomSnapshot {
 }
 impl RoomSnapshot {
     pub fn target(&self) -> u64 {
+        self.target_at(Instant::now())
+    }
+    pub fn target_at(&self, now: Instant) -> u64 {
         self.pos
             .saturating_add(if self.play {
                 self.age_ms
-                    .saturating_add(self.received.elapsed().as_millis() as u64)
+                    .saturating_add(now.saturating_duration_since(self.received).as_millis() as u64)
             } else {
                 0
             })

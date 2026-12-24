@@ -41,12 +41,57 @@ pub(crate) fn clock_ms() -> u64 {
 fn err(e: impl ToString) -> String {
     e.to_string()
 }
-const COMMANDS: [(u64, &str, bool); 4] = [
-    (0, "play", true),
-    (5500, "seek", true),
-    (17500, "pause", false),
-    (20000, "resume", true),
+// Fixed rapid commands describe intended absolute state, not decoder output.
+// Three bursts separated by stable sampling and a single forced viewer drop.
+type Command = (u64, &'static str, bool, Option<u64>);
+const COMMANDS: [Command; 4] = [
+    (0, "play", true, Some(0)),
+    (5500, "seek", true, Some(4000)),
+    (17500, "pause", false, None),
+    (20000, "resume", true, None),
 ];
+const RAPID: [Command; 19] = [
+    (0, "play", true, Some(0)),
+    (280, "seek", true, Some(8000)),
+    (570, "seek", true, Some(2800)),
+    (900, "pause", false, Some(3100)),
+    (1240, "resume", true, Some(3100)),
+    (1580, "seek", true, Some(11000)),
+    (1920, "pause", false, Some(11300)),
+    (2260, "resume", true, Some(5500)),
+    (5500, "seek", true, Some(15500)),
+    (5820, "pause", false, Some(15750)),
+    (6140, "seek-paused", false, Some(3000)),
+    (6480, "resume", true, Some(3000)),
+    (17600, "seek", true, Some(19000)),
+    (17920, "seek", true, Some(9000)),
+    (18240, "pause", false, Some(9300)),
+    (18560, "resume", true, Some(9300)),
+    (18880, "seek", true, Some(12000)),
+    (19200, "pause", false, Some(12100)),
+    (19520, "resume", true, Some(12100)),
+];
+// Enabled only by the loopback test-server CLI in a feature build. These
+// timestamps describe our own synthetic commits, not link or auth data.
+static TRACE_COMMITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) fn rapid_profile() -> bool {
+    std::env::var_os("RAVE_SYNC_BENCH_RAPID").is_some()
+}
+pub(crate) fn enable_commit_trace() {
+    TRACE_COMMITS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+pub(crate) fn record_commit(timeline: &crate::protocol::Timeline) {
+    if TRACE_COMMITS.load(std::sync::atomic::Ordering::Relaxed) {
+        println!(
+            "BENCH_COMMIT {},{},{},{},{}",
+            clock_ms(),
+            timeline.revision,
+            timeline.position,
+            u8::from(timeline.play),
+            timeline.dur
+        );
+    }
+}
 const TITLE: &str = "SyncBench exact chat fixture";
 fn val<T: ToString>(v: Option<T>) -> String {
     v.map(|x| x.to_string()).unwrap_or_default()
@@ -58,6 +103,13 @@ pub(crate) fn session(
     folder: &Path,
     scenario: &str,
 ) -> Result<(), String> {
+    let rapid = rapid_profile();
+    let commands: &[Command] = if rapid { &RAPID } else { &COMMANDS };
+    let required_mask = if rapid {
+        (1u64 << 0) | (1 << 8) | (1 << 12) | (1 << 19)
+    } else {
+        0b11111
+    };
     let host = mode == "host";
     if !host && mode != "guest" {
         return Err("bench role".into());
@@ -78,7 +130,7 @@ pub(crate) fn session(
     let id = path.id()?;
     let fast_frames = std::env::var_os("RAVE_SYNC_BENCH_FAST_FRAMES").is_some();
     let frame_mode = fast_frames || std::env::var_os("RAVE_SYNC_BENCH_FRAMES").is_some();
-    if frame_mode && scenario != "direct" {
+    if frame_mode && (scenario != "direct" || rapid) {
         return Err("frame check only supports direct fixture".into());
     }
     let g = Gui::new(!frame_mode)?;
@@ -115,7 +167,7 @@ pub(crate) fn session(
         BufWriter::new(File::create(folder.join(format!("{mode}-raw.csv"))).map_err(err)?);
     let mut events =
         BufWriter::new(File::create(folder.join(format!("{mode}-events.csv"))).map_err(err)?);
-    writeln!(samples,"t_ms,generation,revision,target_ms,player_ms,room_play,player_play,seeking,rtt_ms,rate_actual,rate_tracked,seek_age_ms,snapshot_age_ms,connected,frames").map_err(err)?;
+    writeln!(samples,"t_ms,generation,revision,target_ms,player_ms,room_play,player_play,seeking,rtt_ms,rate_actual,rate_tracked,seek_age_ms,snapshot_age_ms,connected,frames,pending_generation,pending_revision,pending_age_ms,pending_aim_ms,pending_saw_seek,accepted_generation,accepted_revision,last_generation,last_revision,lead_running_ms,lead_starting_ms,applied_generation,applied_revision,issued_generation,issued_revision").map_err(err)?;
     writeln!(events, "event,t_ms,revision,requested_ms,play").map_err(err)?;
     let mut frame_log = if frame_mode && !fast_frames {
         let mut f =
@@ -145,7 +197,7 @@ pub(crate) fn session(
     let mut chat_sent = false;
     let mut ack = false;
     let mut chat_seen = false;
-    let mut seen = 0u8;
+    let mut seen = 0u64;
     let mut original_id = None;
     let mut latest_gen = 0;
     let mut frames = 0i64;
@@ -182,7 +234,7 @@ pub(crate) fn session(
                 }
             }
             last_rev = Some((v.generation, s.rev));
-            if s.rev <= 4 {
+            if s.rev <= commands.len() as u64 {
                 seen |= 1 << s.rev;
             }
             let chat_count = s.chat.iter().filter(|x| x.text == TITLE).count();
@@ -218,20 +270,16 @@ pub(crate) fn session(
             }
         }
         if let Some(t) = anchor {
-            if host && stage < COMMANDS.len() && now >= t + COMMANDS[stage].0 {
-                let (offset, kind, play) = COMMANDS[stage];
+            if host && stage < commands.len() && now >= t + commands[stage].0 {
+                let (offset, kind, play, fixed_pos) = commands[stage];
                 let s = v.snapshot.as_ref().ok_or("bench host lost snapshot")?;
-                if s.rev != stage as u64 {
+                if !rapid && s.rev != stage as u64 {
                     return Err(format!(
                         "bench host expected revision {stage}, got {}",
                         s.rev
                     ));
                 }
-                let pos = match kind {
-                    "play" => 0,
-                    "seek" => 4000,
-                    _ => gui::pos(),
-                };
+                let pos = fixed_pos.unwrap_or_else(gui::pos);
                 let command_t = clock_ms();
                 if command_t > t + offset + 300 {
                     return Err("bench host schedule lag".into());
@@ -250,19 +298,20 @@ pub(crate) fn session(
             } else if !host && scenario != "delay-drop" && !disconnect && now >= t + 12000 {
                 let event_time = clock_ms();
                 c.reconnect_for_test()?;
-                writeln!(events, "reconnect,{event_time},2,,").map_err(err)?;
+                let rev = if rapid { 12 } else { 2 };
+                writeln!(events, "reconnect,{event_time},{rev},,").map_err(err)?;
                 events.flush().map_err(err)?;
                 disconnect = true;
             }
             if now >= t + if host { 29000 } else { 28000 } {
-                if seen != 0b11111
+                if seen & required_mask != required_mask
                     || !chat_seen
                     || frames <= 0
                     || original_id.is_none()
-                    || (host && stage != COMMANDS.len())
+                    || (host && stage != commands.len())
                     || (!host && (!ack || latest_gen < 2))
                 {
-                    return Err(format!("bench acceptance {mode}: states={seen:05b} chat={chat_seen} ack={ack} frames={frames} gen={latest_gen}"));
+                    return Err(format!("bench acceptance {mode}: states={seen:b} required={required_mask:b} chat={chat_seen} ack={ack} frames={frames} gen={latest_gen}"));
                 }
                 samples.flush().map_err(err)?;
                 events.flush().map_err(err)?;
@@ -272,7 +321,7 @@ pub(crate) fn session(
                 if let Some(log) = &mut fast_log {
                     log.flush().map_err(err)?;
                 }
-                println!("PASS benchmark {mode}: revisions={seen:05b}, exact chat, frames_counter={frames}, generation={latest_gen}, ack={ack}");
+                println!("PASS benchmark {mode}: revisions={seen:b}, exact chat, frames_counter={frames}, generation={latest_gen}, ack={ack}");
                 return Ok(());
             }
         }
@@ -337,7 +386,7 @@ pub(crate) fn session(
             let rate = unsafe { media_rate_value() };
             writeln!(
                 samples,
-                "{stamp},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{stamp},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 v.generation,
                 val(s.map(|s| s.rev)),
                 val(s.map(|s| s.target())),
@@ -351,7 +400,22 @@ pub(crate) fn session(
                 sync.fix.elapsed().as_millis(),
                 val(s.map(|s| s.received.elapsed().as_millis())),
                 u8::from(c.is_connected()),
-                frames
+                frames,
+                val(sync.pending.as_ref().map(|p| p.epoch.0)),
+                val(sync.pending.as_ref().map(|p| p.epoch.1)),
+                val(sync.pending.as_ref().map(|p| p.issued.elapsed().as_millis())),
+                val(sync.pending.as_ref().map(|p| p.aim)),
+                val(sync.pending.as_ref().map(|p| u8::from(p.saw_seeking))),
+                val(sync.accepted.map(|p| p.0)),
+                val(sync.accepted.map(|p| p.1)),
+                val(sync.last.map(|p| p.0)),
+                val(sync.last.map(|p| p.1)),
+                sync.lead.for_play(false),
+                sync.lead.for_play(true),
+                val(sync.applied.map(|p| p.0)),
+                val(sync.applied.map(|p| p.1)),
+                val(sync.correction_epoch.map(|p| p.0)),
+                val(sync.correction_epoch.map(|p| p.1))
             )
             .map_err(err)?;
             next_sample = stamp + 50;
