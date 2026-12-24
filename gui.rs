@@ -16,7 +16,11 @@ pub const BROWSE: i32 = 101;
 pub const CREATE: i32 = 102;
 pub const JOIN: i32 = 103;
 pub const OPEN_OFFICIAL: i32 = 137;
+pub const HOME_INVITE_CTA: i32 = 138;
+pub const INVITE_CHANGED: i32 = 141;
+pub const RECENT: i32 = 20;
 pub const LEAVE: i32 = 104;
+pub const COPY: i32 = 105;
 pub const PLAY: i32 = 106;
 pub const BACK: i32 = 107;
 pub const FWD: i32 = 108;
@@ -33,6 +37,14 @@ extern "C" {
     fn gui_open(hidden: i32) -> i32;
     fn gui_open_official(url: *const u16) -> i32;
     fn gui_screen(page: i32);
+    fn gui_page() -> i32;
+    fn gui_join_mode(mode: i32);
+    fn gui_room_status(kind: i32);
+    fn gui_chat_update(display: *const u16, data: *const u16);
+    fn gui_resize(w: i32, h: i32);
+    fn gui_chat_metric(which: i32) -> i32;
+    fn gui_control_y(id: i32) -> i32;
+    fn gui_test_chat_wheel(inside: i32, delta: i32);
     fn gui_browse();
     fn gui_is_full() -> i32;
     fn gui_shown(id: i32) -> i32;
@@ -109,6 +121,11 @@ impl Gui {
     }
     pub fn screen(&self, page: i32) {
         unsafe { gui_screen(page) }
+    }
+    pub fn chat_update(&self, display: &str, data: &str) {
+        let shown = wide(OsStr::new(display));
+        let rows = wide(OsStr::new(data));
+        unsafe { gui_chat_update(shown.as_ptr(), rows.as_ptr()) }
     }
     pub fn wait(&self, ms: u32) {
         unsafe { gui_wait(ms) }
@@ -223,4 +240,27 @@ pub fn open_official(url: &str) -> Result<(), String> {
     } else {
         Err("Не удалось передать ссылку системному обработчику.".into())
     }
+}
+
+pub fn page() -> i32 {
+    unsafe { gui_page() }
+}
+pub fn join_mode(kind: crate::invitation::Kind) {
+    unsafe { gui_join_mode(kind as i32) }
+}
+pub fn room_status(kind: i32) {
+    unsafe { gui_room_status(kind) }
+}
+pub fn resize(w: i32, h: i32) {
+    unsafe { gui_resize(w, h) }
+}
+pub fn chat_metric(which: i32) -> i32 {
+    unsafe { gui_chat_metric(which) }
+}
+pub fn test_chat_wheel(inside: bool, delta: i32) {
+    unsafe { gui_test_chat_wheel(inside as i32, delta) }
+}
+
+pub fn control_y(id: i32) -> i32 {
+    unsafe { gui_control_y(id) }
 }

@@ -2,6 +2,7 @@
 mod client;
 mod gui;
 mod handoff;
+mod invitation;
 mod local_backend;
 mod netlab;
 mod protocol;
@@ -137,6 +138,7 @@ struct App {
     sync: Syncer,
     last_chat: Vec<ChatLine>,
     last_members: Vec<Member>,
+    join_draft: String,
 }
 impl App {
     fn new(hidden: bool) -> Result<Self, String> {
@@ -148,6 +150,7 @@ impl App {
             sync: Syncer::new(),
             last_chat: vec![],
             last_members: vec![],
+            join_draft: String::new(),
         })
     }
     fn status(&self, x: impl AsRef<OsStr>) {
@@ -159,7 +162,7 @@ impl App {
         self.last_chat.clear();
         self.last_members.clear();
         self.gui.write(MEMBERS, "");
-        self.gui.write(CHAT, "");
+        self.gui.chat_update("", "");
         self.loaded = None;
         self.loading = None;
         gui::close();
@@ -172,6 +175,12 @@ impl App {
     fn begin(&mut self, next: Action) -> Result<(), String> {
         if self.session.is_some() {
             return Err("Leave the current room before selecting media".into());
+        }
+        if (matches!(next, Action::Join) || gui::page() == 2)
+            && invitation::classify(&self.gui.read(INVITE).to_string_lossy())
+                != invitation::Kind::Own
+        {
+            return Err("Сначала вставьте действительное приглашение Rave-Rust.".into());
         }
         let path = Source::parse(&self.gui.read(PATH))?;
         if !matches!(next, Action::Choose) {
@@ -218,7 +227,7 @@ impl App {
         }
         let name = self.gui.read(NAME).to_string_lossy().trim().to_owned();
         if !text_ok(&name, 24) {
-            return Err("Enter a display name (1–24 characters)".into());
+            return Err("Укажите имя: от 1 до 24 символов.".into());
         }
         let session = match action {
             Action::Create => {
@@ -261,6 +270,7 @@ impl App {
         if ready() && dur() > 0 && x.hash.is_some() {
             let x = self.loading.take().unwrap();
             gui::fit();
+            self.gui.write(RECENT, x.path.label());
             self.loaded = Some((x.path, x.hash.unwrap(), dur()));
             self.activate(x.next)?;
         }
@@ -274,12 +284,31 @@ impl App {
             return Err("Сначала завершите текущую операцию или выйдите из комнаты.".into());
         }
         handoff::open_with(&self.gui.read(INVITE).to_string_lossy(), launch)?;
-        self.status("Ссылка передана системе. Завершите вход в оригинальном Rave.");
+        self.status("Ссылка передана Windows. Откроется в Rave или браузере.");
         Ok(())
+    }
+    fn refresh_join(&mut self) {
+        if gui::page() != 2 {
+            return;
+        }
+        self.join_draft = self.gui.read(INVITE).to_string_lossy().into_owned();
+        let kind = invitation::classify(&self.join_draft);
+        gui::join_mode(kind);
+        if self.loading.is_none() {
+            self.status(match kind {
+                invitation::Kind::Empty | invitation::Kind::Own | invitation::Kind::Official => "",
+                invitation::Kind::Invalid => "Ссылка не распознана. Вставьте приглашение Rave-Rust или HTTPS-ссылку rave.watch.",
+            });
+        }
     }
     fn command(&mut self, e: i32) -> Result<(), String> {
         match e {
-            HOME_NEW | HOME_RECENT => {
+            HOME_NEW => {
+                self.gui.screen(1);
+                self.status("");
+            }
+            HOME_RECENT => {
+                self.gui.write(PATH, self.gui.read(RECENT));
                 self.gui.screen(1);
                 self.status("");
             }
@@ -311,10 +340,12 @@ impl App {
                     );
                 }
             }
-            HOME_JOIN => {
+            HOME_JOIN | HOME_INVITE_CTA => {
+                self.gui.write(INVITE, &self.join_draft);
                 self.gui.screen(2);
-                self.status("");
+                self.refresh_join();
             }
+            INVITE_CHANGED => self.refresh_join(),
             HOME_SAMPLE => {
                 self.gui.screen(1);
                 let f = env::current_exe()
@@ -324,6 +355,9 @@ impl App {
                 self.status("Выбран демонстрационный ролик");
             }
             CANCEL => {
+                if gui::page() == 2 {
+                    self.join_draft = self.gui.read(INVITE).to_string_lossy().into_owned();
+                }
                 if self.loading.is_some() {
                     self.loading = None;
                     self.loaded = None;
@@ -401,6 +435,14 @@ impl App {
                 RoomStatus::Other(text) => text.clone(),
             };
             self.status(shown);
+            gui::room_status(match &v.status {
+                RoomStatus::MediaMismatch
+                | RoomStatus::InvitationRejected
+                | RoomStatus::CertificateMismatch => 2,
+                _ if active => 1,
+                RoomStatus::Other(_) => 2,
+                _ => 0,
+            });
             if let Some(s) = &v.snapshot {
                 if s.members != self.last_members {
                     let t = s
@@ -421,7 +463,13 @@ impl App {
                         .map(|l| format!("{}: {}", l.name, l.text))
                         .collect::<Vec<_>>()
                         .join("\r\n\r\n");
-                    self.gui.write(CHAT, t);
+                    let data = s
+                        .chat
+                        .iter()
+                        .map(|l| format!("{}\u{1f}{}\u{1f}{}", l.id, l.name, l.text))
+                        .collect::<Vec<_>>()
+                        .join("\u{1e}");
+                    self.gui.chat_update(&t, &data);
                     self.last_chat = s.chat.clone();
                 }
             }
@@ -437,6 +485,8 @@ impl App {
         );
         self.gui
             .enable(BROWSE, self.session.is_none() && self.loading.is_none());
+        self.gui
+            .enable(INVITE, self.session.is_none() && self.loading.is_none());
         self.gui.enable(LEAVE, self.session.is_some());
         for id in [PLAY, BACK, FWD, SEEK] {
             self.gui.enable(id, authority && active);
@@ -706,8 +756,16 @@ fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().collect();
     match args.get(1).and_then(|x| x.to_str()) {
         None => App::new(false)?.run(),
-        Some("--review") if args.len() == 4 => {
-            return review(Path::new(&args[2]), Path::new(&args[3]))
+        Some("--review") if args.len() == 4 || args.len() == 6 => {
+            let size = if args.len() == 6 {
+                (
+                    args[4].to_string_lossy().parse().map_err(err)?,
+                    args[5].to_string_lossy().parse().map_err(err)?,
+                )
+            } else {
+                (1120, 650)
+            };
+            return review(Path::new(&args[2]), Path::new(&args[3]), size);
         }
         Some("--ui-smoke") if args.len() == 3 => return ui_smoke(Path::new(&args[2])),
         Some("--backend-smoke") if args.len() == 2 => return backend_smoke(),
@@ -772,17 +830,47 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
     if !gui::shown(HOME_SAMPLE) {
         return Err("Search clear did not restore demo".into());
     }
+    app.gui.write(RECENT, "synthetic-recent-test.mp4");
+    app.gui.write(SEARCH, "synthetic-recent");
+    if !gui::shown(HOME_RECENT) || gui::shown(HOME_SAMPLE) || gui::control_y(HOME_RECENT) != 155 {
+        return Err("Recent-only result must occupy the first visible slot".into());
+    }
+    app.gui.write(RECENT, "");
+    app.gui.write(SEARCH, "");
+    if !gui::shown(HOME_INVITE_CTA) {
+        return Err("Lobby invitation CTA is not visible".into());
+    }
     gui::click(HOME_JOIN);
     let e = app.gui.pump();
     if e != HOME_JOIN {
         return Err("Native lobby Join event failed".into());
     }
     app.command(e)?;
-    if !gui::shown(OPEN_OFFICIAL) {
-        return Err("Official handoff button not shown".into());
+    if gui::shown(OPEN_OFFICIAL) || gui::shown(PATH) || gui::shown(NAME) {
+        return Err("Empty invite must not show media/name/launch".into());
+    }
+    app.gui
+        .write(INVITE, "https://rave.watch.evil.example/test");
+    if app.gui.pump() != INVITE_CHANGED {
+        return Err("Missing invite change event".into());
+    }
+    app.command(INVITE_CHANGED)?;
+    if gui::shown(OPEN_OFFICIAL)
+        || gui::shown(JOIN)
+        || app.begin(Action::Join).is_ok()
+        || app.loading.is_some()
+    {
+        return Err("Invalid invite routed to media or action".into());
     }
     let sample = "https://rave.watch/example-not-a-real-room?test=a%2Fb";
     app.gui.write(INVITE, sample);
+    if app.gui.pump() != INVITE_CHANGED {
+        return Err("Missing official invite change".into());
+    }
+    app.command(INVITE_CHANGED)?;
+    if !gui::shown(OPEN_OFFICIAL) || gui::shown(NAME) || gui::shown(PATH) || gui::shown(JOIN) {
+        return Err("Official invitation must show only external action".into());
+    }
     gui::click(OPEN_OFFICIAL);
     if app.gui.pump() != OPEN_OFFICIAL {
         return Err("Official handoff button event failed".into());
@@ -798,13 +886,39 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
     if !called || app.session.is_some() || app.loaded.is_some() || app.loading.is_some() {
         return Err("Official handoff must not create a native room or load media".into());
     }
-    app.gui.write(INVITE, "");
+    let own = Invite {
+        addr: "127.0.0.1:39652".parse().unwrap(),
+        token: "0".repeat(48),
+        pin: [0; 32],
+    }
+    .encode();
+    app.gui.write(INVITE, &own);
+    if app.gui.pump() != INVITE_CHANGED {
+        return Err("Missing own invite change".into());
+    }
+    app.command(INVITE_CHANGED)?;
+    if !gui::shown(JOIN) || !gui::shown(NAME) || !gui::shown(PATH) || gui::shown(OPEN_OFFICIAL) {
+        return Err("Own invitation must reveal media and name".into());
+    }
     gui::click(CANCEL);
     if app.gui.pump() != CANCEL {
         return Err("Official handoff form Back event failed".into());
     }
     app.command(CANCEL)?;
-    println!("PASS explicit official-link handoff (fake opener, no network, no media load)");
+    gui::click(HOME_JOIN);
+    if app.gui.pump() != HOME_JOIN {
+        return Err("Join event failed after Back".into());
+    }
+    app.command(HOME_JOIN)?;
+    if app.gui.read(INVITE).to_string_lossy() != own {
+        return Err("Invitation draft lost on Back".into());
+    }
+    // Drain optional coalesced programmatic EN_CHANGE before clicking Back.
+    while app.gui.pump() == INVITE_CHANGED {
+        app.command(INVITE_CHANGED)?;
+    }
+    app.command(CANCEL)?;
+    println!("PASS join-first empty/invalid/official/own routing, draft, explicit fake handoff");
     gui::click(HOME_NEW);
     let e = app.gui.pump();
     if e != HOME_NEW {
@@ -851,6 +965,51 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
             if app.gui.read(MEMBERS).to_string_lossy().contains("UI smoke")
                 && Invite::parse(&app.gui.read(INVITE).to_string_lossy()).is_ok()
             {
+                let own_invite = app.gui.read(INVITE);
+                app.gui.write(INVITE, "");
+                gui::click(COPY);
+                if !app
+                    .gui
+                    .read(COPY)
+                    .to_string_lossy()
+                    .contains("Не скопировано")
+                {
+                    return Err("Empty invite incorrectly reported clipboard success".into());
+                }
+                app.gui.write(INVITE, own_invite);
+                if [BACK, FWD, SEND]
+                    .iter()
+                    .any(|id| app.gui.read(*id).is_empty())
+                {
+                    return Err("Icon-only control lacks a native accessible name".into());
+                }
+                let mut rows: Vec<String> = (1..=20)
+                    .map(|i| format!("{i}\u{1f}Тест\u{1f}{}", "Длинная строка ".repeat(11)))
+                    .collect();
+                app.gui
+                    .chat_update("Synthetic chat layout test", &rows.join("\u{1e}"));
+                if gui::chat_metric(0) <= gui::chat_metric(1) {
+                    return Err("Long wrapped chat did not overflow viewport".into());
+                }
+                let bottom = gui::chat_metric(2);
+                gui::test_chat_wheel(false, 120);
+                if gui::chat_metric(2) != bottom {
+                    return Err("Wheel outside sidebar moved chat".into());
+                }
+                gui::test_chat_wheel(true, 120);
+                let anchor = gui::chat_metric(2);
+                if anchor >= bottom {
+                    return Err("Wheel inside sidebar did not scroll up".into());
+                }
+                rows.push("21\u{1f}Тест\u{1f}Новое сообщение".into());
+                app.gui
+                    .chat_update("Synthetic chat layout test", &rows.join("\u{1e}"));
+                if gui::chat_metric(2) != anchor || gui::chat_metric(3) == 0 {
+                    return Err(
+                        "Incoming message moved scrolled reader or lost unread indicator".into(),
+                    );
+                }
+                app.gui.chat_update("", "");
                 gui::click(PLAY);
                 step = 1;
             }
@@ -876,13 +1035,34 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
     }
 }
 
-fn review(file: &Path, folder: &Path) -> Result<(), String> {
+fn review(file: &Path, folder: &Path, size: (i32, i32)) -> Result<(), String> {
     let mut app = App::new(false)?;
+    gui::resize(size.0, size.1);
     app.gui.write(NAME, "Тестовый ведущий");
     app.gui.pump();
     app.gui.wait(150);
     app.gui.pump();
     app.gui.capture(&folder.join("lobby.png"))?;
+    app.command(HOME_JOIN)?;
+    app.gui.pump();
+    app.gui.capture(&folder.join("join-empty.png"))?;
+    app.gui
+        .write(INVITE, "https://rave.watch/example-not-a-real-room");
+    app.refresh_join();
+    app.gui.pump();
+    app.gui.capture(&folder.join("join-official.png"))?;
+    let demo_invite = Invite {
+        addr: "127.0.0.1:39652".parse().unwrap(),
+        token: "0".repeat(48),
+        pin: [0; 32],
+    }
+    .encode();
+    app.gui.write(INVITE, demo_invite);
+    app.refresh_join();
+    app.gui.write(PATH, file.as_os_str());
+    app.gui.pump();
+    app.gui.capture(&folder.join("join-own.png"))?;
+    app.command(CANCEL)?;
     app.gui.screen(1);
     app.gui.write(PATH, file.as_os_str());
     app.gui.write(ADDRESS, "127.0.0.1:0");
@@ -921,8 +1101,8 @@ fn review(file: &Path, folder: &Path) -> Result<(), String> {
         }
         if let Some(v) = &viewer {
             if !guest_sent && v.is_connected() {
-                if !v.send_chat("Проверка чата: сообщение доставлено!".into())
-                {
+                let long = "Проверка чата: сообщение доставлено! Очень длинная реплика должна целиком переноситься на несколько строк, даже в небольшом окне. Смотрим наш тестовый немой ролик.".to_string();
+                if !v.send_chat(long) {
                     return Err("Unable to queue review chat".into());
                 }
                 guest_sent = true;
@@ -937,7 +1117,9 @@ fn review(file: &Path, folder: &Path) -> Result<(), String> {
         }
         if playing_sent && gui::playing() && gui::pos() > 1500 {
             app.gui.capture(&folder.join("watch-room.png"))?;
-            println!("PASS own-window captures: lobby, create, actual TLS watch room");
+            println!(
+                "PASS own-window captures: lobby, three join states, create, actual TLS watch room"
+            );
             return Ok(());
         }
         app.gui.wait(40)

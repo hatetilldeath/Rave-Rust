@@ -21,7 +21,7 @@ fn forbidden(c: u8) -> bool {
 
 /// Validate the actual user-provided HTTPS link and return the same bytes.
 /// Custom URI grammars and other hosts are deliberately not accepted.
-fn validate(raw: &str) -> Result<&str, String> {
+pub(crate) fn validate(raw: &str) -> Result<&str, String> {
     if raw.len() > MAX_URL || !raw.is_ascii() || !raw.starts_with(PREFIX) {
         return Err(INVALID.into());
     }
