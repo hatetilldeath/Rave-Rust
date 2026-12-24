@@ -24,11 +24,17 @@ pub const SEEK: i32 = 110;
 pub const HOME_NEW: i32 = 120;
 pub const HOME_JOIN: i32 = 121;
 pub const HOME_SAMPLE: i32 = 122;
+pub const HOME_RECENT: i32 = 133;
+pub const MUTE: i32 = 127;
 pub const LOCAL: i32 = 123;
 pub const CANCEL: i32 = 125;
 extern "C" {
     fn gui_open(hidden: i32) -> i32;
     fn gui_screen(page: i32);
+    fn gui_browse();
+    fn gui_is_full() -> i32;
+    fn gui_shown(id: i32) -> i32;
+    fn media_toggle_mute() -> i32;
     fn gui_surface() -> *mut std::ffi::c_void;
     fn gui_pump() -> i32;
     fn gui_wait(ms: u32);
@@ -166,3 +172,19 @@ pub fn seeking() -> bool {
 pub fn click(id: i32) {
     unsafe { gui_click(id) }
 }
+
+pub fn choose() {
+    unsafe { gui_browse() }
+}
+pub fn toggle_mute() -> bool {
+    unsafe { media_toggle_mute() != 0 }
+}
+
+pub fn is_full() -> bool {
+    unsafe { gui_is_full() != 0 }
+}
+pub fn shown(id: i32) -> bool {
+    unsafe { gui_shown(id) != 0 }
+}
+pub const SEARCH: i32 = 19;
+pub const FULL: i32 = 128;

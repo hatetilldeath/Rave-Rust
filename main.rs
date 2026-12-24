@@ -211,6 +211,7 @@ impl App {
         self.loaded = None;
         self.loading = None;
         gui::open(&path, false)?;
+        self.gui.write(MUTE, "Выключить звук");
         self.gui.write(PATH, path.as_os_str());
         let (tx, rx) = mpsc::channel();
         let p = path.clone();
@@ -298,9 +299,14 @@ impl App {
     }
     fn command(&mut self, e: i32) -> Result<(), String> {
         match e {
-            HOME_NEW | LOCAL => {
+            HOME_NEW | HOME_RECENT => {
                 self.gui.screen(1);
                 self.status("");
+            }
+            LOCAL => {
+                self.gui.screen(1);
+                self.status("");
+                gui::choose();
             }
             HOME_JOIN => {
                 self.gui.screen(2);
@@ -335,6 +341,17 @@ impl App {
                     pos: q,
                     play: if e == PLAY { !playing() } else { playing() },
                 })
+            }
+            MUTE => {
+                let m = gui::toggle_mute();
+                self.gui.write(
+                    MUTE,
+                    if m {
+                        "Включить звук"
+                    } else {
+                        "Выключить звук"
+                    },
+                );
             }
             SEND => {
                 let s = self.gui.read(MESSAGE).to_string_lossy().trim().to_owned();
@@ -672,7 +689,20 @@ fn main() {
 
 fn ui_smoke(file: &Path) -> Result<(), String> {
     let mut app = App::new(true)?;
-    app.gui.screen(1);
+    app.gui.write(SEARCH, "not found test");
+    if gui::shown(HOME_SAMPLE) {
+        return Err("Search filter did not hide nonmatching demo".into());
+    }
+    app.gui.write(SEARCH, "");
+    if !gui::shown(HOME_SAMPLE) {
+        return Err("Search clear did not restore demo".into());
+    }
+    gui::click(HOME_NEW);
+    let e = app.gui.pump();
+    if e != HOME_NEW {
+        return Err("Native lobby Create event failed".into());
+    }
+    app.command(e)?;
     app.gui.write(PATH, file.as_os_str());
     app.gui.write(NAME, "UI smoke");
     app.gui.write(ADDRESS, "127.0.0.1:0");
@@ -702,10 +732,21 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
                 step = 1;
             }
         } else if step == 1 && gui::playing() && gui::pos() > 250 {
-            gui::click(LEAVE);
+            gui::click(MUTE);
             step = 2;
-        } else if step == 2 && app.client.is_none() && app.gui.read(MEMBERS).is_empty() {
-            println!("PASS GUI event path: Create native room, rendered member, Play, Leave");
+        } else if step == 2 && app.gui.read(MUTE).to_string_lossy().contains("Включить") {
+            gui::click(FULL);
+            if !gui::is_full() {
+                return Err("Fullscreen button failed".into());
+            }
+            gui::click(FULL);
+            if gui::is_full() {
+                return Err("Fullscreen exit failed".into());
+            }
+            gui::click(LEAVE);
+            step = 3;
+        } else if step == 3 && app.client.is_none() && app.gui.read(MEMBERS).is_empty() {
+            println!("PASS GUI event path: local search, native lobby, create room, member, Play, mute, fullscreen and exit, Leave");
             return Ok(());
         }
         app.gui.wait(35)

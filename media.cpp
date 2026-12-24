@@ -52,3 +52,5 @@ extern "C" long long media_frames(){PROPVARIANT v{};if(!display||FAILED(display-
 extern "C" long media_rate(double n){return engine?engine->SetPlaybackRate(n):E_FAIL;}
 
 extern "C" int media_seeking(){return engine&&engine->IsSeeking();}
+
+extern "C" int media_toggle_mute(){if(!engine)return 0;BOOL m=!engine->GetMuted();engine->SetMuted(m);return m?1:0;}
