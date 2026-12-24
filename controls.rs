@@ -81,6 +81,12 @@ impl HostControls {
         self.base(view, connected, now).map(|i| i.projected(now))
     }
 
+    /// Call after display reconciles the current snapshot/role/epoch.
+    /// This is a local pending prediction, explicitly not an ACK.
+    pub fn pending_display(&self, now: Instant) -> Option<(u64, u64)> {
+        self.pending.map(|i| (i.projected(now).0, i.dur))
+    }
+
     pub fn propose(
         &mut self,
         view: &RoomView,

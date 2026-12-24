@@ -71,6 +71,7 @@ extern "C" int media_set_volume(int percent){
  if(FAILED(engine->SetVolume(value)))return 0;
  localVolume=value;return 1;
 }
+extern "C" int media_muted_value(){return engine&&engine->GetMuted()?1:0;}
 extern "C" int media_volume_value(){
  return (int)std::lround((engine?engine->GetVolume():localVolume)*100.0);
 }

@@ -1,6 +1,8 @@
 fn main() {
     use std::env;
     println!("cargo:rerun-if-changed=native.cpp");
+    println!("cargo:rerun-if-changed=ambient.hpp");
+    println!("cargo:rerun-if-changed=glyphs.hpp");
     println!("cargo:rerun-if-changed=media.cpp");
     println!("cargo:rerun-if-changed=identity.cpp");
     println!("cargo:rerun-if-changed=lan.cpp");

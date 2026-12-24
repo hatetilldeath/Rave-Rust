@@ -36,6 +36,9 @@ pub const HOME_RECENT: i32 = 133;
 pub const MUTE: i32 = 127;
 pub const LOCAL: i32 = 123;
 pub const CANCEL: i32 = 125;
+pub const ADVANCED: i32 = 124;
+pub const CHAT_TAB: i32 = 140;
+pub const MEMBER_TOGGLE: i32 = 126;
 extern "C" {
     fn gui_open(hidden: i32) -> i32;
     fn gui_open_official(url: *const u16) -> i32;
@@ -58,6 +61,10 @@ extern "C" {
     fn gui_read(id: i32, out: *mut u16, n: i32) -> i32;
     fn gui_write(id: i32, text: *const u16);
     fn gui_enable(id: i32, yes: i32);
+    fn gui_enabled(id: i32) -> i32;
+    fn gui_setup_loading(loading: i32);
+    fn gui_seek_intent(value: i32);
+    fn gui_test_seek_queue(value: i32);
     fn gui_progress(v: i32, duration: u64);
     fn gui_fit_video();
     fn gui_video_metric(which: i32) -> i32;
@@ -123,6 +130,21 @@ impl Gui {
     }
     pub fn progress(&self, p: u64, d: u64) {
         unsafe { gui_progress((p.saturating_mul(1000) / d.max(1)).min(1000) as i32, d) }
+    }
+    pub fn enabled(&self, id: i32) -> bool {
+        unsafe { gui_enabled(id) != 0 }
+    }
+    pub fn setup_loading(&self, value: bool) {
+        unsafe { gui_setup_loading(value as i32) }
+    }
+    pub fn seek_intent(&self, pos: Option<(u64, u64)>) {
+        let value = pos.map_or(-1, |(p, d)| {
+            (p.saturating_mul(1000) / d.max(1)).min(1000) as i32
+        });
+        unsafe { gui_seek_intent(value) }
+    }
+    pub fn test_seek_queue(&self, value: i32) {
+        unsafe { gui_test_seek_queue(value) }
     }
     pub fn seek_value(&self) -> u64 {
         unsafe { gui_seek().max(0) as u64 }

@@ -335,7 +335,29 @@ impl App {
         self.gui.screen(0);
         self.status("Вы вышли из комнаты");
     }
+    fn setup_controls(&self) {
+        let available = self.session.is_none() && self.loading.is_none();
+        for id in [
+            CREATE,
+            JOIN,
+            OPEN_OFFICIAL,
+            BROWSE,
+            INVITE,
+            PATH,
+            NAME,
+            ADDRESS,
+            MODE_PC,
+            MODE_LAN,
+            ADVANCED,
+        ] {
+            self.gui.enable(id, available);
+        }
+        self.gui.setup_loading(self.loading.is_some());
+    }
     fn begin(&mut self, next: Action) -> Result<(), String> {
+        if self.loading.is_some() {
+            return Err("Дождитесь подготовки видео или вернитесь назад.".into());
+        }
         if self.session.is_some() {
             return Err("Leave the current room before selecting media".into());
         }
@@ -344,6 +366,11 @@ impl App {
                 != invitation::Kind::Own
         {
             return Err("Сначала вставьте действительное приглашение Rave-Rust.".into());
+        }
+        if !matches!(next, Action::Choose)
+            && !text_ok(self.gui.read(NAME).to_string_lossy().trim(), 24)
+        {
+            return Err("Укажите имя: от 1 до 24 символов.".into());
         }
         let path = Source::parse(&self.gui.read(PATH))?;
         if !matches!(next, Action::Choose) {
@@ -371,6 +398,7 @@ impl App {
             hash: None,
             next,
         });
+        self.setup_controls();
         self.status(if direct {
             "Открываем разрешённую медиассылку…"
         } else {
@@ -450,7 +478,7 @@ impl App {
             return Err("Сначала завершите текущую операцию или выйдите из комнаты.".into());
         }
         handoff::open_with(&self.gui.read(INVITE).to_string_lossy(), launch)?;
-        self.status("Ссылка передана Windows. Откроется в Rave или браузере.");
+        self.status("Запрос на открытие передан Windows. Проверьте Rave или браузер.");
         Ok(())
     }
     fn refresh_join(&mut self) {
@@ -468,6 +496,9 @@ impl App {
         }
     }
     fn command(&mut self, e: i32) -> Result<(), String> {
+        if self.loading.is_some() && e != CANCEL {
+            return Ok(());
+        }
         match e {
             HOME_DROP => {
                 self.gui.screen(1);
@@ -505,6 +536,7 @@ impl App {
                         "Локальная сеть выбрана. Подключите второй компьютер к той же сети.",
                     );
                 } else {
+                    self.gui.write(ADDRESS, "127.0.0.1:39652");
                     self.status(
                         "Не найден частный IPv4; подключите Wi-Fi или укажите LAN-адрес вручную.",
                     );
@@ -532,6 +564,7 @@ impl App {
                     self.loading = None;
                     self.loaded = None;
                     gui::close();
+                    self.setup_controls();
                 }
                 self.gui.screen(0);
                 self.status("");
@@ -590,6 +623,7 @@ impl App {
                 self.loading = None;
                 self.loaded = None;
                 gui::close();
+                self.setup_controls();
                 self.status(format!("Не удалось открыть видео: {e}"));
                 return Ok(());
             }
@@ -597,13 +631,16 @@ impl App {
         let mut active = false;
         let mut authority = false;
         let mut display_playing = None;
+        let mut pending_seek = None;
         if let Some(c) = &self.session {
             let v = c.view();
             let connected = c.is_connected();
             active = connected && v.role.is_some();
-            if let Some((_, desired_play)) = self.controls.display(&v, connected, Instant::now()) {
+            let now = Instant::now();
+            if let Some((_, desired_play)) = self.controls.display(&v, connected, now) {
                 authority = true;
                 display_playing = Some(desired_play);
+                pending_seek = self.controls.pending_display(now);
             }
             let shown = match &v.status {
                 RoomStatus::MediaMismatch => "Выбран другой видеоролик".into(),
@@ -661,18 +698,8 @@ impl App {
             }
             self.sync.adjust(v.snapshot.as_deref(), v.generation)?;
         }
-        self.gui
-            .enable(CREATE, self.session.is_none() && self.loading.is_none());
-        self.gui
-            .enable(JOIN, self.session.is_none() && self.loading.is_none());
-        self.gui.enable(
-            OPEN_OFFICIAL,
-            self.session.is_none() && self.loading.is_none(),
-        );
-        self.gui
-            .enable(BROWSE, self.session.is_none() && self.loading.is_none());
-        self.gui
-            .enable(INVITE, self.session.is_none() && self.loading.is_none());
+        self.setup_controls();
+        self.gui.seek_intent(pending_seek);
         self.gui.enable(LEAVE, self.session.is_some());
         for id in [PLAY, BACK, FWD, SEEK] {
             self.gui.enable(id, authority && active);
@@ -1263,9 +1290,28 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
     }
     println!("PASS network chooser; LAN candidate detected={detected} (not bound)");
     app.gui.write(PATH, file.as_os_str());
+    app.gui.write(NAME, "");
+    if app.begin(Action::Create).is_ok() || app.loading.is_some() {
+        return Err("Empty name opened the media".into());
+    }
     app.gui.write(NAME, "UI smoke");
     app.gui.write(ADDRESS, "127.0.0.1:0");
     gui::click(CREATE);
+    if app.gui.pump() != CREATE {
+        return Err("Create event missing".into());
+    }
+    app.command(CREATE)?;
+    if app.loading.is_none()
+        || [
+            NAME, PATH, ADDRESS, MODE_PC, MODE_LAN, ADVANCED, CREATE, BROWSE,
+        ]
+        .iter()
+        .any(|id| app.gui.enabled(*id))
+        || !app.gui.enabled(CANCEL)
+    {
+        return Err("Setup inputs were not frozen while preparing media".into());
+    }
+    println!("PASS setup early name validation and loading input freeze");
     let mut step = 0;
     let since = Instant::now();
     loop {
@@ -1332,6 +1378,24 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
                     );
                 }
                 app.gui.chat_update("", "");
+                gui::click(MEMBER_TOGGLE);
+                app.gui.chat_update("test", "31\u{1f}guest\u{1f}message");
+                if gui::chat_metric(3) == 0 {
+                    return Err("Unread missing on participants tab".into());
+                }
+                gui::click(CHAT_TAB);
+                if gui::chat_metric(3) != 0 {
+                    return Err("Visible chat did not mark read".into());
+                }
+                app.gui.chat_update("", "");
+                app.gui.test_seek_queue(275);
+                app.gui.test_seek_queue(825);
+                for expected in [275, 825] {
+                    if app.gui.pump() != SEEK || app.gui.seek_value() != expected {
+                        return Err("Distinct queued seek intent lost its target".into());
+                    }
+                }
+                println!("PASS independent queued seek values and participants unread state");
                 verify_aspect()?;
                 let before = gui::video_metric(0);
                 gui::click(CHAT_VIS);
@@ -1478,6 +1542,13 @@ fn review(file: &Path, folder: &Path, size: (i32, i32)) -> Result<(), String> {
     app.gui.wait(100);
     app.gui.pump();
     app.gui.capture(&folder.join("create-room.png"))?;
+    gui::click(ADVANCED);
+    app.gui.pump();
+    app.command(MODE_PC)?;
+    app.gui.write(ADDRESS, "127.0.0.1:0");
+    app.gui.capture(&folder.join("create-advanced.png"))?;
+    gui::click(ADVANCED);
+    app.gui.pump();
     gui::click(CREATE);
     let start = Instant::now();
     let mut viewer = None;
