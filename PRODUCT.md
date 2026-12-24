@@ -1,0 +1,2 @@
+# Rave-Rust
+Desktop watch-room client, independently implemented. Users are friends/partners who want a quick private video night with synchronized playback and chat. The immediate tasks: choose an authorized local video, create a room or paste an invitation, watch and communicate. Windows first; the protocol can later serve other platforms. No claim of public-room discovery, online-provider support, or voice until shipped. Priority: low memory, clear native control states, real synchronization.

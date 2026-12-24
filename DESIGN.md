@@ -1,0 +1,13 @@
+# Rave-Rust desktop design · v0.3
+Mode: Operate. Code-led, reference pinned by user: “интерфейс не как у рейва”. Public visual references: [Clubic lobby screenshot](https://www.clubic.com/telecharger-fiche445401-rave-watch-together.html), [Make Tech Easier playback screenshot](https://www.maketecheasier.com/watch-videos-online-with-friends-realtime/), and [official Rave FAQ](https://rave.io/faq). Reference conventions, not copied assets: centered title/navigation, atmospheric dark purple/blue lobby, joined room split into a generous video surface and compact chat panel, circular participants, direct invitation, obvious playback controls. Do not style an engineering settings form as the home screen.
+
+## Direction contract
+- **THESIS:** a watch room, not a configuration utility. Show two immediate routes from the lobby; once connected, the video dominates and chat is adjacent.
+- **OWN-WORLD:** restrained blue/violet night backdrop, ink panels, warm white primary controls, round identity markers, one muted lavender highlight. Segoe UI scales; rounded controls, native keyboard focus and input fields. Icons authored as simple vector lines.
+- **STORY:** open app → choose create or join → select the same video and name → watch, share invitation, talk → leave. LAN address is advanced, not in the first viewport.
+- **FIRST VIEWPORT:** horizontal header, comfortable watch-room lobby with honest empty state and actionable source tiles; direct create/join actions. Room: left roughly 70% video and playback row, right roughly 30% audience/chat. No fictitious live rooms.
+- **FORM:** seed: none (pinned), user asked to match Rave's watch-room conventions; operate/code-led.
+- **FINISH:** "unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance". All source icons/gradient backgrounds are drawn in the native application; no copied brand assets. No web detector on desktop.
+
+## Проверка
+Реальные собственные окна осмотрены в размере 1120×720: лобби, форма новой комнаты, просмотр. В последней итерации исправлены подписи аватарок, добавлена раскрываемая группа участников, видимая подсказка чата, собственное превью демо и сплошной градиент. Видеокадр получен от реального Media Foundation, чат получен из локальной TLS-комнаты с тестовым гостем. Результат: пригодная v0.3 для тестирования; полная функциональная эквивалентность оригиналу не заявлена. Скриншоты в архиве, не в исходном репозитории. Нативный web-detector не применяется; выполнена самостоятельная ручная проверка вместо отдельного агента.

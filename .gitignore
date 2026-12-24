@@ -13,3 +13,7 @@
 *.pfx
 ephemeral-invites.txt
 /identity.ps1
+
+/review-*/
+/watch-demo.mp4
+/watch-demo.png
