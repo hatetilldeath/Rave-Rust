@@ -14,13 +14,29 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+const REMEMBERED: usize = 32;
+#[derive(Clone)]
+struct Lease {
+    person: Person,
+    lease: u64,
+}
+struct Seat {
+    key: String,
+    person: Person,
+    lease: u64,
+    active: bool,
+    last: Instant,
+    tags: VecDeque<u64>,
+}
 struct Room {
     start: Instant,
     media: Option<String>,
     timeline: Timeline,
-    members: Vec<Person>,
+    seats: Vec<Seat>,
     chat: VecDeque<Line>,
     next: u64,
+    leases: u64,
     lines: u64,
     host_token: String,
     guest_token: String,
@@ -31,9 +47,10 @@ impl Room {
             start: Instant::now(),
             media: None,
             timeline: Timeline::new(1),
-            members: vec![],
+            seats: vec![],
             chat: VecDeque::new(),
             next: 1,
+            leases: 1,
             lines: 1,
             host_token: h,
             guest_token: g,
@@ -42,22 +59,36 @@ impl Room {
     fn enter(
         &mut self,
         token: &str,
+        key: &str,
         name: String,
         media: String,
         dur: u64,
-    ) -> Result<Person, &'static str> {
+    ) -> Result<Lease, &'static str> {
         let host = equal(token, &self.host_token);
         if !host && !equal(token, &self.guest_token) {
             return Err("Invalid invitation");
         }
-        if !text_ok(&name, 24) || !media_ok(&media, dur) {
+        if !valid_session(key) || !text_ok(&name, 24) || !media_ok(&media, dur) {
             return Err("Invalid participant or media");
         }
-        if self.members.len() >= PPL {
-            return Err("Room full");
+        let index = self.seats.iter().position(|s| equal(&s.key, key));
+        if let Some(i) = index {
+            if self.seats[i].person.host != host {
+                return Err("Session role mismatch");
+            }
         }
-        if host && self.members.iter().any(|p| p.host) {
-            return Err("Host already connected. Reconnecting...");
+        if host
+            && self
+                .seats
+                .iter()
+                .enumerate()
+                .any(|(i, x)| x.active && x.person.host && Some(i) != index)
+        {
+            return Err("Host already connected");
+        }
+        let active = self.seats.iter().filter(|x| x.active).count();
+        if active >= PPL && !index.is_some_and(|i| self.seats[i].active) {
+            return Err("Room full");
         }
         if self.media.is_none() {
             if !host {
@@ -67,7 +98,33 @@ impl Room {
             self.timeline = Timeline::new(dur);
         }
         if self.media.as_ref() != Some(&media) || self.timeline.dur.abs_diff(dur) > 500 {
-            return Err("Video differs from the host (SHA-256 or duration)");
+            return Err("Video differs from the host (identity or duration)");
+        }
+        self.leases += 1;
+        let lease = self.leases;
+        if let Some(i) = index {
+            let x = &mut self.seats[i];
+            x.lease = lease;
+            x.active = true;
+            x.last = Instant::now();
+            x.person.name = name;
+            return Ok(Lease {
+                person: x.person.clone(),
+                lease,
+            });
+        }
+        if self.seats.len() >= REMEMBERED {
+            if let Some((i, _)) = self
+                .seats
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !s.active)
+                .min_by_key(|(_, s)| s.last)
+            {
+                self.seats.remove(i);
+            } else {
+                return Err("Room full");
+            }
         }
         let p = Person {
             id: self.next,
@@ -75,17 +132,42 @@ impl Room {
             host,
         };
         self.next += 1;
-        self.members.push(p.clone());
-        Ok(p)
+        self.seats.push(Seat {
+            key: key.into(),
+            person: p.clone(),
+            lease,
+            active: true,
+            last: Instant::now(),
+            tags: VecDeque::new(),
+        });
+        Ok(Lease { person: p, lease })
     }
-    fn leave(&mut self, p: &Person) {
-        self.members.retain(|x| x.id != p.id);
-        if p.host {
-            let now = self.timeline.at(Instant::now());
-            self.timeline.set(now, false);
+    fn current(&self, l: &Lease) -> bool {
+        self.seats
+            .iter()
+            .any(|x| x.active && x.person.id == l.person.id && x.lease == l.lease)
+    }
+    fn leave(&mut self, l: &Lease) {
+        if let Some(s) = self
+            .seats
+            .iter_mut()
+            .find(|s| s.active && s.lease == l.lease && s.person.id == l.person.id)
+        {
+            s.active = false;
+            s.last = Instant::now();
+            if s.person.host {
+                let now = self.timeline.at(Instant::now());
+                self.timeline.set(now, false);
+            }
         }
     }
-    fn request(&mut self, p: &Person, cmd: Request) -> Option<Reply> {
+    fn request(&mut self, l: &Lease, cmd: Request) -> Option<Reply> {
+        if !self.current(l) {
+            return Some(Reply::Error {
+                message: "Session replaced by a newer connection".into(),
+            });
+        }
+        let p = &l.person;
         match cmd {
             Request::Poll { q } => {
                 let now = Instant::now();
@@ -96,7 +178,12 @@ impl Room {
                     play: self.timeline.playing(now),
                     dur: self.timeline.dur,
                     clock_ms: now.duration_since(self.start).as_millis() as u64,
-                    members: self.members.clone(),
+                    members: self
+                        .seats
+                        .iter()
+                        .filter(|s| s.active)
+                        .map(|s| s.person.clone())
+                        .collect(),
                     chat: self.chat.iter().cloned().collect(),
                 })
             }
@@ -109,14 +196,23 @@ impl Room {
                 self.timeline.set(pos, play);
                 None
             }
-            Request::Say { text } => {
-                if !text_ok(&text, 180) {
+            Request::Say { text, tag } => {
+                if tag == 0 || !text_ok(&text, 180) {
                     return Some(Reply::Error {
                         message: "Message must be 1-180 characters".into(),
                     });
                 }
+                let seat = self.seats.iter_mut().find(|s| s.lease == l.lease).unwrap();
+                if seat.tags.contains(&tag) {
+                    return Some(Reply::Ack { tag });
+                }
+                seat.tags.push_back(tag);
+                while seat.tags.len() > 64 {
+                    seat.tags.pop_front();
+                }
                 self.chat.push_back(Line {
                     id: self.lines,
+                    from: p.id,
                     name: p.name.clone(),
                     text: text.trim().to_owned(),
                 });
@@ -124,7 +220,7 @@ impl Room {
                 while self.chat.len() > CHAT {
                     self.chat.pop_front();
                 }
-                None
+                Some(Reply::Ack { tag })
             }
             _ => Some(Reply::Error {
                 message: "Unexpected request".into(),
@@ -139,11 +235,8 @@ pub struct Server {
 }
 impl Drop for Server {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.stop.store(true, Ordering::Release)
     }
-}
-fn err(x: impl ToString) -> String {
-    x.to_string()
 }
 extern "C" {
     fn temporary_identity(
@@ -155,9 +248,14 @@ extern "C" {
         ko: *mut u32,
     ) -> i32;
 }
+fn err(e: impl ToString) -> String {
+    e.to_string()
+}
 pub fn start(bind: SocketAddr) -> Result<Server, String> {
-    let mut cert = vec![0u8; 4096];
-    let mut key = vec![0u8; 4096];
+    if bind.ip().is_unspecified() || bind.ip().is_multicast() {
+        return Err("Bind to a specific local IP".into());
+    }
+    let (mut cert, mut key) = (vec![0u8; 4096], vec![0u8; 4096]);
     let (mut cl, mut kl) = (0, 0);
     let r = unsafe {
         temporary_identity(
@@ -174,33 +272,30 @@ pub fn start(bind: SocketAddr) -> Result<Server, String> {
     }
     cert.truncate(cl as usize);
     key.truncate(kl as usize);
-
+    let pin = fingerprint(&cert);
     let config = Arc::new(
         ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(
-                vec![CertificateDer::from(cert.clone())],
+                vec![CertificateDer::from(cert)],
                 PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key)),
             )
             .map_err(err)?,
     );
     let listener = TcpListener::bind(bind).map_err(err)?;
     let addr = listener.local_addr().map_err(err)?;
-    if addr.ip().is_unspecified() {
-        return Err("Bind to a concrete local IP, not 0.0.0.0 / ::".into());
-    }
     listener.set_nonblocking(true).map_err(err)?;
     let h = secret();
     let g = secret();
     let host = Invite {
         addr,
         token: h.clone(),
-        cert: cert.clone(),
+        pin,
     };
     let guest = Invite {
         addr,
         token: g.clone(),
-        cert,
+        pin,
     };
     let room = Arc::new(Mutex::new(Room::new(h, g)));
     let stop = Arc::new(AtomicBool::new(false));
@@ -239,27 +334,41 @@ fn peer(
     stop: Arc<AtomicBool>,
 ) -> io::Result<()> {
     t.set_nodelay(true)?;
-    t.set_read_timeout(Some(Duration::from_millis(180)))?;
+    t.set_read_timeout(Some(Duration::from_millis(140)))?;
     t.set_write_timeout(Some(Duration::from_secs(2)))?;
     let conn = ServerConnection::new(cfg).map_err(io::Error::other)?;
     let mut stream = StreamOwned::new(conn, t);
-    let mut r = Reader::new();
+    let mut rd = Reader::new();
     let deadline = Instant::now() + Duration::from_secs(6);
-    let p = loop {
+    let lease = loop {
         if stop.load(Ordering::Relaxed) || Instant::now() > deadline {
             return Ok(());
         }
-        if let Some(q) = r.next::<Request, _>(&mut stream)? {
+        if let Some(q) = rd.next::<Request, _>(&mut stream)? {
             if let Request::Hello {
+                version,
+                session,
                 token,
                 name,
                 media,
                 dur,
             } = q
             {
-                let result = room.lock().unwrap().enter(&token, name, media, dur);
+                if version != WIRE_VERSION {
+                    send(
+                        &mut stream,
+                        &Reply::Error {
+                            message: "Upgrade both clients to version 0.5".into(),
+                        },
+                    )?;
+                    return Ok(());
+                }
+                let result = room
+                    .lock()
+                    .unwrap()
+                    .enter(&token, &session, name, media, dur);
                 match result {
-                    Ok(p) => break p,
+                    Ok(l) => break l,
                     Err(e) => {
                         send(&mut stream, &Reply::Error { message: e.into() })?;
                         return Ok(());
@@ -270,66 +379,77 @@ fn peer(
             }
         }
     };
-    let out = (|| {
+    let result = (|| {
         send(
             &mut stream,
             &Reply::Welcome {
-                id: p.id,
-                host: p.host,
+                id: lease.person.id,
+                host: lease.person.host,
             },
         )?;
         let mut last = Instant::now();
-        let mut next_group = last;
-        let mut count = 0;
-        let mut last_chat = Instant::now() - Duration::from_secs(1);
+        let mut window = last;
+        let mut n = 0;
+        let mut chat_window = last;
+        let mut chats = 0;
         loop {
-            if stop.load(Ordering::Relaxed) || last.elapsed() > Duration::from_secs(6) {
+            if stop.load(Ordering::Relaxed)
+                || last.elapsed() > Duration::from_secs(6)
+                || !room.lock().unwrap().current(&lease)
+            {
                 return Ok(());
             }
-            if let Some(q) = r.next::<Request, _>(&mut stream)? {
+            if let Some(q) = rd.next::<Request, _>(&mut stream)? {
                 last = Instant::now();
-                if last.duration_since(next_group) > Duration::from_secs(1) {
-                    count = 0;
-                    next_group = last
+                if last.duration_since(window) > Duration::from_secs(1) {
+                    window = last;
+                    n = 0
                 }
-                count += 1;
-                if count > 30 {
+                n += 1;
+                if n > 40 {
                     return Ok(());
                 }
-                match q {
-                    Request::Bye => return Ok(()),
-                    Request::Say { .. }
-                        if last.duration_since(last_chat) < Duration::from_millis(350) =>
-                    {
-                        continue
-                    }
-                    Request::Say { .. } => last_chat = last,
-                    _ => {}
+                if matches!(q, Request::Bye) {
+                    return Ok(());
                 }
-                let response = room.lock().unwrap().request(&p, q);
-                if let Some(resp) = response {
-                    send(&mut stream, &resp)?
+                if matches!(q, Request::Say { .. }) {
+                    if last.duration_since(chat_window) > Duration::from_secs(1) {
+                        chat_window = last;
+                        chats = 0
+                    }
+                    chats += 1;
+                    if chats > 8 {
+                        return Ok(());
+                    }
+                }
+                let resp = room.lock().unwrap().request(&lease, q);
+                if let Some(x) = resp {
+                    send(&mut stream, &x)?
                 }
             }
         }
     })();
-    room.lock().unwrap().leave(&p);
+    room.lock().unwrap().leave(&lease);
     stream.conn.send_close_notify();
     let _ = stream.conn.write_tls(&mut stream.sock);
-    out
+    result
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn roles_media_limits() {
+    fn roles_media_and_lease() {
         let mut r = Room::new("host".into(), "guest".into());
         let a = "a".repeat(64);
-        assert!(r.enter("guest", "G".into(), a.clone(), 1000).is_err());
-        let h = r.enter("host", "H".into(), a.clone(), 1000).unwrap();
-        assert!(r.enter("wrong", "X".into(), a.clone(), 1000).is_err());
-        assert!(r.enter("guest", "G".into(), "b".repeat(64), 1000).is_err());
-        let g = r.enter("guest", "G".into(), a.clone(), 1000).unwrap();
+        let ks = secret();
+        let gs = secret();
+        assert!(r.enter("guest", &gs, "G".into(), a.clone(), 1000).is_err());
+        let h = r.enter("host", &ks, "H".into(), a.clone(), 1000).unwrap();
+        assert!(r.enter("bad", &gs, "G".into(), a.clone(), 1000).is_err());
+        assert!(r
+            .enter("guest", &gs, "G".into(), "b".repeat(64), 1000)
+            .is_err());
+        let g = r.enter("guest", &gs, "G".into(), a.clone(), 1000).unwrap();
         assert!(matches!(
             r.request(
                 &g,
@@ -348,7 +468,39 @@ mod tests {
             },
         );
         assert!(r.timeline.play);
+        let h2 = r.enter("host", &ks, "H".into(), a.clone(), 1000).unwrap();
+        assert_eq!(h.person.id, h2.person.id);
+        assert!(!r.current(&h));
         r.leave(&h);
+        assert!(r.timeline.play);
+        assert!(r.current(&h2));
+        r.leave(&h2);
         assert!(!r.timeline.play);
+        assert!(r.enter("host", &gs, "H".into(), a, 1000).is_err());
+    }
+    #[test]
+    fn chat_dedup_across_reconnect() {
+        let mut r = Room::new("h".into(), "g".into());
+        let media = "a".repeat(64);
+        let key = secret();
+        let _h = r
+            .enter("h", &secret(), "Host".into(), media.clone(), 2000)
+            .unwrap();
+        let g = r
+            .enter("g", &key, "Guest".into(), media.clone(), 2000)
+            .unwrap();
+        let q = Request::Say {
+            text: "test".into(),
+            tag: 10,
+        };
+        assert!(matches!(
+            r.request(&g, q.clone()),
+            Some(Reply::Ack { tag: 10 })
+        ));
+        r.leave(&g);
+        let g2 = r.enter("g", &key, "Guest".into(), media, 2000).unwrap();
+        assert_eq!(g.person.id, g2.person.id);
+        assert!(matches!(r.request(&g2, q), Some(Reply::Ack { tag: 10 })));
+        assert_eq!(r.chat.len(), 1);
     }
 }

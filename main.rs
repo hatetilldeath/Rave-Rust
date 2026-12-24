@@ -1,21 +1,24 @@
 #![allow(clippy::needless_return)]
 mod client;
 mod gui;
+mod netlab;
 mod protocol;
 mod server;
+mod source;
+mod trust;
 use crate::{
     client::{Client, Snapshot},
     gui::*,
     protocol::{text_ok, Invite, Request},
 };
-use sha2::{Digest, Sha256};
+use source::Source;
 use std::{
     env,
     ffi::OsStr,
-    fs::{self, File},
-    io::{Read, Write},
+    fs,
+    io::Write,
     net::SocketAddr,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         atomic::Ordering,
         mpsc::{self, Receiver, TryRecvError},
@@ -27,37 +30,6 @@ fn err(x: impl ToString) -> String {
     x.to_string()
 }
 
-fn local_file(p: &Path) -> Result<PathBuf, String> {
-    let path = fs::canonicalize(p).map_err(err)?;
-    let as_str = path.to_string_lossy();
-    let clean = as_str.strip_prefix(r"\\?\").unwrap_or(&as_str);
-    if clean.starts_with("UNC\\") || clean.starts_with(r"\\") {
-        return Err("Use a local video file, not a network share".into());
-    }
-    if !path.is_file() {
-        return Err("Select a local file".into());
-    }
-    Ok(PathBuf::from(clean))
-}
-fn hash(p: &Path) -> Result<String, String> {
-    let mut f = File::open(p).map_err(err)?;
-    let m = f.metadata().map_err(err)?;
-    let start = m.modified().map_err(err)?;
-    let mut h = Sha256::new();
-    let mut b = vec![0u8; 128 * 1024];
-    loop {
-        let n = f.read(&mut b).map_err(err)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&b[..n]);
-    }
-    let after = f.metadata().map_err(err)?;
-    if after.modified().map_err(err)? != start || m.len() != after.len() {
-        return Err("Video changed while reading it".into());
-    }
-    Ok(hex::encode(h.finalize()))
-}
 struct Syncer {
     last: Option<(u64, u64)>,
     fix: Instant,
@@ -152,13 +124,13 @@ enum Action {
 struct Loading {
     hashing: Receiver<Result<String, String>>,
     started: Instant,
-    path: PathBuf,
+    path: Source,
     hash: Option<String>,
     next: Action,
 }
 struct App {
     gui: Gui,
-    loaded: Option<(PathBuf, String, u64)>,
+    loaded: Option<(Source, String, u64)>,
     loading: Option<Loading>,
     room: Option<server::Server>,
     client: Option<Client>,
@@ -190,6 +162,9 @@ impl App {
         self.last_members.clear();
         self.gui.write(MEMBERS, "");
         self.gui.write(CHAT, "");
+        self.loaded = None;
+        self.loading = None;
+        gui::close();
         if playing() {
             let _ = play(false);
         }
@@ -200,7 +175,7 @@ impl App {
         if self.client.is_some() {
             return Err("Leave the current room before selecting media".into());
         }
-        let path = local_file(Path::new(&self.gui.read(PATH)))?;
+        let path = Source::parse(&self.gui.read(PATH))?;
         if !matches!(next, Action::Choose) {
             if let Some((p, _, _)) = &self.loaded {
                 if p == &path && ready() {
@@ -210,13 +185,14 @@ impl App {
         }
         self.loaded = None;
         self.loading = None;
-        gui::open(&path, false)?;
+        path.open(false)?;
         self.gui.write(MUTE, "Выключить звук");
-        self.gui.write(PATH, path.as_os_str());
+        self.gui.write(PATH, path.label());
         let (tx, rx) = mpsc::channel();
+        let direct = path.direct();
         let p = path.clone();
         thread::spawn(move || {
-            let _ = tx.send(hash(&p));
+            let _ = tx.send(p.id());
         });
         self.loading = Some(Loading {
             hashing: rx,
@@ -225,7 +201,11 @@ impl App {
             hash: None,
             next,
         });
-        self.status("Открываем видео и проверяем файл…");
+        self.status(if direct {
+            "Открываем разрешённую медиассылку…"
+        } else {
+            "Открываем видео и проверяем SHA-256…"
+        });
         Ok(())
     }
     fn activate(&mut self, action: Action) -> Result<(), String> {
@@ -308,6 +288,29 @@ impl App {
                 self.status("");
                 gui::choose();
             }
+            DIRECT_URL => {
+                self.gui.screen(1);
+                self.gui.write(PATH, "");
+                self.status(
+                    "Вставьте прямую HTTPS-ссылку на разрешённое MP4, не страницу видеосервиса.",
+                );
+            }
+            MODE_PC => {
+                self.gui.write(ADDRESS, "127.0.0.1:39652");
+                self.status("Комната будет доступна только на этом ПК.");
+            }
+            MODE_LAN => {
+                if let Some(ip) = gui::lan_address() {
+                    self.gui.write(ADDRESS, ip);
+                    self.status(
+                        "Локальная сеть выбрана. Подключите второй компьютер к той же сети.",
+                    );
+                } else {
+                    self.status(
+                        "Не найден частный IPv4; подключите Wi-Fi или укажите LAN-адрес вручную.",
+                    );
+                }
+            }
             HOME_JOIN => {
                 self.gui.screen(2);
                 self.status("");
@@ -321,6 +324,11 @@ impl App {
                 self.status("Выбран демонстрационный ролик");
             }
             CANCEL => {
+                if self.loading.is_some() {
+                    self.loading = None;
+                    self.loaded = None;
+                    gui::close();
+                }
                 self.gui.screen(0);
                 self.status("");
             }
@@ -356,8 +364,9 @@ impl App {
             SEND => {
                 let s = self.gui.read(MESSAGE).to_string_lossy().trim().to_owned();
                 if text_ok(&s, 180) {
-                    self.send(Request::Say { text: s });
-                    self.gui.write(MESSAGE, "");
+                    if self.client.as_ref().is_some_and(|c| c.say(s)) {
+                        self.gui.write(MESSAGE, "");
+                    }
                 }
             }
             _ => {}
@@ -370,7 +379,8 @@ impl App {
                 self.loading = None;
                 self.loaded = None;
                 gui::close();
-                return Err(e);
+                self.status(format!("Не удалось открыть видео: {e}"));
+                return Ok(());
             }
         }
         let mut active = false;
@@ -379,7 +389,17 @@ impl App {
             let v = c.view.lock().unwrap().clone();
             active = v.role.is_some();
             authority = v.role == Some(true);
-            let shown = if v.role == Some(true) {
+            let shown = if v.status.contains("Video differs") {
+                "Выбран другой видеоролик".into()
+            } else if v.status.contains("Invalid invitation") {
+                "Приглашение неверно".into()
+            } else if v.status.contains("certificate mismatch") {
+                "Не совпал сертификат комнаты".into()
+            } else if v.status.contains("Host has not") {
+                "Ожидаем ведущего…".into()
+            } else if v.pending_chat > 0 {
+                format!("Чат: отправка {}", v.pending_chat)
+            } else if v.role == Some(true) {
                 "Ведущий".to_owned()
             } else if v.role == Some(false) {
                 "В комнате".to_owned()
@@ -474,8 +494,16 @@ fn stamp(ms: u64) -> String {
     let s = ms / 1000;
     format!("{:02}:{:02}", s / 60, s % 60)
 }
-fn serve(bind: &str, output: Option<&Path>) -> Result<(), String> {
-    let s = server::start(bind.parse().map_err(|_| "Use numeric IP:port")?)?;
+fn serve(bind: &str, output: Option<&Path>, advertise: Option<&str>) -> Result<(), String> {
+    let mut s = server::start(bind.parse().map_err(|_| "Use numeric IP:port")?)?;
+    if let Some(x) = advertise {
+        let addr: SocketAddr = x.parse().map_err(|_| "Invalid advertised endpoint")?;
+        if addr.ip().is_unspecified() || addr.ip().is_multicast() || addr.port() == 0 {
+            return Err("Invalid advertised endpoint".into());
+        }
+        s.host.addr = addr;
+        s.guest.addr = addr;
+    }
     if let Some(path) = output {
         fs::write(path, format!("{}\n{}\n", s.host.encode(), s.guest.encode())).map_err(err)?;
     } else {
@@ -493,11 +521,11 @@ fn automation(mode: &str, invfile: &Path, file: &Path) -> Result<(), String> {
         .nth(if h { 0 } else { 1 })
         .ok_or("No invitation")?;
     let inv = Invite::parse(line)?;
-    let path = local_file(file)?;
-    let id = hash(&path)?;
+    let path = Source::parse(file.as_os_str())?;
+    let id = path.id()?;
     let g = Gui::new(true)?;
     g.screen(3);
-    gui::open(&path, true)?;
+    path.open(true)?;
     let init = Instant::now();
     while !ready() || dur() == 0 {
         g.pump();
@@ -525,6 +553,8 @@ fn automation(mode: &str, invfile: &Path, file: &Path) -> Result<(), String> {
     let mut seen = 0u8;
     let mut reconnect = false;
     let mut latest_gen = 0;
+    let mut original_id = None;
+    let mut latency = 0u64;
     let mut samples = Vec::new();
     let mut chat_seen = false;
     let mut peers = false;
@@ -540,7 +570,22 @@ fn automation(mode: &str, invfile: &Path, file: &Path) -> Result<(), String> {
         let v = c.view.lock().unwrap().clone();
         sync.adjust(v.snapshot.as_ref(), v.generation)?;
         latest_gen = latest_gen.max(v.generation);
+        if let Some(id) = v.id {
+            if original_id.is_some_and(|old| old != id) {
+                return Err("Participant ID changed across reconnect".into());
+            }
+            original_id = Some(id);
+        }
+        if let Some(role) = v.role {
+            if role != h {
+                return Err("Room role changed".into());
+            }
+        }
+        if v.generation >= 2 {
+            reconnect = true;
+        }
         if let Some(s) = &v.snapshot {
+            latency = latency.max(s.rtt);
             if s.members.len() == 2 {
                 peers = true;
                 if demo.is_none() {
@@ -592,13 +637,12 @@ fn automation(mode: &str, invfile: &Path, file: &Path) -> Result<(), String> {
                 if let Some(t) = demo {
                     let age = t.elapsed().as_millis();
                     if age > 600 && stage == 0 {
-                        c.tx.try_send(Request::Say {
-                            text: "Hello from guest".into(),
-                        })
-                        .map_err(err)?;
+                        if !c.say("Hello from guest".into()) {
+                            return Err("Unable to queue chat".into());
+                        }
                         stage = 1;
                     }
-                    if age > 3400 && !reconnect && s.rev >= 3 {
+                    if mode == "guest" && age > 3400 && !reconnect && s.rev >= 3 {
                         c.tx.try_send(Request::Bye).map_err(err)?;
                         reconnect = true;
                     }
@@ -618,7 +662,7 @@ fn automation(mode: &str, invfile: &Path, file: &Path) -> Result<(), String> {
                         if max_frames <= 0 {
                             return Err("Guest reported no rendered frames".into());
                         }
-                        println!("PASS guest: SHA-256, TLS room, chat, reconnect generation={latest_gen}, states={seen:06b}, final pause at {} ms; samples={} p95={} ms; rendered frames={}",pos(),samples.len(),p95,max_frames);
+                        println!("PASS guest: SHA-256, TLS room, chat, reconnect generation={latest_gen}, stable ID, RTT max={latency}ms, states={seen:06b}, final pause at {} ms; samples={} p95={} ms; rendered frames={}",pos(),samples.len(),p95,max_frames);
                         return Ok(());
                     }
                 }
@@ -630,11 +674,15 @@ fn automation(mode: &str, invfile: &Path, file: &Path) -> Result<(), String> {
 fn verify_security(invfile: &Path, file: &Path) -> Result<(), String> {
     let pair = fs::read_to_string(invfile).map_err(err)?;
     let g = Invite::parse(pair.lines().nth(1).ok_or("Missing guest invite")?)?;
-    let h = hash(&local_file(file)?)?;
+    let h = Source::parse(file.as_os_str())?.id()?;
     for (mut i, media, expect) in [
         (g.clone(), "0".repeat(64), "Video differs"),
-        (g.clone(), h, "Invalid invitation"),
+        (g.clone(), h.clone(), "Invalid invitation"),
+        (g.clone(), h, "Invitation certificate mismatch"),
     ] {
+        if expect == "Invitation certificate mismatch" {
+            i.pin[0] ^= 1;
+        }
         if expect == "Invalid invitation" {
             i.token = protocol::secret();
         }
@@ -662,9 +710,35 @@ fn run() -> Result<(), String> {
             return review(Path::new(&args[2]), Path::new(&args[3]))
         }
         Some("--ui-smoke") if args.len() == 3 => return ui_smoke(Path::new(&args[2])),
-        Some("--server") if args.len() == 3 => return serve(&args[2].to_string_lossy(), None),
+        Some("--test-media") if args.len() == 4 => {
+            return netlab::media(
+                args[2].to_string_lossy().parse().map_err(err)?,
+                Path::new(&args[3]),
+            )
+            .map_err(err)
+        }
+        Some("--test-proxy") if args.len() == 7 => {
+            return netlab::proxy(
+                args[2].to_string_lossy().parse().map_err(err)?,
+                args[3].to_string_lossy().parse().map_err(err)?,
+                args[4].to_string_lossy().parse().map_err(err)?,
+                args[5].to_string_lossy().parse().map_err(err)?,
+                args[6].to_string_lossy().parse().map_err(err)?,
+            )
+            .map_err(err)
+        }
+        Some("--server") if args.len() == 3 => {
+            return serve(&args[2].to_string_lossy(), None, None)
+        }
+        Some("--server") if args.len() == 4 => {
+            return serve(
+                &args[2].to_string_lossy(),
+                None,
+                Some(&args[3].to_string_lossy()),
+            )
+        }
         Some("--test-server") if args.len() == 4 => {
-            return serve(&args[2].to_string_lossy(), Some(Path::new(&args[3])))
+            return serve(&args[2].to_string_lossy(), Some(Path::new(&args[3])), None)
         }
         Some("--automation") if args.len() == 5 => {
             return automation(
@@ -676,7 +750,7 @@ fn run() -> Result<(), String> {
         Some("--security") if args.len() == 4 => {
             return verify_security(Path::new(&args[2]), Path::new(&args[3]))
         }
-        _ => return Err("Usage: Rave-Rust.exe [--server IP:port]".into()),
+        _ => return Err("Usage: Rave-Rust.exe [--server IP:port [advertised_IP:port]]".into()),
     }
     Ok(())
 }
@@ -703,6 +777,21 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
         return Err("Native lobby Create event failed".into());
     }
     app.command(e)?;
+    gui::click(MODE_LAN);
+    if app.gui.pump() != MODE_LAN {
+        return Err("LAN mode event failed".into());
+    }
+    app.command(MODE_LAN)?;
+    let detected = gui::lan_address().is_some();
+    gui::click(MODE_PC);
+    if app.gui.pump() != MODE_PC {
+        return Err("PC mode event failed".into());
+    }
+    app.command(MODE_PC)?;
+    if app.gui.read(ADDRESS).to_string_lossy() != "127.0.0.1:39652" {
+        return Err("Local mode did not restore loopback".into());
+    }
+    println!("PASS network chooser; LAN candidate detected={detected} (not bound)");
     app.gui.write(PATH, file.as_os_str());
     app.gui.write(NAME, "UI smoke");
     app.gui.write(ADDRESS, "127.0.0.1:0");
@@ -802,10 +891,10 @@ fn review(file: &Path, folder: &Path) -> Result<(), String> {
         }
         if let Some(v) = &viewer {
             if !guest_sent && v.connected.load(Ordering::Relaxed) {
-                v.tx.try_send(Request::Say {
-                    text: "Проверка чата: сообщение доставлено!".into(),
-                })
-                .map_err(err)?;
+                if !v.say("Проверка чата: сообщение доставлено!".into())
+                {
+                    return Err("Unable to queue review chat".into());
+                }
                 guest_sent = true;
             }
             if guest_sent

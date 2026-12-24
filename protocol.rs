@@ -32,54 +32,79 @@ pub fn text_ok(x: &str, max: usize) -> bool {
         && x.len() <= max * 4
         && !x.chars().any(|c| c.is_control())
 }
-#[derive(Debug, Clone)]
+pub fn fingerprint(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).into()
+}
+#[derive(Clone)]
 pub struct Invite {
     pub addr: SocketAddr,
     pub token: String,
-    pub cert: Vec<u8>,
+    pub pin: [u8; 32],
+}
+impl std::fmt::Debug for Invite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Invite")
+            .field("addr", &self.addr)
+            .field("token", &"[redacted]")
+            .finish()
+    }
 }
 impl Invite {
     pub fn encode(&self) -> String {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
         format!(
-            "RR2|{}|{}|{}",
+            "rave-rust://join/{}/{}/{}",
             self.addr,
-            self.token,
-            hex::encode(&self.cert)
+            B64.encode(hex::decode(&self.token).expect("internal token")),
+            B64.encode(self.pin)
         )
     }
     pub fn parse(s: &str) -> Result<Self, String> {
-        let mut i = s.trim().split('|');
-        if s.len() > 14000 || i.next() != Some("RR2") {
-            return Err("Invalid Rave-Rust invitation".into());
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+        let s = s.trim();
+        if s.len() > 220 {
+            return Err("Invitation is too long or from an old version".into());
         }
-        let addr: SocketAddr = i
+        let mut parts = s
+            .strip_prefix("rave-rust://join/")
+            .ok_or("Invalid Rave-Rust 0.5 invitation")?
+            .split('/');
+        let addr: SocketAddr = parts
             .next()
             .ok_or("Address missing")?
             .parse()
-            .map_err(|_| "Use a numeric address:port")?;
+            .map_err(|_| "Invalid invitation address")?;
         if addr.ip().is_unspecified() || addr.ip().is_multicast() || addr.port() == 0 {
             return Err("Invitation address is not reachable".into());
         }
-        let token = i.next().ok_or("Token missing")?;
-        if !good_secret(token) {
-            return Err("Invalid invite token".into());
-        }
-        let cert = hex::decode(i.next().ok_or("Certificate missing")?)
-            .map_err(|_| "Malformed certificate")?;
-        if i.next().is_some() || cert.len() < 200 || cert.len() > 6000 {
-            return Err("Invalid certificate size".into());
+        let token = B64
+            .decode(parts.next().ok_or("Token missing")?)
+            .map_err(|_| "Malformed invitation token")?;
+        let pin = B64
+            .decode(parts.next().ok_or("Fingerprint missing")?)
+            .map_err(|_| "Malformed certificate fingerprint")?;
+        if parts.next().is_some() || token.len() != 24 || pin.len() != 32 {
+            return Err("Invalid invitation length".into());
         }
         Ok(Self {
             addr,
-            token: token.to_owned(),
-            cert,
+            token: hex::encode(token),
+            pin: pin.try_into().map_err(|_| "Invalid fingerprint")?,
         })
     }
 }
+pub const WIRE_VERSION: u8 = 5;
+pub fn valid_session(value: &str) -> bool {
+    good_secret(value)
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Hello {
+        version: u8,
+        session: String,
         token: String,
         name: String,
         media: String,
@@ -93,6 +118,7 @@ pub enum Request {
         play: bool,
     },
     Say {
+        tag: u64,
         text: String,
     },
     Bye,
@@ -106,6 +132,7 @@ pub struct Person {
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct Line {
     pub id: u64,
+    pub from: u64,
     pub name: String,
     pub text: String,
 }
@@ -125,6 +152,9 @@ pub enum Reply {
         clock_ms: u64,
         members: Vec<Person>,
         chat: Vec<Line>,
+    },
+    Ack {
+        tag: u64,
     },
     Error {
         message: String,
@@ -274,9 +304,9 @@ mod tests {
         let x = Invite {
             addr: "127.0.0.1:39".parse().unwrap(),
             token: secret(),
-            cert: vec![0; 500],
+            pin: [7; 32],
         };
-        assert_eq!(Invite::parse(&x.encode()).unwrap().cert.len(), 500);
+        assert_eq!(Invite::parse(&x.encode()).unwrap().pin, [7; 32]);
         assert!(Invite::parse(&x.encode().replace("127.0.0.1", "0.0.0.0")).is_err());
     }
 }

@@ -44,6 +44,9 @@ extern "C" {
     fn gui_progress(v: i32);
     fn gui_seek() -> i32;
     fn gui_close();
+    #[link_name = "open_url"]
+    fn open_url_native(hwnd: *mut std::ffi::c_void, url: *const u16, mute: i32) -> i32;
+    fn local_lan_address(out: *mut u16, cap: i32) -> i32;
     fn open_media(hwnd: *mut std::ffi::c_void, path: *const u16, mute: i32) -> i32;
     fn close_media();
     fn media_ready() -> i32;
@@ -188,3 +191,23 @@ pub fn shown(id: i32) -> bool {
 }
 pub const SEARCH: i32 = 19;
 pub const FULL: i32 = 128;
+
+pub fn open_url(url: &str, hidden: bool) -> Result<(), String> {
+    let b = wide(OsStr::new(url));
+    hr(
+        unsafe { open_url_native(gui_surface(), b.as_ptr(), hidden as i32) },
+        "Open HTTPS media",
+    )
+}
+pub fn lan_address() -> Option<OsString> {
+    let mut b = [0u16; 64];
+    let n = unsafe { local_lan_address(b.as_mut_ptr(), 64) };
+    if n > 0 {
+        Some(OsString::from_wide(&b[..n as usize]))
+    } else {
+        None
+    }
+}
+pub const MODE_PC: i32 = 134;
+pub const MODE_LAN: i32 = 135;
+pub const DIRECT_URL: i32 = 136;

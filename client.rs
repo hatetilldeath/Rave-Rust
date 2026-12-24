@@ -1,13 +1,11 @@
-use crate::protocol::*;
-use rustls::{
-    pki_types::{CertificateDer, ServerName},
-    ClientConfig, ClientConnection, RootCertStore, StreamOwned,
-};
+use crate::{protocol::*, trust};
+use rustls::{pki_types::ServerName, ClientConfig, ClientConnection, StreamOwned};
 use std::{
+    collections::VecDeque,
     io,
     net::TcpStream,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{sync_channel, Receiver, SyncSender, TryRecvError},
         Arc, Mutex,
     },
@@ -23,13 +21,14 @@ pub struct Snapshot {
     pub members: Vec<Person>,
     pub chat: Vec<Line>,
     pub received: Instant,
+    pub age_ms: u64,
     pub rtt: u64,
 }
 impl Snapshot {
     pub fn target(&self) -> u64 {
         self.pos
             .saturating_add(if self.play {
-                self.rtt / 2 + self.received.elapsed().as_millis() as u64
+                self.age_ms + self.received.elapsed().as_millis() as u64
             } else {
                 0
             })
@@ -40,16 +39,20 @@ impl Snapshot {
 pub struct View {
     pub status: String,
     pub role: Option<bool>,
+    pub id: Option<u64>,
     pub snapshot: Option<Snapshot>,
     pub generation: u64,
+    pub pending_chat: usize,
 }
 impl Default for View {
     fn default() -> Self {
         Self {
             status: "Connecting...".into(),
             role: None,
+            id: None,
             snapshot: None,
             generation: 0,
+            pending_chat: 0,
         }
     }
 }
@@ -58,10 +61,61 @@ pub struct Client {
     pub tx: SyncSender<Request>,
     stop: Arc<AtomicBool>,
     pub connected: Arc<AtomicBool>,
+    next_chat: AtomicU64,
+}
+impl Client {
+    pub fn say(&self, text: String) -> bool {
+        if !text_ok(&text, 180)
+            || !self.connected.load(Ordering::Acquire)
+            || self.view.lock().unwrap().pending_chat >= 8
+        {
+            return false;
+        }
+        let tag = self.next_chat.fetch_add(1, Ordering::Relaxed);
+        self.tx.try_send(Request::Say { text, tag }).is_ok()
+    }
 }
 impl Drop for Client {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release)
+    }
+}
+struct Clock {
+    origin: Instant,
+    history: VecDeque<(u64, i64)>,
+    offset: Option<i64>,
+    rtt: u64,
+}
+impl Clock {
+    fn new() -> Self {
+        Self {
+            origin: Instant::now(),
+            history: VecDeque::new(),
+            offset: None,
+            rtt: 0,
+        }
+    }
+    fn reply(&mut self, sent: Instant, now: Instant, server: u64) -> (u64, u64) {
+        let local = now.saturating_duration_since(self.origin).as_millis() as i64;
+        let rtt = now.saturating_duration_since(sent).as_millis() as u64;
+        let estimate = server as i64 + rtt as i64 / 2 - local;
+        self.history.push_back((rtt, estimate));
+        if self.history.len() > 24 {
+            self.history.pop_front();
+        }
+        let best = self.history.iter().min_by_key(|x| x.0).unwrap().1;
+        self.offset = Some(match self.offset {
+            None => best,
+            Some(old) if (old - best).abs() > 100 => best,
+            Some(old) => (old * 3 + best) / 4,
+        });
+        self.rtt = if self.rtt == 0 {
+            rtt
+        } else {
+            (self.rtt * 3 + rtt) / 4
+        };
+        let age = (local + self.offset.unwrap() - server as i64).clamp(0, 1500) as u64;
+        (age, self.rtt)
     }
 }
 pub fn connect(inv: Invite, name: String, media: String, dur: u64) -> Client {
@@ -73,22 +127,22 @@ pub fn connect(inv: Invite, name: String, media: String, dur: u64) -> Client {
     let connected = Arc::new(AtomicBool::new(false));
     let c = connected.clone();
     thread::spawn(move || {
-        let mut roots = RootCertStore::empty();
-        if roots.add(CertificateDer::from(inv.cert.clone())).is_err() {
-            view.lock().unwrap().status = "Invalid invitation certificate".into();
-            return;
-        }
-        let cfg = Arc::new(
-            ClientConfig::builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth(),
-        );
-        let mut delay = 250;
+        let cfg = match trust::config(inv.pin) {
+            Ok(x) => Arc::new(x),
+            Err(e) => {
+                view.lock().unwrap().status = format!("TLS configuration error: {e}");
+                return;
+            }
+        };
+        let session_key = secret();
         let mut generation = 0;
+        let mut delay = 250;
+        let mut pending = VecDeque::new();
         while !exiting.load(Ordering::Acquire) {
             generation += 1;
             let result = session(
                 &inv,
+                &session_key,
                 &name,
                 &media,
                 dur,
@@ -98,18 +152,27 @@ pub fn connect(inv: Invite, name: String, media: String, dur: u64) -> Client {
                 &exiting,
                 &c,
                 generation,
+                &mut pending,
             );
-            c.store(false, Ordering::Release);
-            while rx.try_recv().is_ok() {} // stale controls must not replay after reconnect
-            let mut v = view.lock().unwrap();
-            v.role = None;
-            v.snapshot = None;
-            v.generation = generation;
-            v.status = match &result {
-                Err(e) => format!("{} — reconnecting", e),
+            let had_connection = c.swap(false, Ordering::AcqRel);
+            if had_connection {
+                delay = 250;
+            }
+            while let Ok(q) = rx.try_recv() {
+                if matches!(q, Request::Say { .. }) && pending.len() < 8 {
+                    pending.push_back(q);
+                }
+            } // never replay stale playback controls
+            let mut state = view.lock().unwrap();
+            state.role = None;
+            state.snapshot = None;
+            state.generation = generation;
+            state.pending_chat = pending.len();
+            state.status = match &result {
+                Err(e) => format!("{e} - reconnecting"),
                 Ok(()) => "Disconnected".into(),
             };
-            drop(v);
+            drop(state);
             if exiting.load(Ordering::Relaxed) {
                 break;
             }
@@ -119,7 +182,7 @@ pub fn connect(inv: Invite, name: String, media: String, dur: u64) -> Client {
             }
             let until = Instant::now() + Duration::from_millis(delay);
             while Instant::now() < until && !exiting.load(Ordering::Relaxed) {
-                thread::sleep(Duration::from_millis(50))
+                thread::sleep(Duration::from_millis(40))
             }
             delay = (delay * 2).min(2200);
         }
@@ -129,6 +192,7 @@ pub fn connect(inv: Invite, name: String, media: String, dur: u64) -> Client {
         tx,
         stop,
         connected,
+        next_chat: AtomicU64::new(1),
     }
 }
 #[derive(Debug)]
@@ -145,12 +209,19 @@ impl std::fmt::Display for Failure {
 }
 impl From<io::Error> for Failure {
     fn from(e: io::Error) -> Self {
+        if e.get_ref()
+            .and_then(|x| x.downcast_ref::<rustls::Error>())
+            .is_some_and(|x| matches!(x, rustls::Error::InvalidCertificate(_)))
+        {
+            return Self::Fatal("Invitation certificate mismatch (TLS identity)".into());
+        }
         Self::Retry(e.to_string())
     }
 }
 #[allow(clippy::too_many_arguments)]
 fn session(
     i: &Invite,
+    session_key: &str,
     name: &str,
     media: &str,
     dur: u64,
@@ -160,18 +231,30 @@ fn session(
     stop: &AtomicBool,
     connected: &AtomicBool,
     generation: u64,
+    pending: &mut VecDeque<Request>,
 ) -> Result<(), Failure> {
-    let sock = TcpStream::connect_timeout(&i.addr, Duration::from_millis(1700))?;
+    let mut sock = TcpStream::connect_timeout(&i.addr, Duration::from_secs(2))?;
     sock.set_nodelay(true)?;
-    sock.set_read_timeout(Some(Duration::from_millis(160)))?;
+    sock.set_read_timeout(Some(Duration::from_millis(900)))?;
     sock.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let conn = ClientConnection::new(cfg, ServerName::try_from("room.rave-rust.invalid").unwrap())
-        .map_err(|e| Failure::Fatal(e.to_string()))?;
-    let mut s = StreamOwned::new(conn, sock);
-    let mut r = Reader::new();
+    let mut conn =
+        ClientConnection::new(cfg, ServerName::try_from("room.rave-rust.invalid").unwrap())
+            .map_err(|e| Failure::Fatal(e.to_string()))?;
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while conn.is_handshaking() {
+        if stop.load(Ordering::Relaxed) || Instant::now() > deadline {
+            return Err(Failure::Retry("TLS handshake timeout".into()));
+        }
+        conn.complete_io(&mut sock)?;
+    }
+    sock.set_read_timeout(Some(Duration::from_millis(35)))?;
+    let mut stream = StreamOwned::new(conn, sock);
+    let mut rd = Reader::new();
     send(
-        &mut s,
+        &mut stream,
         &Request::Hello {
+            version: WIRE_VERSION,
+            session: session_key.into(),
             token: i.token.clone(),
             name: name.into(),
             media: media.into(),
@@ -181,41 +264,46 @@ fn session(
     let deadline = Instant::now() + Duration::from_secs(5);
     let (id, host) = loop {
         if Instant::now() > deadline || stop.load(Ordering::Relaxed) {
-            return Err(Failure::Retry("Authentication timeout".into()));
+            return Err(Failure::Retry("Room authentication timeout".into()));
         }
-        match r.next::<Reply, _>(&mut s)? {
+        match rd.next::<Reply, _>(&mut stream)? {
             Some(Reply::Welcome { id, host }) => break (id, host),
-            Some(Reply::Error { message }) => {
-                if message.contains("Host has not") || message.contains("already connected") {
-                    return Err(Failure::Retry(message));
-                }
-                return Err(Failure::Fatal(message));
+            Some(Reply::Error { message })
+                if message.contains("Host has not") || message.contains("already connected") =>
+            {
+                return Err(Failure::Retry(message))
             }
+            Some(Reply::Error { message }) => return Err(Failure::Fatal(message)),
             Some(_) => return Err(Failure::Fatal("Bad room handshake".into())),
             None => {}
         }
     };
-    connected.store(true, Ordering::Release);
     {
         let mut v = view.lock().unwrap();
         v.role = Some(host);
+        v.id = Some(id);
         v.status = if host {
-            "Connected · host".into()
+            "Connected host".into()
         } else {
-            "Connected · viewer".into()
+            "Connected viewer".into()
         };
-        v.snapshot = None;
         v.generation = generation;
+        v.snapshot = None;
+        v.pending_chat = pending.len();
     }
-    let _ = id;
+    connected.store(true, Ordering::Release);
+    for message in pending.iter() {
+        send(&mut stream, message)?;
+    } // deduplicated server-side by session + chat tag
     let mut last = Instant::now();
     let mut next = last;
-    let mut seq = 0;
-    let mut ping: Option<(u64, Instant)> = None;
-    let mut rtt = 0u64;
+    let mut seq = 0u64;
+    let mut applied = 0u64;
+    let mut pings: VecDeque<(u64, Instant)> = VecDeque::new();
+    let mut clock = Clock::new();
     loop {
         if stop.load(Ordering::Relaxed) {
-            let _ = send(&mut s, &Request::Bye);
+            let _ = send(&mut stream, &Request::Bye);
             return Ok(());
         }
         if last.elapsed() > Duration::from_secs(3) {
@@ -223,47 +311,65 @@ fn session(
         }
         for _ in 0..12 {
             match rx.try_recv() {
-                Ok(x) => send(&mut s, &x)?,
+                Ok(q) => {
+                    if matches!(q, Request::Say { .. }) {
+                        if pending.len() >= 8 {
+                            view.lock().unwrap().status = "Chat queue is full".into();
+                            continue;
+                        }
+                        pending.push_back(q.clone());
+                        view.lock().unwrap().pending_chat = pending.len();
+                    }
+                    send(&mut stream, &q)?
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return Ok(()),
             }
         }
         if Instant::now() >= next {
-            seq += 1;
             let now = Instant::now();
-            send(&mut s, &Request::Poll { q: seq })?;
-            ping = Some((seq, now));
-            next = now + Duration::from_millis(125);
+            seq += 1;
+            send(&mut stream, &Request::Poll { q: seq })?;
+            pings.push_back((seq, now));
+            while pings.len() > 24 {
+                pings.pop_front();
+            }
+            next = now + Duration::from_millis(110);
         }
-        match r.next::<Reply, _>(&mut s)? {
+        match rd.next::<Reply, _>(&mut stream)? {
             Some(Reply::State {
                 q,
                 rev,
                 pos,
                 play,
                 dur,
-                clock_ms: _,
+                clock_ms,
                 members,
                 chat,
             }) => {
-                if members.len() > PPL || chat.len() > CHAT || dur == 0 || pos > dur {
+                if members.len() > PPL
+                    || chat.len() > CHAT
+                    || dur == 0
+                    || dur > MAX_DUR
+                    || pos > dur
+                    || clock_ms > 365 * 24 * 60 * 60 * 1000
+                {
                     return Err(Failure::Fatal("Invalid room snapshot".into()));
                 }
-                if let Some((expected, t)) = ping {
-                    if q == expected {
-                        let current = t.elapsed().as_millis() as u64;
-                        rtt = if rtt == 0 {
-                            current
-                        } else {
-                            (rtt * 3 + current) / 4
-                        };
-                        ping = None;
-                    }
+                let Some(ind) = pings.iter().position(|x| x.0 == q) else {
+                    continue;
+                };
+                let (_, sent) = pings.remove(ind).unwrap();
+                if q <= applied || sent.elapsed() > Duration::from_secs(2) {
+                    continue;
                 }
-                last = Instant::now();
+                applied = q;
+                let now = Instant::now();
+                let (age, rtt) = clock.reply(sent, now, clock_ms);
+                last = now;
                 let mut v = view.lock().unwrap();
                 v.status = format!(
-                    "Connected · {} · {} ms",
+                    "Connected {} {} ms",
                     if host { "host" } else { "viewer" },
                     rtt
                 );
@@ -274,13 +380,43 @@ fn session(
                     dur,
                     members,
                     chat,
-                    received: last,
-                    rtt: rtt.min(1000),
+                    received: now,
+                    age_ms: age,
+                    rtt,
                 });
+                v.pending_chat = pending.len();
             }
-            Some(Reply::Error { message }) => view.lock().unwrap().status = message,
+            Some(Reply::Ack { tag }) => {
+                pending.retain(|x| !matches!(x,Request::Say{tag:t,..} if *t==tag));
+                view.lock().unwrap().pending_chat = pending.len();
+            }
+            Some(Reply::Error { message }) => {
+                view.lock().unwrap().status = message;
+            }
             Some(_) => return Err(Failure::Fatal("Invalid room message".into())),
             None => {}
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn clock_low_rtt_offset_deweights_jitter() {
+        let start = Instant::now();
+        let mut c = Clock {
+            origin: start,
+            history: VecDeque::new(),
+            offset: None,
+            rtt: 0,
+        };
+        let (age, _) = c.reply(start, start + Duration::from_millis(80), 500);
+        assert_eq!(age, 40);
+        let (age, _) = c.reply(
+            start + Duration::from_millis(110),
+            start + Duration::from_millis(260),
+            610,
+        );
+        assert_eq!(age, 110); // server clock at snapshot, not at receive
     }
 }

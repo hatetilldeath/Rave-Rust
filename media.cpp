@@ -29,16 +29,17 @@ extern "C" void fit_media(){if(!surface||!display||!engine)return;RECT r;GetClie
   else {LONG a=LONG(double(cw)*h/w);r.top=(ch-a)/2;r.bottom=r.top+a;}}
  MFARGB black{};display->UpdateVideoStream(nullptr,&r,&black);
 }
-extern "C" long open_media(HWND hwnd,const wchar_t* file,int mute){
+static long open_source(HWND hwnd,const wchar_t* file,int mute,bool direct){
  close_media();surface=hwnd;TRYHR(MFStartup(MF_VERSION));mf=true;
  ComPtr<IMFMediaEngineClassFactory> fac;TRYHR(CoCreateInstance(CLSID_MFMediaEngineClassFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(fac.GetAddressOf())));
  ComPtr<IMFAttributes> at;TRYHR(MFCreateAttributes(&at,2));ComPtr<IMFMediaEngineNotify> cb;cb.Attach(new Notify());
  TRYHR(at->SetUnknown(MF_MEDIA_ENGINE_CALLBACK,cb.Get()));TRYHR(at->SetUINT64(MF_MEDIA_ENGINE_PLAYBACK_HWND,(UINT64)(UINT_PTR)surface));
  TRYHR(fac->CreateInstance(0,at.Get(),&engine));TRYHR(engine.As(&display));
- wchar_t url[4096]={};DWORD n=4096;TRYHR(UrlCreateFromPathW(file,url,&n,0));
- BSTR b=SysAllocString(url);if(!b)return E_OUTOFMEMORY;HRESULT result=engine->SetSource(b);SysFreeString(b);TRYHR(result);
+ wchar_t url[4096]={};DWORD n=4096;if(!direct){TRYHR(UrlCreateFromPathW(file,url,&n,0));}
+ BSTR b=SysAllocString(direct?file:url);if(!b)return E_OUTOFMEMORY;HRESULT result=engine->SetSource(b);SysFreeString(b);TRYHR(result);
  if(mute)engine->SetMuted(TRUE);return S_OK;
 }
+extern "C" long open_media(HWND hwnd,const wchar_t* file,int mute){return open_source(hwnd,file,mute,false);} extern "C" long open_url(HWND hwnd,const wchar_t* url,int mute){return open_source(hwnd,url,mute,true);}
 extern "C" int media_ready(){return engine && engine->GetReadyState()>=MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA;}
 extern "C" long media_error(){return failure;}
 extern "C" double media_pos(){return engine?engine->GetCurrentTime():0;}
