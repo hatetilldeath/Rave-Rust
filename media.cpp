@@ -59,6 +59,7 @@ extern "C" long long media_frames(){PROPVARIANT v{};if(!display||FAILED(display-
  long long n=v.vt==VT_UI8?(long long)v.uhVal.QuadPart:v.vt==VT_UI4?v.ulVal:v.vt==VT_I4?v.lVal:-1;PropVariantClear(&v);return n;}
 
 extern "C" long media_rate(double n){return engine?engine->SetPlaybackRate(n):E_FAIL;}
+extern "C" double media_rate_value(){return engine?engine->GetPlaybackRate():0.0;}
 
 extern "C" int media_seeking(){return engine&&engine->IsSeeking();}
 

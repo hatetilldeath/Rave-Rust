@@ -40,6 +40,8 @@ mod tests {
             "https://rave.watch.evil.example/X",
             "rave-rust://join/invalid",
             "https://rave.watch/",
+            "https://rave.watch/__/auth/handler/",
+            "https://rave.watch/_/service-example",
             "https://example.com/file.mp4",
             "rave://room",
         ] {

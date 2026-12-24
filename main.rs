@@ -55,9 +55,10 @@ impl Syncer {
             if playing() {
                 play(false)?;
             }
-            if self.rate != 1.0 {
-                gui::rate(1.0);
-                self.rate = 1.0;
+            if self.rate != 1.0 && self.rate_when.elapsed() > Duration::from_millis(350) {
+                if let Some(actual) = gui::rate(1.0) {
+                    self.rate = actual;
+                }
                 self.rate_when = Instant::now();
             }
             self.last = None;
@@ -110,8 +111,11 @@ impl Syncer {
         if (self.rate - rate).abs() > 0.025
             && now.duration_since(self.rate_when) > Duration::from_millis(350)
         {
-            gui::rate(rate);
-            self.rate = rate;
+            // Only track what Media Foundation actually accepted; retry on the
+            // existing cooldown when a decoder rejects a fine rate adjustment.
+            if let Some(actual) = gui::rate(rate) {
+                self.rate = actual;
+            }
             self.rate_when = now;
         }
         self.last = Some((generation, v.rev));
@@ -866,6 +870,13 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
         return Err("Drop did not queue create-form action".into());
     }
     app.command(HOME_DROP)?;
+    if gui::test_form_tab(NAME, false) != PATH
+        || gui::test_form_tab(PATH, false) != BROWSE
+        || gui::test_form_tab(BROWSE, false) != MODE_PC
+        || gui::test_form_tab(CREATE, true) != 124
+    {
+        return Err("Create form visual tab order failed".into());
+    }
     if app.session.is_some() || app.loaded.is_some() || app.loading.is_some() {
         return Err("File drop automatically started media or room".into());
     }
@@ -1066,6 +1077,11 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
                 if preview.abs_diff(gui::dur() / 2) > 100 || app.gui.pump() == SEEK {
                     return Err("Seek hover advanced playback or returned wrong time".into());
                 }
+                let restored_rate =
+                    gui::rate(1.0).ok_or("Media Foundation rejected its default playback rate")?;
+                if (restored_rate - 1.0).abs() > 0.01 {
+                    return Err("Unexpected default rate readback".into());
+                }
                 let volume = gui::test_volume(65);
                 if volume.abs_diff(65) > 3 {
                     return Err(format!("Local Media Foundation volume not set: {volume}"));
@@ -1112,7 +1128,11 @@ fn review(file: &Path, folder: &Path, size: (i32, i32)) -> Result<(), String> {
         app.gui.pump();
     }
     app.gui.capture(&folder.join("lobby-hover-normal.png"))?;
-    while gui::motion_active() && begin.elapsed() < Duration::from_millis(400) {
+    // PrintWindow/PNG encoding can consume wall time without the message pump.
+    // Give any queued WM_TIMER a chance to settle before asserting its shutdown.
+    app.gui.pump();
+    let settle = Instant::now();
+    while gui::motion_active() && settle.elapsed() < Duration::from_millis(400) {
         app.gui.wait(16);
         app.gui.pump();
     }
@@ -1127,6 +1147,24 @@ fn review(file: &Path, folder: &Path, size: (i32, i32)) -> Result<(), String> {
         return Err("Reduced-motion animated unexpectedly".into());
     }
     app.gui.capture(&folder.join("lobby-hover-reduced.png"))?;
+    gui::test_hover(0);
+    // Force only this test window's semantic branch, never change Windows settings.
+    gui::test_contrast(1);
+    gui::test_motion_mode(1);
+    gui::test_hover(HOME_SAMPLE);
+    if gui::motion_active() {
+        return Err("High contrast started motion".into());
+    }
+    app.gui.pump();
+    app.gui
+        .capture(&folder.join("lobby-contrast-system-palette.png"))?;
+    gui::test_contrast(-1);
+    gui::test_motion_mode(1);
+    gui::test_hover(HOME_SAMPLE);
+    gui::test_suspend_motion();
+    if gui::motion_active() {
+        return Err("Minimize lifecycle left animation running".into());
+    }
     gui::test_hover(0);
     gui::test_motion_mode(-1);
     app.command(HOME_JOIN)?;
@@ -1148,6 +1186,13 @@ fn review(file: &Path, folder: &Path, size: (i32, i32)) -> Result<(), String> {
     app.gui.write(PATH, file.as_os_str());
     app.gui.pump();
     app.gui.capture(&folder.join("join-own.png"))?;
+    if gui::test_form_tab(INVITE, false) != NAME
+        || gui::test_form_tab(NAME, false) != PATH
+        || gui::test_form_tab(BROWSE, false) != JOIN
+        || gui::test_form_tab(JOIN, true) != BROWSE
+    {
+        return Err("Join form visual tab order failed".into());
+    }
     app.command(CANCEL)?;
     app.gui.screen(1);
     app.gui.write(PATH, file.as_os_str());

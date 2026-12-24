@@ -62,6 +62,9 @@ extern "C" {
     fn gui_fit_video();
     fn gui_video_metric(which: i32) -> i32;
     fn gui_test_motion_mode(value: i32);
+    fn gui_test_contrast(value: i32);
+    fn gui_test_suspend_motion();
+    fn gui_test_form_tab(start: i32, backwards: i32) -> i32;
     fn gui_test_hover(id: i32);
     fn gui_motion_active() -> i32;
     fn gui_test_drop(path: *const u16, count: u32) -> i32;
@@ -84,6 +87,7 @@ extern "C" {
     fn media_frames() -> i64;
 
     fn media_rate(n: f64) -> i32;
+    fn media_rate_value() -> f64;
     fn media_seeking() -> i32;
     fn gui_click(id: i32);
     fn gui_capture(file: *const u16) -> i32;
@@ -195,8 +199,16 @@ pub fn frames() -> i64 {
 pub fn fit() {
     unsafe { gui_fit_video() }
 }
-pub fn rate(n: f64) {
-    let _ = unsafe { media_rate(n) };
+pub fn rate(n: f64) -> Option<f64> {
+    if unsafe { media_rate(n) } < 0 {
+        return None;
+    }
+    let actual = unsafe { media_rate_value() };
+    if actual.is_finite() && actual > 0.0 {
+        Some(actual)
+    } else {
+        None
+    }
 }
 
 pub fn seeking() -> bool {
@@ -288,6 +300,15 @@ pub fn test_volume(percent: i32) -> i32 {
 
 pub fn test_motion_mode(value: i32) {
     unsafe { gui_test_motion_mode(value) }
+}
+pub fn test_contrast(value: i32) {
+    unsafe { gui_test_contrast(value) }
+}
+pub fn test_suspend_motion() {
+    unsafe { gui_test_suspend_motion() }
+}
+pub fn test_form_tab(start: i32, backwards: bool) -> i32 {
+    unsafe { gui_test_form_tab(start, backwards.into()) }
 }
 pub fn test_hover(id: i32) {
     unsafe { gui_test_hover(id) }
