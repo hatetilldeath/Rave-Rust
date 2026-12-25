@@ -1,4 +1,7 @@
 use crate::{
+    chat_outbox::{
+        same_participant, AttemptBudget, ChatOutbox, ChatSendError, UnconfirmedChat, CHAT_CAPACITY,
+    },
     protocol::*,
     room::{ChatLine, Member, RoomCommandError, RoomSnapshot},
     trust,
@@ -9,7 +12,7 @@ use std::{
     io,
     net::TcpStream,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc::{sync_channel, Receiver, SyncSender, TryRecvError},
         Arc, Mutex,
     },
@@ -24,6 +27,8 @@ pub struct View {
     pub snapshot: Option<Arc<RoomSnapshot>>,
     pub generation: u64,
     pub pending_chat: usize,
+    pub unconfirmed_chat: usize,
+    pub chat_accepting: bool,
 }
 impl Default for View {
     fn default() -> Self {
@@ -34,6 +39,8 @@ impl Default for View {
             snapshot: None,
             generation: 0,
             pending_chat: 0,
+            unconfirmed_chat: 0,
+            chat_accepting: false,
         }
     }
 }
@@ -46,11 +53,18 @@ pub struct Client {
     tx: SyncSender<Queued>,
     stop: Arc<AtomicBool>,
     connected: Arc<AtomicBool>,
-    next_chat: AtomicU64,
+    chat: Arc<Mutex<ChatOutbox>>,
 }
 impl Client {
     pub(crate) fn view(&self) -> View {
-        self.view.lock().unwrap().clone()
+        // Do not lock both state and outbox at once; never hold either over I/O.
+        let mut result = self.view.lock().unwrap().clone();
+        let chat = self.chat.lock().unwrap();
+        let counts = chat.counts();
+        result.pending_chat = counts.pending;
+        result.unconfirmed_chat = counts.unconfirmed;
+        result.chat_accepting = chat.accepting();
+        result
     }
     pub(crate) fn is_connected(&self) -> bool {
         self.connected.load(Ordering::Acquire)
@@ -92,25 +106,17 @@ impl Client {
             })
             .map_err(|e| e.to_string())
     }
-    pub fn say(&self, text: String) -> bool {
-        if !text_ok(&text, 180)
-            || !self.connected.load(Ordering::Acquire)
-            || self.view.lock().unwrap().pending_chat >= 8
-        {
-            return false;
-        }
-        let tag = self.next_chat.fetch_add(1, Ordering::Relaxed);
-        self.tx
-            .try_send(Queued {
-                request: Request::Say { text, tag },
-                generation: None,
-            })
-            .is_ok()
+    pub fn try_say(&self, text: String) -> Result<(), ChatSendError> {
+        self.chat.lock().unwrap().admit(text)
+    }
+    pub(crate) fn unconfirmed_chat_texts(&self) -> Vec<UnconfirmedChat> {
+        self.chat.lock().unwrap().unconfirmed_texts()
     }
 }
 impl Drop for Client {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release)
+        self.chat.lock().unwrap().finish();
+        self.stop.store(true, Ordering::Release);
     }
 }
 // Replies must advance poll sequence; equal revision at a new sample is
@@ -176,11 +182,14 @@ pub fn connect(inv: Invite, name: String, media: String, dur: u64) -> Client {
     let exiting = stop.clone();
     let connected = Arc::new(AtomicBool::new(false));
     let c = connected.clone();
+    let chat = Arc::new(Mutex::new(ChatOutbox::default()));
+    let worker_chat = chat.clone();
     thread::spawn(move || {
         let cfg = match trust::config(inv.pin) {
             Ok(x) => Arc::new(x),
             Err(e) => {
                 view.lock().unwrap().status = format!("TLS configuration error: {e}");
+                worker_chat.lock().unwrap().finish();
                 return;
             }
         };
@@ -188,7 +197,7 @@ pub fn connect(inv: Invite, name: String, media: String, dur: u64) -> Client {
         let mut generation = 0;
         let mut delay = 250u64;
         let mut last_fast_retry: Option<Instant> = None;
-        let mut pending = VecDeque::new();
+        let mut chat_rate = AttemptBudget::new(CHAT_CAPACITY);
         while !exiting.load(Ordering::Acquire) {
             generation += 1;
             let result = session(
@@ -203,8 +212,10 @@ pub fn connect(inv: Invite, name: String, media: String, dur: u64) -> Client {
                 &exiting,
                 &c,
                 generation,
-                &mut pending,
+                &worker_chat,
+                &mut chat_rate,
             );
+            worker_chat.lock().unwrap().disconnect(generation);
             let had_connection = c.swap(false, Ordering::AcqRel);
             // A previously healthy socket can be retried promptly once.
             // Failed TLS/Hello/no-snapshot attempts and rapid flaps retain
@@ -225,16 +236,11 @@ pub fn connect(inv: Invite, name: String, media: String, dur: u64) -> Client {
             } else if had_connection {
                 delay = delay.max(250);
             }
-            while let Ok(q) = rx.try_recv() {
-                if matches!(q.request, Request::Say { .. }) && pending.len() < 8 {
-                    pending.push_back(q.request);
-                }
-            } // never replay stale playback controls
+            while rx.try_recv().is_ok() {} // only stale playback commands, never chat
             let mut state = view.lock().unwrap();
             state.role = None;
             state.snapshot = None;
             state.generation = generation;
-            state.pending_chat = pending.len();
             state.status = match &result {
                 Err(e) => format!("{e} - reconnecting"),
                 Ok(()) => "Disconnected".into(),
@@ -253,13 +259,15 @@ pub fn connect(inv: Invite, name: String, media: String, dur: u64) -> Client {
             }
             delay = (delay * 2).clamp(250, 2200);
         }
+        worker_chat.lock().unwrap().finish();
+        c.store(false, Ordering::Release);
     });
     Client {
         view: v,
         tx,
         stop,
         connected,
-        next_chat: AtomicU64::new(1),
+        chat,
     }
 }
 #[derive(Debug)]
@@ -298,7 +306,8 @@ fn session(
     stop: &AtomicBool,
     connected: &AtomicBool,
     generation: u64,
-    pending: &mut VecDeque<Request>,
+    chat: &Arc<Mutex<ChatOutbox>>,
+    chat_rate: &mut AttemptBudget,
 ) -> Result<(), Failure> {
     let mut sock = TcpStream::connect_timeout(&i.addr, Duration::from_secs(2))?;
     sock.set_nodelay(true)?;
@@ -346,6 +355,15 @@ fn session(
         }
     };
     {
+        let previous_id = view.lock().unwrap().id;
+        if !same_participant(previous_id, id) {
+            return Err(Failure::Fatal("Room session expired; join again".into()));
+        }
+    }
+    if !chat.lock().unwrap().open_epoch(generation) {
+        return Err(Failure::Fatal("Chat session ended".into()));
+    }
+    {
         let mut v = view.lock().unwrap();
         v.role = Some(host);
         v.id = Some(id);
@@ -356,18 +374,16 @@ fn session(
         };
         v.generation = generation;
         v.snapshot = None;
-        v.pending_chat = pending.len();
     }
     connected.store(true, Ordering::Release);
-    for message in pending.iter() {
-        send(&mut stream, message)?;
-    } // deduplicated server-side by session + chat tag
     let mut last = Instant::now();
     let mut next = last;
     let mut seq = 0u64;
     let mut fence = RevisionFence::default();
     let mut pings: VecDeque<(u64, Instant)> = VecDeque::new();
     let mut clock = Clock::new();
+    // Leave headroom for 10 Poll/s + one Hello and Bye against server cap 40.
+    let mut command_rate = AttemptBudget::new(28);
     loop {
         if stop.load(Ordering::Relaxed) {
             let _ = send(&mut stream, &Request::Bye);
@@ -381,21 +397,18 @@ fn session(
                 let _ = send(&mut stream, &Request::Bye);
                 return Ok(());
             }
+            if !command_rate.ready(Instant::now()) {
+                break;
+            }
             match rx.try_recv() {
                 Ok(q) => {
                     if q.generation.is_some_and(|epoch| epoch != generation) {
                         continue;
                     }
-                    let q = q.request;
-                    if matches!(q, Request::Say { .. }) {
-                        if pending.len() >= 8 {
-                            view.lock().unwrap().status = "Chat queue is full".into();
-                            continue;
-                        }
-                        pending.push_back(q.clone());
-                        view.lock().unwrap().pending_chat = pending.len();
-                    }
-                    send(&mut stream, &q)?
+                    // Mixed command channel is exclusively Set/Bye.
+                    debug_assert!(matches!(q.request, Request::Set { .. } | Request::Bye));
+                    command_rate.mark(Instant::now());
+                    send(&mut stream, &q.request)?
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return Ok(()),
@@ -410,6 +423,24 @@ fn session(
                 pings.pop_front();
             }
             next = now + Duration::from_millis(110);
+        }
+        // Playback and due Poll always get their turn first. Do not sleep
+        // for a chat rate limit or consume an untransmitted outbox item.
+        for _ in 0..4 {
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            let now = Instant::now();
+            if !chat_rate.ready(now) || !command_rate.ready(now) {
+                break;
+            }
+            let attempt = { chat.lock().unwrap().next_attempt(generation) };
+            let Some(request) = attempt else { break };
+            let now = Instant::now();
+            chat_rate.mark(now);
+            command_rate.mark(now);
+            // Even ambiguous send failure leaves the exact original tag queued.
+            send(&mut stream, &request)?;
         }
         match rd.next::<Reply, _>(&mut stream)? {
             Some(Reply::State {
@@ -473,13 +504,19 @@ fn session(
                     age_ms: age,
                     rtt,
                 }));
-                v.pending_chat = pending.len();
             }
             Some(Reply::Ack { tag }) => {
-                pending.retain(|x| !matches!(x,Request::Say{tag:t,..} if *t==tag));
-                view.lock().unwrap().pending_chat = pending.len();
+                chat.lock().unwrap().ack(generation, tag);
             }
             Some(Reply::Error { message }) => {
+                // Wire v5 errors carry no chat tag. Never release an outbox
+                // entry on such a reply, and never replay after a replaced seat.
+                if message == "Session replaced by a newer connection"
+                    || message == "Message must be 1-180 characters"
+                    || message == "Unexpected request"
+                {
+                    return Err(Failure::Fatal(message));
+                }
                 view.lock().unwrap().status = message;
             }
             Some(_) => return Err(Failure::Fatal("Invalid room message".into())),

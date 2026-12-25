@@ -505,4 +505,47 @@ mod tests {
         assert!(matches!(r.request(&g2, q), Some(Reply::Ack { tag: 10 })));
         assert_eq!(r.chat.len(), 1);
     }
+    #[test]
+    fn accepted_outbox_lost_ack_replays_once_into_same_seat() {
+        use crate::chat_outbox::ChatOutbox;
+        let mut r = Room::new("h".into(), "g".into());
+        let media = "a".repeat(64);
+        let key = secret();
+        let _h = r
+            .enter("h", &secret(), "Host".into(), media.clone(), 2000)
+            .unwrap();
+        let g = r
+            .enter("g", &key, "Guest".into(), media.clone(), 2000)
+            .unwrap();
+        let mut outbox = ChatOutbox::default();
+        assert!(outbox.open_epoch(1));
+        outbox.admit("first".into()).unwrap();
+        outbox.admit("second".into()).unwrap();
+        // Server received first message, but the client never receives this ACK.
+        assert!(matches!(
+            r.request(&g, outbox.next_attempt(1).unwrap()),
+            Some(Reply::Ack { tag: 1 })
+        ));
+        r.leave(&g);
+        outbox.disconnect(1);
+        let g2 = r.enter("g", &key, "Guest".into(), media, 2000).unwrap();
+        assert_eq!(g.person.id, g2.person.id);
+        assert!(outbox.open_epoch(2));
+        let replay = outbox.next_attempt(2).unwrap();
+        assert!(matches!(
+            r.request(&g2, replay),
+            Some(Reply::Ack { tag: 1 })
+        ));
+        assert!(outbox.ack(2, 1));
+        assert!(!outbox.ack(2, 1));
+        assert_eq!(r.chat.len(), 1);
+        assert!(matches!(
+            r.request(&g2, outbox.next_attempt(2).unwrap()),
+            Some(Reply::Ack { tag: 2 })
+        ));
+        assert!(outbox.ack(2, 2));
+        assert_eq!(outbox.counts().pending, 0);
+        assert_eq!(r.chat.len(), 2);
+        assert_ne!(r.chat[0].id, r.chat[1].id);
+    }
 }

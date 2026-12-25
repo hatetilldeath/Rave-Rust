@@ -1,6 +1,7 @@
 #![allow(clippy::needless_return)]
 #[cfg(feature = "sync-bench")]
 mod bench;
+mod chat_outbox;
 mod client;
 mod controls;
 mod gui;
@@ -18,7 +19,10 @@ use crate::{
     gui::*,
     local_backend::LocalRoomBackend,
     protocol::Invite,
-    room::{text_ok, ChatLine, Member, RoomBackend, RoomRole, RoomSnapshot, RoomStatus},
+    room::{
+        text_ok, ChatLine, ChatSendError, Member, RoomBackend, RoomRole, RoomSnapshot, RoomStatus,
+        CHAT_CAPACITY,
+    },
 };
 use source::Source;
 use std::{
@@ -300,6 +304,7 @@ struct App {
     last_chat: Vec<ChatLine>,
     last_members: Vec<Member>,
     join_draft: String,
+    chat_reject: Option<ChatSendError>,
 }
 impl App {
     fn new(hidden: bool) -> Result<Self, String> {
@@ -313,6 +318,7 @@ impl App {
             last_chat: vec![],
             last_members: vec![],
             join_draft: String::new(),
+            chat_reject: None,
         })
     }
     fn status(&self, x: impl AsRef<OsStr>) {
@@ -322,6 +328,8 @@ impl App {
         self.session.take();
         self.sync = Syncer::new();
         self.controls = HostControls::default();
+        self.chat_reject = None;
+        self.gui.chat_feedback("", false);
         self.last_chat.clear();
         self.last_members.clear();
         self.gui.write(MEMBERS, "");
@@ -495,6 +503,38 @@ impl App {
             });
         }
     }
+    fn copy_unconfirmed_with(&self, copy: impl FnOnce(&str) -> bool) -> bool {
+        let Some(c) = &self.session else { return false };
+        let entries = c.unconfirmed_chat_texts();
+        if entries.is_empty() {
+            return false;
+        }
+        let text = entries
+            .into_iter()
+            .map(|m| {
+                format!(
+                    "{}\r\n{}",
+                    if m.may_have_delivered {
+                        "[Возможно доставлено]"
+                    } else {
+                        "[Не отправлено]"
+                    },
+                    m.text
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\r\n\r\n");
+        let ok = copy(&text);
+        self.gui.write(
+            CHAT_RECOVER,
+            if ok {
+                "Скопировано"
+            } else {
+                "Не скопировано"
+            },
+        );
+        ok
+    }
     fn command(&mut self, e: i32) -> Result<(), String> {
         if self.loading.is_some() && e != CANCEL {
             return Ok(());
@@ -622,9 +662,26 @@ impl App {
             }
             SEND => {
                 let s = self.gui.read(MESSAGE).to_string_lossy().trim().to_owned();
-                if text_ok(&s, 180) && self.session.as_ref().is_some_and(|c| c.send_chat(s)) {
-                    self.gui.write(MESSAGE, "");
+                let result = self
+                    .session
+                    .as_ref()
+                    .ok_or(ChatSendError::NotConnected)
+                    .and_then(|c| c.try_send_chat(s));
+                match result {
+                    Ok(()) => {
+                        self.gui.write(MESSAGE, "");
+                        self.chat_reject = None;
+                    }
+                    Err(reason) => {
+                        // No clear or rewrite, even if the UI Enable state raced
+                        // with the network worker. The original draft stays put.
+                        self.chat_reject = Some(reason);
+                    }
                 }
+            }
+            CHAT_RECOVER => {
+                // Never auto-replay terminal text or claim its delivery.
+                self.copy_unconfirmed_with(|text| self.gui.copy_text(text));
             }
             _ => {}
         }
@@ -645,10 +702,45 @@ impl App {
         let mut authority = false;
         let mut display_playing = None;
         let mut pending_seek = None;
+        let mut chat_can_send = false;
+        let mut chat_notice = String::new();
+        let mut chat_recover = false;
         if let Some(c) = &self.session {
             let v = c.view();
             let connected = c.is_connected();
             active = connected && v.role.is_some();
+            chat_can_send = active
+                && v.chat_accepting
+                && v.pending_chat < CHAT_CAPACITY
+                && v.unconfirmed_chat == 0;
+            chat_recover = v.unconfirmed_chat > 0;
+            if chat_recover {
+                chat_notice = format!("Не подтверждено: {}", v.unconfirmed_chat);
+            } else if !active || !v.chat_accepting {
+                if v.pending_chat > 0 {
+                    chat_notice = format!("В очереди: {} · нет связи", v.pending_chat);
+                } else if self.chat_reject.is_some() {
+                    chat_notice = "Нет связи. Черновик сохранён".into();
+                }
+            } else if v.pending_chat >= CHAT_CAPACITY {
+                chat_notice = format!("Очередь занята ({}/{})", v.pending_chat, CHAT_CAPACITY);
+            } else if v.pending_chat > 0 {
+                chat_notice = format!("Ожидают подтверждения: {}", v.pending_chat);
+            } else if let Some(reason) = self.chat_reject {
+                match reason {
+                    ChatSendError::Full | ChatSendError::NotConnected => self.chat_reject = None,
+                    ChatSendError::InvalidText => {
+                        if text_ok(self.gui.read(MESSAGE).to_string_lossy().trim(), 180) {
+                            self.chat_reject = None;
+                        } else {
+                            chat_notice = "Сообщение: 1–180 символов".into();
+                        }
+                    }
+                    ChatSendError::SessionEnded | ChatSendError::TagExhausted => {
+                        chat_notice = "Чат недоступен. Черновик сохранён".into()
+                    }
+                }
+            }
             let now = Instant::now();
             if let Some((_, desired_play)) = self.controls.display(&v, connected, now) {
                 authority = true;
@@ -663,9 +755,6 @@ impl App {
                 RoomStatus::Reconnecting => "Переподключаемся…".into(),
                 RoomStatus::Connecting => "Подключаемся…".into(),
                 RoomStatus::Other(text) => text.clone(),
-                RoomStatus::Connected if v.pending_chat > 0 => {
-                    format!("Чат: отправка {}", v.pending_chat)
-                }
                 RoomStatus::Connected if v.role == Some(RoomRole::Host) => "Ведущий".into(),
                 RoomStatus::Connected if v.role == Some(RoomRole::Viewer) => "В комнате".into(),
                 RoomStatus::Connected => "Подключаемся…".into(),
@@ -717,7 +806,8 @@ impl App {
         for id in [PLAY, BACK, FWD, SEEK] {
             self.gui.enable(id, authority && active);
         }
-        self.gui.enable(SEND, active);
+        self.gui.chat_feedback(&chat_notice, chat_recover);
+        self.gui.enable(SEND, chat_can_send);
         self.gui.write(
             PLAY,
             if display_playing.unwrap_or_else(playing) {
@@ -1018,6 +1108,10 @@ fn run() -> Result<(), String> {
         }
         Some("--ui-smoke") if args.len() == 3 => return ui_smoke(Path::new(&args[2])),
         Some("--backend-smoke") if args.len() == 2 => return backend_smoke(),
+        Some("--chat-smoke") if args.len() == 2 => {
+            chat_gui_smoke()?;
+            return chat_network_smoke();
+        }
         Some("--test-media") if args.len() == 4 => {
             return netlab::media(
                 args[2].to_string_lossy().parse().map_err(err)?,
@@ -1735,6 +1829,284 @@ fn review(file: &Path, folder: &Path, size: (i32, i32)) -> Result<(), String> {
         app.gui.wait(40)
     }
     Ok(())
+}
+
+// Deterministic UI admission test without networking or clipboard mutation.
+fn chat_gui_smoke() -> Result<(), String> {
+    use crate::room::{RoomCommandError, RoomView, UnconfirmedChat};
+    use std::sync::{Arc, Mutex};
+    #[derive(Clone)]
+    struct MockState {
+        active: bool,
+        pending: usize,
+        unconfirmed: Vec<UnconfirmedChat>,
+        outcome: Result<(), ChatSendError>,
+        accepted: Vec<String>,
+    }
+    struct Mock(Arc<Mutex<MockState>>);
+    impl RoomBackend for Mock {
+        fn view(&self) -> RoomView {
+            let s = self.0.lock().unwrap();
+            RoomView {
+                status: if s.active {
+                    RoomStatus::Connected
+                } else {
+                    RoomStatus::Reconnecting
+                },
+                role: if s.active {
+                    Some(RoomRole::Viewer)
+                } else {
+                    None
+                },
+                id: Some(42),
+                snapshot: None,
+                generation: 1,
+                pending_chat: s.pending,
+                unconfirmed_chat: s.unconfirmed.len(),
+                chat_accepting: s.active && s.unconfirmed.is_empty(),
+            }
+        }
+        fn is_connected(&self) -> bool {
+            self.0.lock().unwrap().active
+        }
+        fn set_playback(&self, _: u64, _: bool) -> Result<(), RoomCommandError> {
+            Err(RoomCommandError::NotHost)
+        }
+        fn try_send_chat(&self, t: String) -> Result<(), ChatSendError> {
+            let mut s = self.0.lock().unwrap();
+            let result = s.outcome;
+            if result.is_ok() {
+                s.accepted.push(t);
+            }
+            result
+        }
+        fn unconfirmed_chat_texts(&self) -> Vec<UnconfirmedChat> {
+            self.0.lock().unwrap().unconfirmed.clone()
+        }
+    }
+    let state = Arc::new(Mutex::new(MockState {
+        active: true,
+        pending: 8,
+        unconfirmed: vec![],
+        outcome: Err(ChatSendError::Full),
+        accepted: vec![],
+    }));
+    let mut app = App::new(true)?;
+    app.gui.screen(3);
+    app.session = Some(Box::new(Mock(state.clone())));
+    let draft = "  ninth draft  ";
+    app.gui.write(MESSAGE, draft);
+    // Force a queued/stale click despite capacity-gated SEND.
+    app.command(SEND)?;
+    if app.gui.read(MESSAGE).to_string_lossy() != draft
+        || app.chat_reject != Some(ChatSendError::Full)
+    {
+        return Err("Rejected ninth chat modified original draft".into());
+    }
+    app.tick()?;
+    if app.gui.enabled(SEND) || !app.gui.enabled(MESSAGE) {
+        return Err("Full outbox did not preserve editable draft".into());
+    }
+    {
+        let mut s = state.lock().unwrap();
+        s.pending = 7;
+        s.outcome = Ok(());
+    }
+    app.tick()?;
+    if !app.gui.enabled(SEND) {
+        return Err("Released chat slot did not restore Send".into());
+    }
+    app.command(SEND)?;
+    if !app.gui.read(MESSAGE).is_empty()
+        || state.lock().unwrap().accepted != vec!["ninth draft".to_owned()]
+    {
+        return Err("Accepted chat was not cleared exactly after successful admission".into());
+    }
+    {
+        let mut s = state.lock().unwrap();
+        s.active = false;
+        s.outcome = Err(ChatSendError::NotConnected);
+    }
+    app.gui.write(MESSAGE, "second draft");
+    app.command(SEND)?;
+    app.tick()?;
+    if app.gui.read(MESSAGE) != "second draft" || app.gui.enabled(SEND) {
+        return Err("Reconnect discarded draft or left SEND enabled".into());
+    }
+    {
+        let mut s = state.lock().unwrap();
+        s.active = true;
+        s.pending = 0;
+        s.outcome = Err(ChatSendError::InvalidText);
+    }
+    app.gui.write(MESSAGE, "invalid draft");
+    app.command(SEND)?;
+    if app.gui.read(MESSAGE) != "invalid draft" {
+        return Err("Invalid draft discarded".into());
+    }
+    {
+        let mut s = state.lock().unwrap();
+        s.active = false;
+        s.unconfirmed = vec![
+            UnconfirmedChat {
+                text: "maybe delivered".into(),
+                may_have_delivered: true,
+            },
+            UnconfirmedChat {
+                text: "never attempted".into(),
+                may_have_delivered: false,
+            },
+        ];
+        s.outcome = Err(ChatSendError::SessionEnded);
+    }
+    app.tick()?;
+    if !gui::shown(CHAT_RECOVER)
+        || app.gui.enabled(SEND)
+        || app.gui.read(MESSAGE) != "invalid draft"
+    {
+        return Err("Terminal recovery state missing".into());
+    }
+    let mut copied = String::new();
+    if !app.copy_unconfirmed_with(|value| {
+        copied = value.to_owned();
+        true
+    }) || !copied.contains("maybe delivered")
+        || !copied.contains("never attempted")
+        || !copied.contains("Возможно доставлено")
+        || !copied.contains("Не отправлено")
+    {
+        return Err("Unconfirmed recovery did not keep exact messages / ambiguity".into());
+    }
+    if app.gui.read(MESSAGE) != "invalid draft" || state.lock().unwrap().unconfirmed.len() != 2 {
+        return Err("Recovery mutated draft or discarded retained messages".into());
+    }
+    app.close_room();
+    println!("PASS chat GUI: 9th/full, disconnected, invalid drafts retained; ACK capacity, explicit recovery via fake clipboard");
+    Ok(())
+}
+
+// Real private loopback TLS room. No media, user profile, external services or real clipboard.
+fn chat_network_smoke() -> Result<(), String> {
+    let id = "0".repeat(64);
+    let (host, invite) =
+        LocalRoomBackend::create("127.0.0.1:0", "Outbox host".into(), id.clone(), 12000)?;
+    let until = Instant::now() + Duration::from_secs(5);
+    while host.view().snapshot.is_none() {
+        if Instant::now() > until {
+            return Err("Chat host startup".into());
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    let guest = LocalRoomBackend::join(&invite, "Outbox guest".into(), id, 12000)?;
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let v = guest.view();
+        if v.chat_accepting && v.snapshot.is_some() {
+            break;
+        }
+        if Instant::now() > until {
+            return Err("Chat guest startup".into());
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    let initial = guest.view();
+    let stable_id = initial.id;
+    let mut accepted = Vec::new();
+    let mut rejected = Vec::new();
+    for i in 0..12 {
+        let msg = format!("burst-{i}");
+        match guest.try_send_chat(msg.clone()) {
+            Ok(()) => accepted.push(msg),
+            Err(ChatSendError::Full) => rejected.push(msg),
+            Err(e) => return Err(format!("Unexpected burst admission: {e}")),
+        }
+    }
+    if accepted.len() < 8 {
+        return Err("Expected all eight starting slots".into());
+    }
+    // Offer more distinct messages as ACKs free slots, while driving playback.
+    // An ACK is NOT a chat-rate token, so the worker must pace network attempts.
+    let burst_goal = 16;
+    let mut next = 0;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut host_control = false;
+    while accepted.len() < burst_goal || guest.view().pending_chat != 0 {
+        if Instant::now() > deadline {
+            return Err("Paced chat failed to drain".into());
+        }
+        if guest.view().generation != initial.generation || !guest.is_connected() {
+            return Err("Paced burst disconnected room".into());
+        }
+        if !host_control {
+            host.set_playback(2000, true).map_err(err)?;
+            host_control = true;
+        }
+        if accepted.len() < burst_goal {
+            let msg = format!("paced-{next}");
+            match guest.try_send_chat(msg.clone()) {
+                Ok(()) => {
+                    accepted.push(msg);
+                    next += 1;
+                }
+                Err(ChatSendError::Full) => {}
+                Err(e) => return Err(format!("Paced admission failed: {e}")),
+            }
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let v = guest.view();
+        let good = v.snapshot.as_ref().is_some_and(|s| {
+            s.rev >= 1
+                && s.play
+                && accepted
+                    .iter()
+                    .all(|msg| s.chat.iter().filter(|l| &l.text == msg).count() == 1)
+                && rejected
+                    .iter()
+                    .all(|msg| !s.chat.iter().any(|l| &l.text == msg))
+        });
+        if good {
+            break;
+        }
+        if Instant::now() > deadline {
+            return Err("Paced chat/host playback not visible exactly once".into());
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    // Accepted messages can precede or overlap a real reconnect; stable ID and
+    // exact ACK semantics protect all queued text. Unit test discards real ACK
+    // deliberately for the stronger lost-ACK dedup case.
+    for i in 0..4 {
+        let msg = format!("reconnect-{i}");
+        guest.try_send_chat(msg.clone()).map_err(err)?;
+        accepted.push(msg);
+    }
+    guest.reconnect_for_test()?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let v = guest.view();
+        if v.unconfirmed_chat > 0 {
+            return Err("Stable-seat reconnect lost admission".into());
+        }
+        if v.generation > initial.generation
+            && v.id == stable_id
+            && v.pending_chat == 0
+            && v.snapshot.as_ref().is_some_and(|s| {
+                accepted
+                    .iter()
+                    .all(|msg| s.chat.iter().filter(|l| &l.text == msg).count() == 1)
+            })
+        {
+            println!("PASS real TLS chat: {} accepted exactly once, {} rejected burst drafts never sent, pacing no initial disconnect, playback under chat load, stable ID reconnect",accepted.len(),rejected.len());
+            return Ok(());
+        }
+        if Instant::now() > deadline {
+            return Err("Chat reconnect did not acknowledge / dedup all accepted texts".into());
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
 }
 
 fn backend_smoke() -> Result<(), String> {

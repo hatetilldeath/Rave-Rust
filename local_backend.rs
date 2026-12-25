@@ -2,7 +2,10 @@
 use crate::{
     client::{self, Client},
     protocol::Invite,
-    room::{RoomBackend, RoomCommandError, RoomRole, RoomStatus, RoomView},
+    room::{
+        ChatSendError, RoomBackend, RoomCommandError, RoomRole, RoomStatus, RoomView,
+        UnconfirmedChat,
+    },
     server,
 };
 use std::net::SocketAddr;
@@ -91,6 +94,8 @@ impl RoomBackend for LocalRoomBackend {
             snapshot: view.snapshot,
             generation: view.generation,
             pending_chat: view.pending_chat,
+            unconfirmed_chat: view.unconfirmed_chat,
+            chat_accepting: view.chat_accepting,
         }
     }
     fn is_connected(&self) -> bool {
@@ -99,8 +104,11 @@ impl RoomBackend for LocalRoomBackend {
     fn set_playback(&self, pos: u64, play: bool) -> Result<(), RoomCommandError> {
         self.client.set_playback(pos, play)
     }
-    fn send_chat(&self, text: String) -> bool {
-        self.client.say(text)
+    fn try_send_chat(&self, text: String) -> Result<(), ChatSendError> {
+        self.client.try_say(text)
+    }
+    fn unconfirmed_chat_texts(&self) -> Vec<UnconfirmedChat> {
+        self.client.unconfirmed_chat_texts()
     }
 }
 

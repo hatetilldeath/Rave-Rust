@@ -156,6 +156,8 @@ mod tests {
             })),
             generation,
             pending_chat: 0,
+            unconfirmed_chat: 0,
+            chat_accepting: true,
         }
     }
     #[test]

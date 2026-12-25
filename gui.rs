@@ -29,6 +29,7 @@ pub const BACK: i32 = 107;
 pub const FWD: i32 = 108;
 pub const SEND: i32 = 109;
 pub const SEEK: i32 = 110;
+pub const CHAT_RECOVER: i32 = 111;
 pub const HOME_NEW: i32 = 120;
 pub const HOME_JOIN: i32 = 121;
 pub const HOME_SAMPLE: i32 = 122;
@@ -49,6 +50,8 @@ extern "C" {
     fn gui_join_mode(mode: i32);
     fn gui_room_status(kind: i32);
     fn gui_chat_update(display: *const u16, data: *const u16);
+    fn gui_chat_feedback(text: *const u16, recover: i32);
+    fn gui_copy_text(text: *const u16) -> i32;
     fn gui_resize(w: i32, h: i32);
     fn gui_chat_metric(which: i32) -> i32;
     fn gui_control_y(id: i32) -> i32;
@@ -165,6 +168,14 @@ impl Gui {
         let shown = wide(OsStr::new(display));
         let rows = wide(OsStr::new(data));
         unsafe { gui_chat_update(shown.as_ptr(), rows.as_ptr()) }
+    }
+    pub fn chat_feedback(&self, text: &str, recover: bool) {
+        let w = wide(OsStr::new(text));
+        unsafe { gui_chat_feedback(w.as_ptr(), recover as i32) }
+    }
+    pub fn copy_text(&self, text: &str) -> bool {
+        let w = wide(OsStr::new(text));
+        unsafe { gui_copy_text(w.as_ptr()) != 0 }
     }
     pub fn wait(&self, ms: u32) {
         unsafe { gui_wait(ms) }

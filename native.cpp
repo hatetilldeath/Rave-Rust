@@ -31,7 +31,7 @@ static HBRUSH fieldBrush=nullptr,blackBrush=nullptr,searchBrush=nullptr;static b
 static ULONG_PTR gdiToken=0;static Image* sampleArt=nullptr;static std::wstring demoFile;
 static std::deque<int> events,seekEvents,homeCreateEvents;static int dispatchedHome=0,dispatchedSeek=0,seekIntent=-1,actualSlider=0;static bool setupLoading=false;
 enum ID{PATH=10,NAME=11,ADDRESS=12,INVITE=13,MESSAGE=14,STATUS=15,MEMBERS=16,CHAT=17,TIME=18,
- BROWSE=101,CREATE=102,JOIN=103,LEAVE=104,COPY=105,PLAY=106,BACK=107,FWD=108,SEND=109,SEEK=110,
+ BROWSE=101,CREATE=102,JOIN=103,LEAVE=104,COPY=105,PLAY=106,BACK=107,FWD=108,SEND=109,SEEK=110,CHAT_RECOVER=111,
  HOME_NEW=120,HOME_JOIN=121,HOME_SAMPLE=122,LOCAL=123,ADVANCED=124,CANCEL=125,MEMBER_TOGGLE=126,MUTE=127,FULL=128,MENU=129,WIN_MIN=130,WIN_MAX=131,WIN_CLOSE=132,HOME_RECENT=133,MODE_PC=134,MODE_LAN=135,DIRECT_URL=136,OPEN_OFFICIAL=137,HOME_INVITE_CTA=138,CHAT_BOTTOM=139,CHAT_TAB=140,INVITE_CHANGED=141,CHAT_VIS=142,VOLUME=143,SEARCH_CLEAR=144,HOME_DROP=145,SEARCH=19,RECENT=20};
 static HWND ctrl[150]={};static int homeSelected=HOME_SAMPLE;static Image* recentArt=nullptr;static std::wstring recentArtKey;static std::atomic<unsigned> recentArtGeneration{0};static std::atomic<bool> recentArtBusy{false};static const UINT RECENT_ART_READY=WM_APP+78;
 static std::wstring str(int id);
@@ -47,6 +47,7 @@ static void hideControlTip();
 static void ensureControlTip();
 static std::wstring seekTipText;
 static bool wanted[150]={};
+static std::wstring chatFeedback;static bool chatRecover=false;
 static bool roomCanSend=false,followBottom=true,chatDirty=true,anchorPending=false;
 static int chatOffset=0,memberOffset=0,chatTotal=0,chatWidth=0,unread=0,anchorInside=0;
 static std::wstring anchorId;
@@ -467,11 +468,13 @@ static void layout(){
      place(COPY,W-140,49,126,40);
      int half=(side-32)/2;
      place(CHAT_TAB,rx+12,130,half,32);place(MEMBER_TOGGLE,rx+16+half,130,half,32);
+     const int noticeH=!membersOpen&&!chatFeedback.empty()?25:0;
      if(!membersOpen){
       place(MESSAGE,rx+19,H-43,side-71,27);place(SEND,W-48,H-46,32,33);
-      place(CHAT_BOTTOM,rx+40,H-90,side-80,28,unread>0&&!followBottom);
+      place(CHAT_BOTTOM,rx+40,H-90-noticeH,side-80,28,unread>0&&!followBottom);
+      place(CHAT_RECOVER,W-117,H-83,102,23,noticeH&&chatRecover);
      }
-     roomChat={rx+1,166,W-1,H-(membersOpen?9:(unread>0&&!followBottom?93:58))};
+     roomChat={rx+1,166,W-1,H-(membersOpen?9:(unread>0&&!followBottom?93:58)+noticeH)};
      measureChat(side-71);
      int maxMembers=std::max(0,(int)split(str(MEMBERS),L"\r\n").size()*44-viewHeight());
      memberOffset=std::clamp(memberOffset,0,maxMembers);
@@ -650,6 +653,7 @@ static void drawRoom(Graphics& g,int W,int H){
   if(view>4&&content>view){float rail=view-4.f,thumb=std::max(20.f,rail*view/content),at=roomChat.top+2.f+(rail-thumb)*offset/std::max(1,content-view);
    rounded(g,RectF(W-7.f,at,3.f,thumb),1.5f,highContrast?sysColor(COLOR_WINDOWTEXT):ambient::rgb(0x555B64));}
   if(!membersOpen){
+   if(!chatFeedback.empty())text(g,chatFeedback,RectF(rx+15,H-81.f,side-(chatRecover?130.f:30.f),24),12,chatRecover?surfaceColor(ambient::rgb(0xF1C89E),COLOR_WINDOWTEXT):muted);
    if(GetFocus()==ctrl[MESSAGE])outline(g,RectF(rx+15.5f,H-46.5f,side-31.f,35),7,focusAccent(),2);
   }
   }
@@ -670,8 +674,7 @@ static void browse(){
  wchar_t path[4096]={};OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=wnd;o.lpstrFile=path;o.nMaxFile=4096;o.lpstrFilter=L"Видео (*.mp4;*.m4v;*.wmv)\0*.mp4;*.m4v;*.wmv\0Все файлы\0*.*\0";o.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_EXPLORER;
  if(GetOpenFileNameW(&o)){SetWindowTextW(ctrl[PATH],path);queue(BROWSE);}
 }
-static bool copyInvite(){
- auto value=str(INVITE);if(value.empty()||value.size()>14000)return false;
+static bool copyText(const std::wstring& value){if(value.empty()||value.size()>14000)return false;
  HGLOBAL h=GlobalAlloc(GMEM_MOVEABLE,(value.size()+1)*sizeof(wchar_t));if(!h)return false;
  auto target=(wchar_t*)GlobalLock(h);if(!target){GlobalFree(h);return false;}
  memcpy(target,value.c_str(),(value.size()+1)*sizeof(wchar_t));GlobalUnlock(h);
@@ -679,6 +682,8 @@ static bool copyInvite(){
  bool ok=EmptyClipboard()&&SetClipboardData(CF_UNICODETEXT,h)!=nullptr;
  if(!ok)GlobalFree(h);CloseClipboard();return ok;
 }
+static bool copyInvite(){return copyText(str(INVITE));}
+extern "C" int gui_copy_text(const wchar_t* value){return value&&copyText(value)?1:0;}
 static LRESULT CALLBACK video_proc(HWND h,UINT m,WPARAM a,LPARAM b){if(m==WM_SIZE){fit_media();return 0;}if(m==WM_PAINT){PAINTSTRUCT ps;BeginPaint(h,&ps);fit_media();EndPaint(h,&ps);return 0;}return DefWindowProcW(h,m,a,b);}
 static void hideSeekTip(){
  if(seekTip){TOOLINFOW ti{sizeof(ti)};ti.hwnd=wnd;ti.uId=SEEK;SendMessageW(seekTip,TTM_TRACKACTIVATE,FALSE,(LPARAM)&ti);}
@@ -891,6 +896,7 @@ static LRESULT CALLBACK wnd_proc(HWND h,UINT m,WPARAM a,LPARAM b){
  auto label=str(id);
  if(setupLoading&&(id==CREATE||id==JOIN))label=L"\u041f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u043a\u0430 \u0432\u0438\u0434\u0435\u043e\u2026";
  if(id==CHAT_VIS){if(hot||press>0)rounded(g,RectF(1,1,w-2,h2-2),5,ambient::rgb(0x303437));icon(g,CHAT_VIS,13,h2/2.f,18,muted);text(g,label,RectF(25,h2/2.f-9,w-27,23),12,white);if(focus)outline(g,RectF(1,1,w-2,h2-2),5,focusAccent(),1.8f);return TRUE;}
+ if(id==CHAT_RECOVER){if(hot||press>0)rounded(g,RectF(1,1,w-2,h2-2),4,ambient::rgb(0x303437));text(g,str(id)==L"Скопировать неподтверждённые сообщения"?L"Копировать":str(id),RectF(2,2,w-4,h2-2),12,white,true,1);if(focus)outline(g,RectF(1,1,w-2,h2-2),4,focusAccent(),1.8f);return TRUE;}
  if(id==CHAT_TAB||id==MEMBER_TOGGLE||id==CHAT_BOTTOM){
   bool selected=id==CHAT_TAB?!membersOpen:id==MEMBER_TOGGLE?membersOpen:false;
   if(id==CHAT_BOTTOM||hot||press>0)tinted(g,RectF(1,1,w-2,h2-2),8,hover,press);
@@ -932,7 +938,7 @@ extern "C" long gui_open(int hidden){
  // hidden backing controls are kept for the Rust API and tests.
  edit(STATUS,ES_AUTOHSCROLL,2000);edit(MEMBERS,ES_MULTILINE,3000);edit(CHAT,ES_MULTILINE,12000);edit(TIME,ES_AUTOHSCROLL,100);edit(RECENT,ES_AUTOHSCROLL,3500);
  btn(BROWSE,L"Выбрать");btn(CREATE,L"Создать комнату");btn(JOIN,L"Войти в Rave-Rust");btn(OPEN_OFFICIAL,L"Открыть ссылку Rave");btn(LEAVE,L"Выйти");btn(COPY,L"Пригласить");
- btn(PLAY,L"Играть");btn(BACK,L"Назад на 10 секунд");btn(FWD,L"Вперёд на 10 секунд");btn(SEND,L"Отправить сообщение");
+ btn(PLAY,L"Играть");btn(BACK,L"Назад на 10 секунд");btn(FWD,L"Вперёд на 10 секунд");btn(SEND,L"Отправить сообщение");btn(CHAT_RECOVER,L"Скопировать неподтверждённые сообщения");
  btn(SEARCH_CLEAR,L"Очистить поиск");btn(HOME_NEW,L"Создать комнату");btn(HOME_JOIN,L"Войти по ссылке");btn(HOME_INVITE_CTA,L"Войти по ссылке");btn(HOME_SAMPLE,L"Ночной берег · Демо · 0:12");btn(LOCAL,L"Локальное видео");btn(ADVANCED,L"Настройки сети");btn(CANCEL,L"Назад");btn(MEMBER_TOGGLE,L"Участники");btn(CHAT_TAB,L"Чат");btn(CHAT_BOTTOM,L"Новые сообщения");btn(CHAT_VIS,L"Скрыть чат");btn(MUTE,L"Выключить звук");btn(FULL,L"На весь экран");btn(MENU,L"Меню");btn(WIN_MIN,L"Свернуть");btn(WIN_MAX,L"Развернуть");btn(WIN_CLOSE,L"Закрыть");btn(HOME_RECENT,L"Недавнее видео");btn(MODE_PC,L"Этот ПК");btn(MODE_LAN,L"Локальная сеть");btn(DIRECT_URL,L"Веб-видео");
  video=CreateWindowExW(0,L"RaveRustVideoV3",L"",WS_CHILD,0,0,1,1,wnd,nullptr,instance,nullptr);
  child(L"RaveRustSliderV3",L"Позиция видео",SEEK,WS_TABSTOP);child(L"RaveRustVolumeV3",L"Громкость",VOLUME,WS_TABSTOP);
@@ -962,7 +968,7 @@ extern "C" void gui_join_mode(int mode){int value=std::clamp(mode,0,3);if(joinMo
 extern "C" void gui_room_status(int kind){int value=std::clamp(kind,0,2);if(roomStatusKind!=value){roomStatusKind=value;if(screen==3&&!fullScreen){RECT r;GetClientRect(wnd,&r);RECT strip{0,44,r.right-sideWidth(r.right),83};InvalidateRect(wnd,&strip,FALSE);}}}
 extern "C" void gui_resize(int w,int h){if(wnd)SetWindowPos(wnd,nullptr,0,0,std::clamp(w,730,1800),std::clamp(h,520,1000),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);}
 static int stepFormTab(bool backwards,int from=-1){
- std::vector<int> order=screen==0?std::vector<int>{LOCAL,DIRECT_URL,HOME_JOIN,SEARCH,SEARCH_CLEAR,HOME_RECENT,HOME_SAMPLE,HOME_NEW,WIN_MIN,WIN_MAX,WIN_CLOSE}:screen==3?std::vector<int>{LEAVE,CHAT_VIS,PLAY,BACK,FWD,SEEK,MUTE,VOLUME,FULL,COPY,CHAT_TAB,MEMBER_TOGGLE,CHAT_BOTTOM,MESSAGE,SEND,WIN_MIN,WIN_MAX,WIN_CLOSE}:screen==1?std::vector<int>{CANCEL,NAME,PATH,BROWSE,MODE_PC,MODE_LAN,ADVANCED,ADDRESS,CREATE,WIN_MIN,WIN_MAX,WIN_CLOSE}:std::vector<int>{CANCEL,INVITE,NAME,PATH,BROWSE,JOIN,OPEN_OFFICIAL,WIN_MIN,WIN_MAX,WIN_CLOSE};
+ std::vector<int> order=screen==0?std::vector<int>{LOCAL,DIRECT_URL,HOME_JOIN,SEARCH,SEARCH_CLEAR,HOME_RECENT,HOME_SAMPLE,HOME_NEW,WIN_MIN,WIN_MAX,WIN_CLOSE}:screen==3?std::vector<int>{LEAVE,CHAT_VIS,PLAY,BACK,FWD,SEEK,MUTE,VOLUME,FULL,COPY,CHAT_TAB,MEMBER_TOGGLE,CHAT_BOTTOM,CHAT_RECOVER,MESSAGE,SEND,WIN_MIN,WIN_MAX,WIN_CLOSE}:screen==1?std::vector<int>{CANCEL,NAME,PATH,BROWSE,MODE_PC,MODE_LAN,ADVANCED,ADDRESS,CREATE,WIN_MIN,WIN_MAX,WIN_CLOSE}:std::vector<int>{CANCEL,INVITE,NAME,PATH,BROWSE,JOIN,OPEN_OFFICIAL,WIN_MIN,WIN_MAX,WIN_CLOSE};
  order.erase(std::remove_if(order.begin(),order.end(),[](int id){return !ctrl[id]||!(GetWindowLongPtrW(ctrl[id],GWL_STYLE)&WS_VISIBLE)||!IsWindowEnabled(ctrl[id]);}),order.end());if(order.empty())return 0;
  auto it=std::find_if(order.begin(),order.end(),[&](int id){return from>=0?from==id:ctrl[id]==GetFocus();});size_t idx=it==order.end()?(backwards?order.size()-1:0):((it-order.begin())+order.size()+(backwards?-1:1))%order.size();if(from<0)SetFocus(ctrl[order[idx]]);return order[idx];
 }
@@ -1008,6 +1014,12 @@ extern "C" void gui_write(int id,const wchar_t* t){
   if(id==MEMBERS&&screen==3){if(membersOpen)layout();else InvalidateRect(ctrl[MEMBER_TOGGLE],nullptr,FALSE);}
   refresh();
  }
+}
+extern "C" void gui_chat_feedback(const wchar_t* value,int recovery){
+ std::wstring next=value?value:L"";bool recover=recovery!=0;
+ if(next==chatFeedback&&recover==chatRecover)return;
+ rememberAnchor();if(chatRecover!=recover&&ctrl[CHAT_RECOVER])SetWindowTextW(ctrl[CHAT_RECOVER],L"Скопировать неподтверждённые сообщения");chatFeedback=std::move(next);chatRecover=recover;
+ if(screen==3&&chatVisible&&!fullScreen)layout();
 }
 extern "C" void gui_chat_update(const wchar_t* display,const wchar_t* data){
  if(!ctrl[CHAT])return;

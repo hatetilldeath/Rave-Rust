@@ -1,5 +1,6 @@
 //! Transport-neutral state consumed by the UI and playback synchronizer.
 //! Adapters must not expose their wire messages, credentials or sockets here.
+pub use crate::chat_outbox::{ChatSendError, UnconfirmedChat, CHAT_CAPACITY};
 use std::{sync::Arc, time::Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +73,8 @@ pub struct RoomView {
     pub snapshot: Option<Arc<RoomSnapshot>>,
     pub generation: u64,
     pub pending_chat: usize,
+    pub unconfirmed_chat: usize,
+    pub chat_accepting: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +102,13 @@ pub trait RoomBackend {
     fn view(&self) -> RoomView;
     fn is_connected(&self) -> bool;
     fn set_playback(&self, pos: u64, play: bool) -> Result<(), RoomCommandError>;
-    fn send_chat(&self, text: String) -> bool;
+    fn try_send_chat(&self, text: String) -> Result<(), ChatSendError>;
+    fn send_chat(&self, text: String) -> bool {
+        self.try_send_chat(text).is_ok()
+    }
+    fn unconfirmed_chat_texts(&self) -> Vec<UnconfirmedChat> {
+        vec![]
+    }
 }
 
 pub fn text_ok(x: &str, max: usize) -> bool {
