@@ -87,6 +87,8 @@
   const ICO_CROWN_SM = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 14.5l1.2-8 4 3.5L10 5l1.8 5 4-3.5 1.2 8H3z"/></svg>';
   const ICON_PLAY = '<path d="M6.5 4.5l10 5.5-10 5.5z" fill="currentColor"/>';
   const ICON_PAUSE = '<rect x="5.5" y="4.5" width="3.5" height="11" rx="1" fill="currentColor"/><rect x="11" y="4.5" width="3.5" height="11" rx="1" fill="currentColor"/>';
+  const PLAY_SVG_SM = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.5l8 4.5-8 4.5z" fill="currentColor"/></svg>';
+  const PAUSE_SVG_SM = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="3.5" width="3" height="9" rx="0.8" fill="currentColor"/><rect x="9" y="3.5" width="3" height="9" rx="0.8" fill="currentColor"/></svg>';
 
   function providerBadgeHtml(provider, isLive) {
     if (isLive) return '<span class="card-provider live">LIVE</span>';
@@ -300,6 +302,14 @@
     $('set-id').textContent = s.userId ? `ID ${s.userId}` : '';
     if (document.activeElement !== $('set-edit-name')) $('set-edit-name').value = s.name || '';
     if (document.activeElement !== $('set-edit-handle')) $('set-edit-handle').value = s.handle || '';
+    if (typeof s.isAgeVerified === 'boolean') {
+      const hint = $('set-mature-hint');
+      if (hint) {
+        hint.textContent = s.isAgeVerified
+          ? 'Возраст подтверждён — можно свободно включать 18+'
+          : 'Для показа 18+ требуется подтверждение возраста в официальном Rave';
+      }
+    }
   }
 
   function matchFilter(m, q) {
@@ -326,8 +336,11 @@
     const safeThumb = safeHttpUrl(m.video_thumbnail);
     const thumbHtml = safeThumb
       ? `<img class="card-thumb" src="${esc(safeThumb)}" alt="" loading="lazy" decoding="async" />`
-      : `<div class="card-thumb-fallback">▶</div>`;
+      : `<div class="card-thumb-fallback">${PLAY_SVG_SM}</div>`;
     const provHtml = providerBadgeHtml(m.video_provider, m.is_live);
+    const timePill = m.is_live
+      ? ''
+      : (dur > 0 ? `<span class="card-thumb-time">${playing ? `${fmtTime(pos)} / ${fmtTime(dur)}` : fmtTime(dur)}</span>` : '');
     const metaBits = [];
     if (m.video_author) metaBits.push(m.video_author);
     else if (m.is_live) metaBits.push('LIVE');
@@ -357,7 +370,8 @@
         <div class="card-left">
           ${thumbHtml}
           ${provHtml}
-          <div class="card-join-cue" aria-hidden="true">▶</div>
+          ${timePill}
+          <div class="card-join-cue" aria-hidden="true">${PLAY_SVG_SM}</div>
         </div>
         <div class="card-right">
           <div class="card-title-box">
@@ -454,7 +468,7 @@
     if (m.is_live) bits.push('LIVE');
     else if (m.video_provider) bits.push(m.video_provider.toUpperCase());
     $('tt-author').textContent = bits.join(' • ');
-    $('tt-state-ico').textContent = playing ? '▶' : '⏸';
+    $('tt-state-ico').innerHTML = playing ? PLAY_SVG_SM : PAUSE_SVG_SM;
     $('tt-time').textContent = dur > 0 ? `${fmtTime(pos)} / ${fmtTime(dur)}` : (playing ? 'Воспроизведение' : 'Пауза');
     $('tt-track').classList.toggle('paused', !playing);
     $('tt-fill').style.setProperty('--progress', ratio.toFixed(3));
@@ -1194,10 +1208,12 @@
     } else if (e.key === 'F11' && state.room?.active) {
       e.preventDefault();
       document.body.classList.toggle('room-fullscreen');
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && state.auth?.signedIn && !state.room?.active) {
+    } else if ((e.ctrlKey || e.metaKey) && ['f', 'k'].includes(e.key.toLowerCase()) && state.auth?.signedIn && !state.room?.active) {
       e.preventDefault();
-      $('nav-search-input').focus();
-      $('nav-search-input').select();
+      if (state.homeTab !== 'rooms' && state.homeTab !== 'friends') setHomeTab('rooms');
+      const target = state.homeTab === 'friends' ? $('friends-search-input') : $('nav-search-input');
+      target.focus();
+      target.select();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r' && state.auth?.signedIn && !state.room?.active) {
       e.preventDefault();
       requestAllMeshes(false);
@@ -1308,6 +1324,10 @@
 
   // Home NavBar actions
   $('btn-nav-rooms').addEventListener('click', () => {
+    setHomeTab('rooms');
+    $('stage-lobby').scrollTo({ top: 0, behavior: 'smooth' });
+  });
+  $('btn-nav-logo').addEventListener('click', () => {
     setHomeTab('rooms');
     $('stage-lobby').scrollTo({ top: 0, behavior: 'smooth' });
   });
@@ -1474,7 +1494,7 @@
 
   function renderDmChat() {
     const thr = state.dmThreads.find((t) => t.thread_id === state.activeDmThreadId);
-    $('dm-chat-head').textContent = thr ? thr.peer_name : 'Выберите диалог или нажмите ✉ у друга';
+    $('dm-chat-head').textContent = thr ? thr.peer_name : 'Выберите диалог или напишите другу';
     $('dm-send-form').classList.toggle('hidden', !thr);
     const list = $('dm-messages-list');
     const msgs = state.dmMessages || [];
@@ -1582,10 +1602,6 @@
     if (!e.target.closest('#room-invite-panel, #btn-room-invite')) {
       $('room-invite-panel').classList.add('hidden');
       $('btn-room-invite').setAttribute('aria-expanded', 'false');
-      $('create-room-popover').classList.add('hidden');
-      $('btn-create-room').setAttribute('aria-expanded', 'false');
-      $('room-settings-panel').classList.add('hidden');
-      $('btn-room-settings').setAttribute('aria-expanded', 'false');
       state.inviteOpen = false;
     }
   });

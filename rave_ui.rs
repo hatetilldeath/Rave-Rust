@@ -245,6 +245,7 @@ fn auth_event(auth: &AuthController) -> (u64, Value) {
             "provider": s.provider,
             "email": s.email,
             "country": s.country,
+            "isAgeVerified": s.is_age_verified,
         })
     });
     let evt = json!({
