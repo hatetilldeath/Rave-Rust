@@ -42,6 +42,7 @@ extern "C" {
     fn gui_open_official(url: *const u16) -> i32;
     fn gui_screen(page: i32);
     fn gui_page() -> i32;
+    fn gui_type_metric(which: i32) -> i32;
     fn gui_focus(id: i32);
     fn gui_ambient_source(path: *const u16, local: i32);
     fn gui_scene_metric(which: i32) -> u64;
@@ -357,6 +358,10 @@ pub fn test_seek_hover(permille: i32) -> u64 {
 }
 pub fn test_volume(percent: i32) -> i32 {
     unsafe { gui_test_volume(percent) }
+}
+
+pub fn type_metric(which: i32) -> i32 {
+    unsafe { gui_type_metric(which) }
 }
 
 pub fn test_motion_mode(value: i32) {

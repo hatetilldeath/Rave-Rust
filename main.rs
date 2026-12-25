@@ -1153,6 +1153,31 @@ fn run() -> Result<(), String> {
             );
             return review_guest(Path::new(&args[2]), Path::new(&args[3]), size);
         }
+        Some("--type-smoke") if args.len() == 3 => {
+            let gui = Gui::new(true)?;
+            let expected = match args[2].to_str() {
+                Some("golos") => 1,
+                Some("fallback") => 0,
+                _ => return Err("Expected golos or fallback".into()),
+            };
+            let actual = gui::type_metric(0);
+            let edit = gui::type_metric(1);
+            let line = gui::type_metric(2);
+            if actual != expected || edit != 1 || !(14..=30).contains(&line) {
+                return Err(format!(
+                    "Typeface probe failed: selected={actual}, edit={edit}, line={line}"
+                ));
+            }
+            for (width, height) in [(730, 520), (1120, 650)] {
+                gui::resize(width, height);
+                gui.screen(1);
+                if gui::type_metric(3) != 1 {
+                    return Err("Visible field padding is not routed to native EDIT".into());
+                }
+            }
+            println!("PASS typography selected={actual} native_edit={edit} line_height={line}; full-field hit routes");
+            return Ok(());
+        }
         Some("--ui-smoke") if args.len() == 3 => return ui_smoke(Path::new(&args[2])),
         Some("--backend-smoke") if args.len() == 2 => return backend_smoke(),
         Some("--chat-smoke") if args.len() == 2 => {
