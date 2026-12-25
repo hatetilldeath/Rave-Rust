@@ -10,6 +10,8 @@ mod invitation;
 mod local_backend;
 mod netlab;
 mod protocol;
+mod presence;
+mod rave_auth;
 mod room;
 mod server;
 mod source;
@@ -303,12 +305,24 @@ struct App {
     controls: HostControls,
     last_chat: Vec<ChatLine>,
     last_members: Vec<Member>,
+    presence: presence::Presence,
+    created_room: bool,
+    room_scope: i32,
     join_draft: String,
     chat_reject: Option<ChatSendError>,
+    auth: rave_auth::AuthController,
+    auth_seq: u64,
+    auth_pending: bool,
+    auth_challenge_url: Option<String>,
 }
 impl App {
     fn new(hidden: bool) -> Result<Self, String> {
-        Ok(Self {
+        let store = if hidden {
+            None
+        } else {
+            rave_auth::default_store_path()
+        };
+        let mut app = Self {
             gui: Gui::new(hidden)?,
             loaded: None,
             loading: None,
@@ -317,9 +331,77 @@ impl App {
             controls: HostControls::default(),
             last_chat: vec![],
             last_members: vec![],
+            presence: presence::Presence::default(),
+            created_room: false,
+            room_scope: 0,
             join_draft: String::new(),
             chat_reject: None,
-        })
+            auth: rave_auth::AuthController::new(store),
+            auth_seq: 0,
+            auth_pending: false,
+            auth_challenge_url: None,
+        };
+        app.sync_auth();
+        Ok(app)
+    }
+    fn sync_auth(&mut self) {
+        let snap = self.auth.snapshot();
+        if snap.seq == self.auth_seq {
+            return;
+        }
+        self.auth_seq = snap.seq;
+        self.auth_pending = matches!(
+            snap.status,
+            rave_auth::AuthStatus::Working(_)
+                | rave_auth::AuthStatus::PendingEmail { .. }
+                | rave_auth::AuthStatus::PendingBrowser { .. }
+        );
+        self.auth_challenge_url = match &snap.status {
+            rave_auth::AuthStatus::Challenge(c) => Some(c.url.clone()),
+            _ => None,
+        };
+        gui::auth_mode(
+            snap.session.is_some(),
+            self.auth_pending,
+            self.auth_challenge_url.is_some(),
+        );
+        let pill = snap
+            .session
+            .as_ref()
+            .map(|s| s.display_label())
+            .unwrap_or_else(|| "Войти в Rave".into());
+        self.gui.write(AUTH_OPEN, pill);
+        if let Some(s) = &snap.session {
+            let info = format!(
+                "Пользователь: {}\nHandle: {}\nUser ID: {}\nПровайдер: {}\nEmail: {}\nСтрана: {}",
+                s.name,
+                s.handle.as_deref().unwrap_or("—"),
+                s.user_id
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|| "—".into()),
+                s.provider,
+                s.email.as_deref().unwrap_or("—"),
+                s.country.as_deref().unwrap_or("—"),
+            );
+            self.gui.write(AUTH_INFO, info);
+            let current_name = self.gui.read(NAME).to_string_lossy().into_owned();
+            if current_name.trim().is_empty() || current_name.trim() == "Гость" {
+                let candidate: String = s
+                    .display_label()
+                    .trim_start_matches('@')
+                    .chars()
+                    .take(24)
+                    .collect();
+                if text_ok(&candidate, 24) {
+                    self.gui.write(NAME, candidate);
+                }
+            }
+        } else {
+            self.gui.write(AUTH_INFO, "");
+        }
+        if gui::page() == 4 {
+            self.status(&snap.notice);
+        }
     }
     fn status(&self, x: impl AsRef<OsStr>) {
         self.gui.write(STATUS, x);
@@ -344,6 +426,11 @@ impl App {
         self.gui.write(MESSAGE, "");
         self.last_chat.clear();
         self.last_members.clear();
+        self.presence = presence::Presence::default();
+        self.created_room = false;
+        self.room_scope = 0;
+        self.gui.write(ACTIVITY, "");
+        gui::room_context(0, false);
         self.gui.write(MEMBERS, "");
         self.gui.chat_update("", "");
         self.loaded = None;
@@ -456,6 +543,17 @@ impl App {
             }
             _ => unreachable!(),
         };
+        self.created_room = matches!(action, Action::Create);
+        self.presence = presence::Presence::new(self.created_room);
+        self.room_scope = Invite::parse(self.gui.read(INVITE).to_string_lossy().trim())
+            .map(|invite| match invite.addr.ip() {
+                ip if ip.is_loopback() => 1,
+                std::net::IpAddr::V4(ip) if ip.is_private() || ip.is_link_local() => 2,
+                std::net::IpAddr::V6(ip) if ip.is_unique_local() || ip.is_unicast_link_local() => 2,
+                _ => 0,
+            })
+            .unwrap_or(0);
+        self.gui.write(ACTIVITY, "");
         self.session = Some(Box::new(session));
         self.sync = Syncer::new();
         self.controls = HostControls::default();
@@ -707,11 +805,48 @@ impl App {
                 // Never auto-replay terminal text or claim its delivery.
                 self.copy_unconfirmed_with(|text| self.gui.copy_text(text));
             }
+            AUTH_OPEN => {
+                self.gui.screen(4);
+                let snap = self.auth.snapshot();
+                self.status(snap.notice);
+            }
+            AUTH_EMAIL_BTN => {
+                let email = self.gui.read(AUTH_EMAIL).to_string_lossy().into_owned();
+                self.auth.start_email_login(&email)?;
+                self.sync_auth();
+            }
+            AUTH_GOOGLE_BTN => {
+                self.auth.start_browser_login("google", gui::open_official)?;
+                self.sync_auth();
+            }
+            AUTH_FB_BTN => {
+                self.auth.start_browser_login("facebook", gui::open_official)?;
+                self.sync_auth();
+            }
+            AUTH_CANCEL_FLOW => {
+                self.auth.cancel_pending();
+                self.sync_auth();
+            }
+            AUTH_CHALLENGE_BTN => {
+                if let Some(url) = &self.auth_challenge_url {
+                    gui::open_official(url)?;
+                    self.status("Открыта ссылка проверки. Пройдите её в браузере и нажмите «Проверить сессию».");
+                }
+            }
+            AUTH_CHECK_BTN => {
+                self.auth.verify_saved_in_background();
+                self.sync_auth();
+            }
+            AUTH_LOGOUT_BTN => {
+                self.auth.logout();
+                self.sync_auth();
+            }
             _ => {}
         }
         Ok(())
     }
     fn tick(&mut self) -> Result<(), String> {
+        self.sync_auth();
         if self.loading.is_some() {
             if let Err(e) = self.load_tick() {
                 self.loading = None;
@@ -766,6 +901,15 @@ impl App {
                 }
             }
             let now = Instant::now();
+            if self.presence.update(&v, connected, now) {
+                self.gui.write(ACTIVITY, self.presence.latest());
+            }
+            // Create returns a known guest link. A joined host credential must
+            // not be exposed as a shareable guest invitation.
+            gui::room_context(
+                self.room_scope,
+                active && (self.created_room || v.role == Some(RoomRole::Viewer)),
+            );
             if let Some((_, desired_play)) = self.controls.display(&v, connected, now) {
                 authority = true;
                 display_playing = Some(desired_play);
@@ -876,7 +1020,7 @@ impl App {
                 self.status(e);
             }
             self.gui
-                .wait(if self.session.is_some() || self.loading.is_some() {
+                .wait(if self.session.is_some() || self.loading.is_some() || self.auth_pending {
                     45
                 } else {
                     180
@@ -1473,6 +1617,27 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
     }
     app.command(CANCEL)?;
     println!("PASS join-first empty/invalid/official/own routing, draft, explicit fake handoff");
+    if !gui::shown(AUTH_OPEN) {
+        return Err("Home screen must show native Rave account button".into());
+    }
+    gui::click(AUTH_OPEN);
+    if app.gui.pump() != AUTH_OPEN {
+        return Err("Auth screen button event failed".into());
+    }
+    app.command(AUTH_OPEN)?;
+    if gui::page() != 4
+        || !gui::shown(AUTH_EMAIL)
+        || !gui::shown(AUTH_EMAIL_BTN)
+        || !gui::shown(AUTH_GOOGLE_BTN)
+        || !gui::shown(AUTH_FB_BTN)
+    {
+        return Err("Native Rave auth screen controls missing".into());
+    }
+    app.command(CANCEL)?;
+    if gui::page() != 0 {
+        return Err("Auth screen Cancel did not return home".into());
+    }
+    println!("PASS native Rave login UI navigation");
     gui::click(HOME_SAMPLE);
     let e = app.gui.pump();
     if e != HOME_SAMPLE {

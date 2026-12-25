@@ -11,7 +11,8 @@ cl /nologo /MD /O2 /EHsc /utf-8 /std:c++17 /c native.cpp /Fonative.obj || exit /
 cl /nologo /MD /O2 /EHsc /utf-8 /std:c++17 /c media.cpp /Fomedia.obj || exit /b 1
 cl /nologo /MD /O2 /EHsc /utf-8 /std:c++17 /c identity.cpp /Foidentity.obj || exit /b 1
 cl /nologo /MD /O2 /EHsc /utf-8 /std:c++17 /c lan.cpp /Folan.obj || exit /b 1
-lib /nologo /OUT:adapter.lib native.obj media.obj identity.obj lan.obj || exit /b 1
+cl /nologo /MD /O2 /EHsc /utf-8 /std:c++17 /c http_win.cpp /Fohttp_win.obj || exit /b 1
+lib /nologo /OUT:adapter.lib native.obj media.obj identity.obj lan.obj http_win.obj || exit /b 1
 cargo build --release --offline || exit /b 1
 cargo test --release --offline || exit /b 1
 copy /Y "target\release\Rave-Rust.exe" "Rave-Rust.exe" >nul || exit /b 1

@@ -20,6 +20,7 @@ pub const CHAT_VIS: i32 = 142;
 pub const HOME_DROP: i32 = 145;
 pub const INVITE_CHANGED: i32 = 141;
 pub const RECENT: i32 = 20;
+pub const ACTIVITY: i32 = 21;
 pub const LEAVE: i32 = 104;
 pub const COPY: i32 = 105;
 pub const PLAY: i32 = 106;
@@ -37,6 +38,16 @@ pub const CANCEL: i32 = 125;
 pub const ADVANCED: i32 = 124;
 pub const CHAT_TAB: i32 = 140;
 pub const MEMBER_TOGGLE: i32 = 126;
+pub const AUTH_EMAIL: i32 = 22;
+pub const AUTH_INFO: i32 = 23;
+pub const AUTH_OPEN: i32 = 146;
+pub const AUTH_EMAIL_BTN: i32 = 147;
+pub const AUTH_GOOGLE_BTN: i32 = 148;
+pub const AUTH_FB_BTN: i32 = 149;
+pub const AUTH_CHALLENGE_BTN: i32 = 150;
+pub const AUTH_CANCEL_FLOW: i32 = 151;
+pub const AUTH_LOGOUT_BTN: i32 = 152;
+pub const AUTH_CHECK_BTN: i32 = 153;
 extern "C" {
     fn gui_open(hidden: i32) -> i32;
     fn gui_open_official(url: *const u16) -> i32;
@@ -52,6 +63,8 @@ extern "C" {
     fn gui_clear_send_draft(revision: u64);
     fn gui_join_mode(mode: i32);
     fn gui_room_status(kind: i32);
+    fn gui_room_context(scope: i32, share: i32);
+    fn gui_auth_mode(signed_in: i32, pending: i32, challenge: i32);
     fn gui_chat_update(display: *const u16, data: *const u16);
     fn gui_chat_feedback(text: *const u16, recover: i32);
     fn gui_copy_text(text: *const u16) -> i32;
@@ -337,8 +350,14 @@ pub fn page() -> i32 {
 pub fn join_mode(kind: crate::invitation::Kind) {
     unsafe { gui_join_mode(kind as i32) }
 }
+pub fn room_context(scope: i32, share: bool) {
+    unsafe { gui_room_context(scope, share.into()) }
+}
 pub fn room_status(kind: i32) {
     unsafe { gui_room_status(kind) }
+}
+pub fn auth_mode(signed_in: bool, pending: bool, challenge: bool) {
+    unsafe { gui_auth_mode(signed_in as i32, pending as i32, challenge as i32) }
 }
 pub fn resize(w: i32, h: i32) {
     unsafe { gui_resize(w, h) }

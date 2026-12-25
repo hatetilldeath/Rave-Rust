@@ -27,15 +27,14 @@ struct Result{Pixels light{};uint32_t average=0,top=0,bottom=0;bool valid=false;
 inline Result make(const Pixels& source){
  Frame a{};float maxY=0;
  for(int i=0;i<N;i++){a[i]=unpack(source[i]);maxY=std::max(maxY,luma(a[i]));}
- if(maxY<.006f)return {};
+ if(maxY<.006f){Result o{};o.light.fill(0x1B1D23);o.average=o.top=o.bottom=0x1B1D23;o.valid=true;return o;}
  blur(a,2);blur(a,3);blur(a,3);
- Result o{};V avg{},upper{},lower{},base=unpack(0x30252A);
+ Result o{};V avg{},upper{},lower{},base=unpack(0x1B1D23);
  for(int i=0;i<N;i++){
-  V c=a[i];float y=luma(c),t=.023f+.166f*(1.f-std::exp(-3.6f*y));
-  c=mix({y,y,y},c,.68f);c=y<.008f?base:mul(c,t/std::max(y,.012f));
-  c=mix(c,base,.10f);
-  float shade=1.f-.20f*((i/W)/(float)(H-1));c=mul(c,shade);
-  float l=luma(c);if(l>.15f)c=mul(c,.15f/l);
+  V c=a[i];float y=luma(c),t=.026f+.128f*(1.f-std::exp(-3.6f*y));
+  c=mix({y,y,y},c,.88f);c=y<.008f?base:mul(c,t/std::max(y,.012f));
+  c=mix(c,base,.08f);
+  float l=luma(c);if(l>.105f)c=mul(c,.105f/l);
   avg=add(avg,c);if(i/W<9)upper=add(upper,c);if(i/W>=18)lower=add(lower,c);o.light[i]=pack(c);
  }
  o.average=pack(mul(avg,1.f/N));o.top=pack(mul(upper,1.f/(W*9)));o.bottom=pack(mul(lower,1.f/(W*9)));o.valid=true;return o;
