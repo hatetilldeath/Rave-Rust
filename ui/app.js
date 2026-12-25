@@ -1292,7 +1292,7 @@
     });
   }, 500);
   setInterval(() => {
-    if (state.auth?.signedIn && !state.room?.active && !document.hidden && !state.loadingMeshes && !state.serverSearchActive) {
+    if (state.auth?.signedIn && !state.room?.active && !document.hidden && !state.loadingMeshes && !state.loadingMore && !state.serverSearchActive && state.sections.public.length <= 24) {
       requestAllMeshes(true);
     }
   }, 45_000);

@@ -535,6 +535,84 @@ pub struct RaveApi {
     auth: Arc<RaveAuthClient>,
 }
 
+pub fn extract_paging_cursor(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        if let Ok(parsed) = url::Url::parse(trimmed) {
+            if let Some((_, c)) = parsed.query_pairs().find(|(k, _)| k == "cursor") {
+                let c = c.trim();
+                if !c.is_empty() {
+                    return Some(c.to_owned());
+                }
+            }
+            let p = parsed.path().trim_start_matches('/');
+            if p.starts_with("meshes/") {
+                return Some(match parsed.query() {
+                    Some(q) if !q.is_empty() => format!("{p}?{q}"),
+                    _ => p.to_owned(),
+                });
+            }
+        }
+        return None;
+    }
+    let no_slash = trimmed.trim_start_matches('/');
+    if no_slash.starts_with("meshes/") {
+        if let Ok(parsed) = url::Url::parse(&format!("https://rave.local/{no_slash}")) {
+            if let Some((_, c)) = parsed.query_pairs().find(|(k, _)| k == "cursor") {
+                let c = c.trim();
+                if !c.is_empty() {
+                    return Some(c.to_owned());
+                }
+            }
+        }
+        return Some(no_slash.to_owned());
+    }
+    Some(trimmed.to_owned())
+}
+
+pub fn list_meshes_page_path(
+    device_id: &str,
+    kind: MeshListKind,
+    limit: usize,
+    cursor: Option<&str>,
+) -> String {
+    if let Some(raw) = cursor.map(str::trim).filter(|s| !s.is_empty()) {
+        let no_slash = raw.trim_start_matches('/');
+        if no_slash.starts_with("meshes/") {
+            return no_slash.to_owned();
+        }
+        if raw.starts_with("http://") || raw.starts_with("https://") {
+            if let Ok(parsed) = url::Url::parse(raw) {
+                let p = parsed.path().trim_start_matches('/');
+                if p.starts_with("meshes/") {
+                    return match parsed.query() {
+                        Some(q) if !q.is_empty() => format!("{p}?{q}"),
+                        _ => p.to_owned(),
+                    };
+                }
+            }
+        }
+    }
+    let dev = url::form_urlencoded::byte_serialize(device_id.as_bytes()).collect::<String>();
+    let mut path = format!(
+        "meshes/self?deviceId={dev}&public={}&friends={}&local={}&invited={}&limit={}&lang=en",
+        kind == MeshListKind::Public,
+        kind == MeshListKind::Friends,
+        kind == MeshListKind::Local,
+        kind == MeshListKind::Invited,
+        limit.clamp(1, 50)
+    );
+    if let Some(c) = cursor.map(str::trim).filter(|s| !s.is_empty()) {
+        let enc: String = url::form_urlencoded::byte_serialize(c.as_bytes()).collect();
+        path.push_str("&cursor=");
+        path.push_str(&enc);
+    }
+    path
+}
+
 impl RaveApi {
     pub fn new(auth: Arc<RaveAuthClient>) -> Self {
         Self { auth }
@@ -561,21 +639,13 @@ impl RaveApi {
         limit: usize,
         cursor: Option<&str>,
     ) -> Result<(Vec<MeshSummary>, Option<String>), String> {
-        let dev = url::form_urlencoded::byte_serialize(session.device_id.as_bytes())
-            .collect::<String>();
-        let mut path = format!(
-            "meshes/self?deviceId={dev}&public={}&friends={}&local={}&invited={}&limit={}&lang=en",
-            kind == MeshListKind::Public,
-            kind == MeshListKind::Friends,
-            kind == MeshListKind::Local,
-            kind == MeshListKind::Invited,
-            limit.clamp(1, 50)
+        let normalized = cursor.and_then(extract_paging_cursor);
+        let path = list_meshes_page_path(
+            &session.device_id,
+            kind,
+            limit,
+            normalized.as_deref(),
         );
-        if let Some(c) = cursor.filter(|s| !s.trim().is_empty()) {
-            let enc: String = url::form_urlencoded::byte_serialize(c.as_bytes()).collect();
-            path.push_str("&cursor=");
-            path.push_str(&enc);
-        }
         let resp = self
             .auth
             .gatekeeper_request("GET", &path, Some(session.bearer_token()), None, 15_000)
@@ -590,9 +660,8 @@ impl RaveApi {
         let next = json
             .pointer("/paging/next")
             .and_then(|x| x.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
+            .and_then(extract_paging_cursor)
+            .filter(|n| normalized.as_deref() != Some(n.as_str()));
         Ok((items, next))
     }
 
@@ -1307,6 +1376,29 @@ mod tests {
         );
         assert_eq!(parse_mesh_id("https://rave.watch/abc123"), None);
         assert_eq!(parse_mesh_id("not-a-uuid"), None);
+    }
+
+    #[test]
+    fn parses_paging_next_url_and_raw_cursor() {
+        let full = "https://api.red.wemesh.ca/meshes/self?deviceId=dev1&public=true&limit=24&cursor=abc%2B123%3D";
+        assert_eq!(extract_paging_cursor(full).as_deref(), Some("abc+123="));
+
+        let rel = "/meshes/self?public=true&limit=24&cursor=tok_99";
+        assert_eq!(extract_paging_cursor(rel).as_deref(), Some("tok_99"));
+
+        let no_cursor = "https://api.red.wemesh.ca/meshes/self?public=true&offset=24";
+        assert_eq!(
+            extract_paging_cursor(no_cursor).as_deref(),
+            Some("meshes/self?public=true&offset=24")
+        );
+
+        assert_eq!(extract_paging_cursor("raw_cur"), Some("raw_cur".into()));
+        let built = list_meshes_page_path("dev1", MeshListKind::Public, 24, Some("abc+123="));
+        assert!(built.contains("cursor=abc%2B123%3D"));
+        assert!(!built.contains("https%3A"));
+
+        let passthrough = list_meshes_page_path("dev1", MeshListKind::Public, 24, Some("meshes/self?public=true&offset=24"));
+        assert_eq!(passthrough, "meshes/self?public=true&offset=24");
     }
 
     #[test]
