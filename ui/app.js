@@ -79,6 +79,9 @@
 
   const CROWN_SVG = `<svg class="crown" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 12l1-7 3.5 3L8 3.5 9.5 8 13 5l1 7H2z" fill="#ffc936" stroke="#18151f" stroke-width="0.9" stroke-linejoin="round"/></svg>`;
   const CHEVRON_SVG = `<svg class="section-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const ICO_MAIL = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="15" height="11" rx="2"/><path d="M3 5.5l7 5 7-5"/></svg>';
+  const ICO_CLOSE = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>';
+  const ICO_CROWN_SM = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 14.5l1.2-8 4 3.5L10 5l1.8 5 4-3.5 1.2 8H3z"/></svg>';
   const ICON_PLAY = '<path d="M6.5 4.5l10 5.5-10 5.5z" fill="currentColor"/>';
   const ICON_PAUSE = '<rect x="5.5" y="4.5" width="3.5" height="11" rx="1" fill="currentColor"/><rect x="11" y="4.5" width="3.5" height="11" rx="1" fill="currentColor"/>';
 
@@ -224,17 +227,19 @@
     toastTimer = setTimeout(() => el.classList.add('hidden'), 3200);
   }
 
-  function setAmbient(rawUrl) {
+  function setAmbient(rawUrl, lobbyMode = false) {
     const safe = safeHttpUrl(rawUrl) || '';
-    if (safe === state.lastAmbient) return;
-    state.lastAmbient = safe;
+    const key = `${lobbyMode ? 'L' : 'R'}|${safe}`;
+    if (key === state.lastAmbient) return;
+    state.lastAmbient = key;
     const el = $('ambient');
     if (safe) {
       el.style.backgroundImage = `url("${safe}")`;
-      el.classList.add('has-thumb');
+      el.classList.toggle('has-thumb', !lobbyMode);
+      el.classList.toggle('lobby-tint', lobbyMode);
     } else {
       el.style.backgroundImage = '';
-      el.classList.remove('has-thumb');
+      el.classList.remove('has-thumb', 'lobby-tint');
     }
   }
 
@@ -305,7 +310,8 @@
     const dur = m.video_duration_s || 0;
     const elapsed = playing && state.loadedAt > 0 ? (Date.now() - state.loadedAt) / 1000 : 0;
     const pos = Math.min(dur || (m.position_s || 0) + elapsed, Math.max(0, (m.position_s || 0) + elapsed));
-    const ratio = dur > 0 ? Math.max(0, Math.min(1, pos / dur)) : (playing ? 0.35 : 0);
+    const ratio = dur > 0 ? Math.max(0, Math.min(1, pos / dur)) : 0;
+    const hideBar = ratio < 0.015;
     const allUsers = m.users || [];
     const showMax = allUsers.length === 5 ? 5 : 4;
     const visible = allUsers.slice(0, showMax);
@@ -315,6 +321,21 @@
       ? `<img class="card-thumb" src="${esc(safeThumb)}" alt="" loading="lazy" decoding="async" />`
       : `<div class="card-thumb-fallback">▶</div>`;
     const provHtml = providerBadgeHtml(m.video_provider, m.is_live);
+    const metaBits = [];
+    if (m.video_author) metaBits.push(m.video_author);
+    else if (m.is_live) metaBits.push('LIVE');
+    else if (m.video_provider) {
+      const pv = String(m.video_provider).toLowerCase();
+      metaBits.push(pv === 'vk' || pv.includes('vkvideo') ? 'VK Видео'
+        : pv.includes('youtube') ? 'YouTube'
+        : pv.includes('soundcloud') ? 'SoundCloud'
+        : pv.includes('rutube') ? 'Rutube'
+        : pv.includes('netflix') ? 'Netflix'
+        : pv.includes('twitch') ? 'Twitch'
+        : pv.includes('vimeo') ? 'Vimeo'
+        : m.video_provider.charAt(0).toUpperCase() + m.video_provider.slice(1));
+    }
+    if (allUsers.length > 0) metaBits.push(`${allUsers.length} смотрят`);
     const avatarsHtml = visible.map((u) => {
       const safeAv = safeHttpUrl(u.avatar);
       const letter = esc((u.name || '?').replace(/^@/, '').slice(0, 1).toUpperCase() || '?');
@@ -334,9 +355,10 @@
         <div class="card-right">
           <div class="card-title-box">
             <div class="card-title">${esc(title)}</div>
+            ${metaBits.length ? `<div class="card-meta-line">${esc(metaBits.join(' · '))}</div>` : ''}
           </div>
           <div class="card-avatars-row">${avatarsHtml}</div>
-          <div class="card-progress-wrap ${playing ? '' : 'paused'}">
+          <div class="card-progress-wrap ${playing ? '' : 'paused'}${hideBar ? ' empty' : ''}">
             <div class="card-progress-fill" style="--progress:${ratio.toFixed(3)}"></div>
           </div>
         </div>
@@ -622,7 +644,7 @@
           </div>
           <div class="friend-req-actions">
             <button type="button" class="friend-act-btn accept" data-friend-act="accept" data-uid="${esc(f.id)}">Принять</button>
-            <button type="button" class="friend-act-btn" data-friend-act="decline" data-uid="${esc(f.id)}" title="Отклонить" aria-label="Отклонить заявку">✕</button>
+            <button type="button" class="friend-icon-btn danger" data-friend-act="decline" data-uid="${esc(f.id)}" title="Отклонить" aria-label="Отклонить заявку">${ICO_CLOSE}</button>
           </div>
         </div>
       `;
@@ -695,8 +717,8 @@
           </div>
           ${badge}
           <div class="friend-card-actions">
-            <button type="button" class="friend-icon-btn" data-dm-uid="${esc(f.id)}" title="Написать сообщение" aria-label="Написать сообщение">✉</button>
-            <button type="button" class="friend-icon-btn danger" data-unfriend-uid="${esc(f.id)}" title="Удалить из друзей" aria-label="Удалить из друзей">✕</button>
+            <button type="button" class="friend-icon-btn" data-dm-uid="${esc(f.id)}" title="Написать сообщение" aria-label="Написать сообщение">${ICO_MAIL}</button>
+            <button type="button" class="friend-icon-btn danger" data-unfriend-uid="${esc(f.id)}" title="Удалить из друзей" aria-label="Удалить из друзей">${ICO_CLOSE}</button>
           </div>
         </div>
       `;
@@ -737,11 +759,12 @@
       $('btn-chat-unseen').classList.add('hidden');
       $('video-stage').innerHTML = '';
       $('room-chat-list').innerHTML = '';
-      setAmbient('');
+      const firstThumb = (state.sections.friends[0] || state.sections.public[0] || {}).video_thumbnail || '';
+      setAmbient(firstThumb, true);
       return;
     }
 
-    setAmbient(r.videoThumbnail || '');
+    setAmbient(r.videoThumbnail || '', false);
     $('room-nav-title').textContent = r.videoTitle || `Комната ${(r.meshId || '').slice(0, 8)}`;
     const pill = $('room-nav-pill');
     pill.textContent = r.status || '—';
@@ -800,8 +823,8 @@
         const canMod = isHost && Number(u.id) !== Number(myUid);
         const modHtml = canMod
           ? `<div class="member-actions">
-               <button type="button" class="friend-icon-btn" data-promote-uid="${esc(u.id)}" title="Передать лидерство" aria-label="Передать лидерство">👑</button>
-               <button type="button" class="friend-icon-btn danger" data-kick-uid="${esc(u.id)}" title="Исключить" aria-label="Исключить из комнаты">✕</button>
+               <button type="button" class="friend-icon-btn" data-promote-uid="${esc(u.id)}" title="Передать лидерство" aria-label="Передать лидерство">${ICO_CROWN_SM}</button>
+               <button type="button" class="friend-icon-btn danger" data-kick-uid="${esc(u.id)}" title="Исключить" aria-label="Исключить из комнаты">${ICO_CLOSE}</button>
              </div>`
           : (u.host ? '<span class="member-role">Лидер</span>' : '');
         return `
@@ -934,6 +957,10 @@
       state.meshError = evt.error || null;
       updateFriendsBadge();
       renderLobby();
+      if (!state.room?.active) {
+        const firstThumb = (state.sections.friends[0] || state.sections.public[0] || {}).video_thumbnail || '';
+        setAmbient(firstThumb, true);
+      }
       if (state.homeTab === 'friends') renderFriends();
     } else if (evt.type === 'friends') {
       state.friendsLoading = false;
@@ -1434,7 +1461,7 @@
       if (!unfBtn.classList.contains('armed')) {
         unfBtn.classList.add('armed');
         unfBtn.textContent = 'Удалить?';
-        setTimeout(() => { unfBtn.classList.remove('armed'); unfBtn.textContent = '✕'; }, 3500);
+        setTimeout(() => { unfBtn.classList.remove('armed'); unfBtn.innerHTML = ICO_CLOSE; }, 3500);
         return;
       }
       send({ cmd: 'unfriend', userId: Number(unfBtn.dataset.unfriendUid) });

@@ -32,7 +32,11 @@
     </button>
 
     <div class="login-center">
-      <div class="login-logo">rave</div>
+      <div class="login-logo" aria-label="rave">
+        <svg viewBox="0 0 180 56" class="rave-wordmark rave-wordmark-lg" aria-hidden="true">
+          <text x="90" y="45" text-anchor="middle" fill="#ffffff" font-family="'Segoe UI Variable Display','Segoe UI',system-ui,sans-serif" font-weight="800" font-size="54" letter-spacing="-3.2">rave</text>
+        </svg>
+      </div>
       <div class="login-heading">смотрите видео вместе с друзьями</div>
 
       <div id="login-providers" class="login-providers">
@@ -115,7 +119,11 @@
           </svg>
         </button>
         <div class="nav-spacer"></div>
-        <div class="nav-logo-center" aria-hidden="true">rave</div>
+        <div class="nav-logo-center" aria-label="rave">
+          <svg viewBox="0 0 112 36" class="rave-wordmark" aria-hidden="true">
+            <text x="56" y="28" text-anchor="middle" fill="#ffffff" font-family="'Segoe UI Variable Display','Segoe UI',system-ui,sans-serif" font-weight="800" font-size="33" letter-spacing="-2.1">rave</text>
+          </svg>
+        </div>
         <div class="nav-spacer"></div>
         <button id="btn-nav-settings" class="nav-icon no-drag" title="Настройки и аккаунт" aria-label="Настройки и аккаунт">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
@@ -241,7 +249,7 @@
             <div id="dm-threads-empty" class="invite-empty hidden">Диалогов пока нет</div>
           </div>
           <div class="dm-chat-col">
-            <div id="dm-chat-head" class="dm-chat-head">Выберите диалог или нажмите ✉ у друга</div>
+            <div id="dm-chat-head" class="dm-chat-head">Выберите диалог или напишите другу</div>
             <div id="dm-messages-scroll" class="dm-messages-scroll">
               <div id="dm-messages-list" class="dm-messages-list"></div>
               <div id="dm-messages-empty" class="invite-empty hidden">Сообщений пока нет</div>
