@@ -10,6 +10,13 @@
 
   const state = {
     auth: null,
+    homeTab: 'rooms',
+    friends: [],
+    friendRequests: [],
+    friendsError: null,
+    friendsLoading: false,
+    friendsFilter: '',
+    inviteOpen: false,
     meshReqId: 0,
     sections: { invited: [], friends: [], local: [], public: [] },
     publicCursor: null,
@@ -500,11 +507,162 @@
     $('player-overlay').classList.toggle('pinned', !play);
   }
 
+  function setHomeTab(tab) {
+    state.homeTab = tab;
+    const isFriends = tab === 'friends';
+    const inRoom = !!state.room?.active;
+    $('stage-lobby').classList.toggle('hidden', inRoom || isFriends);
+    $('stage-friends').classList.toggle('hidden', inRoom || !isFriends);
+    $('btn-nav-rooms').classList.toggle('selected', !isFriends);
+    $('btn-nav-rooms').setAttribute('aria-pressed', !isFriends ? 'true' : 'false');
+    $('btn-nav-friends').classList.toggle('selected', isFriends);
+    $('btn-nav-friends').setAttribute('aria-pressed', isFriends ? 'true' : 'false');
+    if (isFriends && !state.friendsLoading) {
+      requestFriends();
+    }
+  }
+
+  function requestFriends() {
+    state.friendsLoading = true;
+    state.friendsError = null;
+    $('btn-friends-refresh').classList.add('spin');
+    send({ cmd: 'list_friends' });
+  }
+
+  function findActiveMeshForUser(userId) {
+    for (const k of ['invited', 'friends', 'local', 'public']) {
+      for (const m of (state.sections[k] || [])) {
+        if ((m.users || []).some((u) => Number(u.user_id) === Number(userId))) {
+          return m;
+        }
+      }
+    }
+    return null;
+  }
+
+  function updateFriendsBadge() {
+    const fBadge = $('nav-friends-badge');
+    if (!fBadge) return;
+    const total = (state.sections.friends || []).length + state.friendRequests.length;
+    fBadge.textContent = String(total);
+    fBadge.classList.toggle('hidden', total === 0);
+  }
+
+  function renderInvitePanel() {
+    const listEl = $('room-invite-list');
+    const emptyEl = $('room-invite-empty');
+    if (!listEl || !emptyEl) return;
+    const items = state.friends;
+    emptyEl.classList.toggle('hidden', items.length > 0 || state.friendsLoading);
+    if (items.length === 0 && state.friendsLoading) {
+      listEl.innerHTML = '<div class="invite-empty">Загрузка…</div>';
+      return;
+    }
+    listEl.innerHTML = items.map((f) => {
+      const dotCls = f.in_rave ? 'in-rave' : (f.is_online ? 'online' : '');
+      const sub = f.in_rave ? 'В комнате' : (f.is_online ? 'Онлайн' : (f.handle ? `@${f.handle.replace(/^@/, '')}` : 'Оффлайн'));
+      return `
+        <div class="invite-row">
+          <div class="friend-av-wrap">
+            ${avatarHtml(f.name, f.avatar, 'avatar-sm', false)}
+            <span class="friend-dot ${dotCls}"></span>
+          </div>
+          <div class="friend-meta">
+            <div class="friend-name">${esc(f.name)}</div>
+            <div class="friend-sub">${esc(sub)}</div>
+          </div>
+          <button type="button" class="invite-btn" data-invite-uid="${esc(f.id)}">Позвать</button>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function renderFriends() {
+    $('btn-friends-refresh').classList.remove('spin');
+    const errEl = $('friends-error');
+    if (state.friendsError) {
+      errEl.textContent = state.friendsError;
+      errEl.classList.remove('hidden');
+    } else {
+      errEl.classList.add('hidden');
+    }
+
+    // Incoming friend requests
+    const reqSec = $('friends-requests-section');
+    const reqs = state.friendRequests || [];
+    reqSec.classList.toggle('hidden', reqs.length === 0);
+    $('friends-requests-count').textContent = String(reqs.length);
+    $('friends-requests-list').innerHTML = reqs.map((f) => {
+      const sub = f.handle ? `@${f.handle.replace(/^@/, '')}` : (f.country ? f.country.toUpperCase() : 'Хочет добавить вас');
+      return `
+        <div class="friend-card" data-req-uid="${esc(f.id)}">
+          <div class="friend-av-wrap">
+            ${avatarHtml(f.name, f.avatar, 'avatar-md', false)}
+          </div>
+          <div class="friend-meta">
+            <div class="friend-name">${esc(f.name)}</div>
+            <div class="friend-sub">${esc(sub)}</div>
+          </div>
+          <div class="friend-req-actions">
+            <button type="button" class="friend-act-btn accept" data-friend-act="accept" data-uid="${esc(f.id)}">Принять</button>
+            <button type="button" class="friend-act-btn" data-friend-act="decline" data-uid="${esc(f.id)}" title="Отклонить" aria-label="Отклонить заявку">✕</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const q = state.friendsFilter.trim().toLowerCase();
+    const list = state.friends.filter((f) => {
+      if (!q) return true;
+      return (f.name || '').toLowerCase().includes(q)
+        || (f.handle || '').toLowerCase().includes(q)
+        || (f.country || '').toLowerCase().includes(q);
+    });
+    const onlineCount = list.filter((f) => f.is_online || f.in_rave).length;
+    $('friends-count').textContent = onlineCount > 0 ? `${list.length} · ${onlineCount} онлайн` : String(list.length);
+    const root = $('friends-list');
+    $('friends-empty').classList.toggle('hidden', list.length > 0 || state.friendsLoading);
+    root.innerHTML = list.map((f) => {
+      const activeMesh = findActiveMeshForUser(f.id);
+      const joinable = !!activeMesh;
+      const dotCls = (f.in_rave || joinable) ? 'in-rave' : (f.is_online ? 'online' : '');
+      const statusText = (f.in_rave || joinable) ? 'В комнате' : (f.is_online ? 'Онлайн' : 'Оффлайн');
+      const subBits = [];
+      if (joinable && activeMesh.video_title) {
+        subBits.push(activeMesh.video_title);
+      } else {
+        if (f.handle) subBits.push(`@${f.handle.replace(/^@/, '')}`);
+        if (f.country) subBits.push(f.country.toUpperCase());
+      }
+      const badge = joinable
+        ? `<span class="friend-badge join">Смотреть →</span>`
+        : (f.in_rave
+          ? `<span class="friend-badge">В Rave</span>`
+          : (f.is_online ? `<span class="friend-badge online">Онлайн</span>` : ''));
+      return `
+        <div class="friend-card${joinable ? ' joinable' : ''}"${joinable ? ` role="button" tabindex="0" data-mesh-id="${esc(activeMesh.id)}"` : ''} data-fid="${esc(f.id)}">
+          <div class="friend-av-wrap">
+            ${avatarHtml(f.name, f.avatar, 'avatar-md', false)}
+            <span class="friend-dot ${dotCls}" title="${statusText}"></span>
+          </div>
+          <div class="friend-meta">
+            <div class="friend-name">${esc(f.name)}</div>
+            <div class="friend-sub">${esc(subBits.join(' · ') || statusText)}</div>
+          </div>
+          ${badge}
+        </div>
+      `;
+    }).join('');
+    updateFriendsBadge();
+    if (state.inviteOpen) renderInvitePanel();
+  }
+
   function renderRoom(r) {
     state.room = r;
     const active = !!r && !!r.active;
     hideTooltip();
-    $('stage-lobby').classList.toggle('hidden', active);
+    $('stage-lobby').classList.toggle('hidden', active || state.homeTab === 'friends');
+    $('stage-friends').classList.toggle('hidden', active || state.homeTab !== 'friends');
     $('stage-room').classList.toggle('hidden', !active);
     $('nav-home-row').classList.toggle('hidden', active);
     $('nav-room-row').classList.toggle('hidden', !active);
@@ -521,6 +679,9 @@
       state.unseenCount = 0;
       renderTyping([]);
       $('emoji-popover').classList.add('hidden');
+      $('room-invite-panel').classList.add('hidden');
+      $('btn-room-invite').setAttribute('aria-expanded', 'false');
+      state.inviteOpen = false;
       $('btn-chat-unseen').classList.add('hidden');
       $('video-stage').innerHTML = '';
       $('room-chat-list').innerHTML = '';
@@ -708,13 +869,17 @@
       }
       state.publicCursor = evt.publicCursor || null;
       state.meshError = evt.error || null;
-      const friendsCount = (state.sections.friends || []).length;
-      const fBadge = $('nav-friends-badge');
-      if (fBadge) {
-        fBadge.textContent = String(friendsCount);
-        fBadge.classList.toggle('hidden', friendsCount === 0);
-      }
+      updateFriendsBadge();
       renderLobby();
+      if (state.homeTab === 'friends') renderFriends();
+    } else if (evt.type === 'friends') {
+      state.friendsLoading = false;
+      state.friends = evt.items || [];
+      state.friendRequests = evt.requests || [];
+      state.friendsError = evt.error || null;
+      renderFriends();
+    } else if (evt.type === 'friendsRefresh') {
+      requestFriends();
     } else if (evt.type === 'room') {
       renderRoom(evt);
     } else if (evt.type === 'roomTime') {
@@ -847,6 +1012,9 @@
       $('emoji-popover').classList.add('hidden');
       $('popover-profile').classList.add('hidden');
       $('btn-profile').setAttribute('aria-expanded', 'false');
+      $('room-invite-panel').classList.add('hidden');
+      $('btn-room-invite').setAttribute('aria-expanded', 'false');
+      state.inviteOpen = false;
     } else if (e.key === 'F11' && state.room?.active) {
       e.preventDefault();
       document.body.classList.toggle('room-fullscreen');
@@ -927,12 +1095,69 @@
 
   // Home NavBar actions
   $('btn-nav-rooms').addEventListener('click', () => {
+    setHomeTab('rooms');
     $('stage-lobby').scrollTo({ top: 0, behavior: 'smooth' });
   });
   $('btn-nav-friends').addEventListener('click', () => {
-    const el = document.querySelector('[data-section="friends"]');
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    else showToast('Комнат друзей сейчас нет', 'info');
+    setHomeTab('friends');
+  });
+  $('btn-friends-refresh').addEventListener('click', requestFriends);
+  $('friends-search-input').addEventListener('input', (e) => {
+    state.friendsFilter = e.target.value;
+    renderFriends();
+  });
+  $('friends-requests-list').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-friend-act]');
+    if (!btn) return;
+    const uid = Number(btn.dataset.uid);
+    const action = btn.dataset.friendAct;
+    if (!uid || !action) return;
+    btn.disabled = true;
+    send({ cmd: 'friend_action', userId: uid, action });
+  });
+  $('friends-list').addEventListener('click', (e) => {
+    const card = e.target.closest('.friend-card.joinable');
+    if (!card) return;
+    const mesh = state.meshMap.get(card.dataset.meshId);
+    if (mesh) send({ cmd: 'join_mesh', id: mesh.id, meta: mesh });
+  });
+  $('friends-list').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const card = e.target.closest('.friend-card.joinable');
+    if (!card) return;
+    e.preventDefault();
+    const mesh = state.meshMap.get(card.dataset.meshId);
+    if (mesh) send({ cmd: 'join_mesh', id: mesh.id, meta: mesh });
+  });
+  $('btn-room-invite').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const panel = $('room-invite-panel');
+    state.inviteOpen = panel.classList.toggle('hidden') === false;
+    $('btn-room-invite').setAttribute('aria-expanded', state.inviteOpen ? 'true' : 'false');
+    if (state.inviteOpen) {
+      if (state.friends.length === 0 && !state.friendsLoading) requestFriends();
+      renderInvitePanel();
+    }
+  });
+  $('btn-invite-refresh').addEventListener('click', () => {
+    requestFriends();
+    renderInvitePanel();
+  });
+  $('room-invite-list').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-invite-uid]');
+    if (!btn || btn.disabled) return;
+    const uid = Number(btn.dataset.inviteUid);
+    if (!uid) return;
+    btn.disabled = true;
+    btn.textContent = 'Отправлено';
+    send({ cmd: 'invite_friend', userId: uid });
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#room-invite-panel, #btn-room-invite')) {
+      $('room-invite-panel').classList.add('hidden');
+      $('btn-room-invite').setAttribute('aria-expanded', 'false');
+      state.inviteOpen = false;
+    }
   });
   const toggleProfile = (e) => {
     e.stopPropagation();

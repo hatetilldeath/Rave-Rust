@@ -145,6 +145,9 @@
           <span id="room-nav-pill" class="status-pill connecting" role="status">Подключение</span>
         </div>
         <div class="room-nav-actions no-drag">
+          <button id="btn-room-invite" class="nav-icon" title="Пригласить друга" aria-label="Пригласить друга" aria-expanded="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9.5" cy="8" r="3.4"/><path d="M3 19.2c.8-3.4 3.2-5.2 6.5-5.2s5.7 1.8 6.5 5.2"/><path d="M18.5 8v6M15.5 11h6"/></svg>
+          </button>
           <button id="btn-copy-invite" class="nav-icon" title="Скопировать ссылку комнаты" aria-label="Скопировать ссылку комнаты">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           </button>
@@ -174,6 +177,38 @@
       </div>
       <div id="lobby-empty" class="lobby-empty hidden">Комнаты не найдены</div>
       <div id="lobby-loading-footer" class="lobby-loading hidden">Загрузка…</div>
+    </main>
+
+    <!-- FRIENDS VIEW (Rave Desktop NavBar Friends tab) -->
+    <main id="stage-friends" class="lobby-main hidden">
+      <div class="lobby-search-wrap">
+        <div class="lobby-search">
+          <svg viewBox="0 0 20 20" class="search-ico" aria-hidden="true"><circle cx="9" cy="9" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M13.2 13.2L17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <input id="friends-search-input" type="text" placeholder="Поиск друзей…" aria-label="Поиск друзей" autocomplete="off" />
+          <button id="btn-friends-refresh" type="button" class="search-refresh" title="Обновить друзей" aria-label="Обновить список друзей">
+            <svg viewBox="0 0 20 20"><path d="M15.8 10a5.8 5.8 0 1 1-1.7-4.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M15.8 3.8v3.4h-3.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="friends-error" class="lobby-error hidden" role="alert"></div>
+      <div class="friends-wrap">
+        <div id="friends-requests-section" class="friends-block hidden">
+          <div class="lobby-section-header friends-section-title">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>
+            <span>Заявки в друзья</span>
+            <span id="friends-requests-count" class="friends-count">0</span>
+          </div>
+          <div id="friends-requests-list" class="friends-grid"></div>
+        </div>
+        <div id="friends-header" class="lobby-section-header friends-section-title">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.4"/><circle cx="16.5" cy="9.2" r="2.6"/><path d="M2.8 19.2c.7-3.4 3.1-5.2 6.2-5.2s5.5 1.8 6.2 5.2"/><path d="M15.2 14.2c2.5.1 4.4 1.5 5 4.2"/></svg>
+          <span>Друзья</span>
+          <span id="friends-count" class="friends-count">0</span>
+        </div>
+        <div id="friends-list" class="friends-grid"></div>
+        <div id="friends-empty" class="lobby-empty hidden">Список друзей пуст</div>
+      </div>
     </main>
 
     <!-- MESH ROOM STAGE (borderless video with hover overlay controls + transparent chat) -->
@@ -269,6 +304,18 @@
         <span id="tt-age"></span>
       </div>
     </div>
+  </div>
+
+  <!-- IN-ROOM INVITE FRIEND POPOVER -->
+  <div id="room-invite-panel" class="popover invite-popover hidden" role="dialog" aria-label="Пригласить друга в комнату">
+    <div class="invite-head">
+      <span>Пригласить друга</span>
+      <button id="btn-invite-refresh" type="button" class="search-refresh" title="Обновить список" aria-label="Обновить список друзей">
+        <svg viewBox="0 0 20 20"><path d="M15.8 10a5.8 5.8 0 1 1-1.7-4.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M15.8 3.8v3.4h-3.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
+    <div id="room-invite-list" class="invite-list"></div>
+    <div id="room-invite-empty" class="invite-empty hidden">Нет друзей для приглашения</div>
   </div>
 
   <!-- PROFILE / SETTINGS POPOVER -->

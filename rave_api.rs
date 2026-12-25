@@ -258,6 +258,39 @@ pub fn parse_mesh_summary(container: &Value) -> Option<MeshSummary> {
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FriendSummary {
+    pub id: u64,
+    pub name: String,
+    pub handle: Option<String>,
+    pub avatar: Option<String>,
+    pub country: Option<String>,
+    pub is_online: bool,
+    pub in_rave: bool,
+    pub state: Option<String>,
+}
+
+pub fn parse_friend_user(v: &Value) -> Option<FriendSummary> {
+    let id = v.get("id").and_then(|x| {
+        x.as_u64()
+            .or_else(|| x.as_str().and_then(|s| s.parse::<u64>().ok()))
+    })?;
+    let handle = non_empty_str(v, &["handle"]);
+    let name = non_empty_str(v, &["displayName", "display_name", "name"])
+        .or_else(|| handle.as_ref().map(|h| format!("@{}", h.trim_start_matches('@'))))
+        .unwrap_or_else(|| format!("User {id}"));
+    Some(FriendSummary {
+        id,
+        name,
+        handle,
+        avatar: pick_avatar(v),
+        country: non_empty_str(v, &["country"]),
+        is_online: v.get("isOnline").and_then(|x| x.as_bool()).unwrap_or(false),
+        in_rave: v.get("inRave").and_then(|x| x.as_bool()).unwrap_or(false),
+        state: non_empty_str(v, &["state"]),
+    })
+}
+
 pub struct RaveApi {
     auth: Arc<RaveAuthClient>,
 }
@@ -433,6 +466,107 @@ impl RaveApi {
             extract("public"),
         ))
     }
+
+    pub fn list_friends(
+        &self,
+        session: &RaveSession,
+        limit: usize,
+    ) -> Result<Vec<FriendSummary>, String> {
+        let path = format!("friendships?limit={}", limit.clamp(1, 200));
+        let resp = self
+            .auth
+            .gatekeeper_request("GET", &path, Some(session.bearer_token()), None, 12_000)
+            .map_err(ApiError::into_message)?;
+        let json: Value = serde_json::from_slice(&resp.body)
+            .map_err(|e| format!("friendships JSON error: {e}"))?;
+        let mut items: Vec<FriendSummary> = json
+            .get("data")
+            .and_then(|x| x.as_array())
+            .map(|arr| arr.iter().filter_map(parse_friend_user).collect())
+            .unwrap_or_default();
+        // Sort: in-Rave first, then online, then alphabetical.
+        items.sort_by(|a, b| {
+            b.in_rave
+                .cmp(&a.in_rave)
+                .then_with(|| b.is_online.cmp(&a.is_online))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Ok(items)
+    }
+
+    pub fn list_friend_requests(
+        &self,
+        session: &RaveSession,
+    ) -> Result<Vec<FriendSummary>, String> {
+        let resp = self
+            .auth
+            .gatekeeper_request(
+                "GET",
+                "friendships/requests?state=pendingactionable",
+                Some(session.bearer_token()),
+                None,
+                12_000,
+            )
+            .map_err(ApiError::into_message)?;
+        let json: Value = serde_json::from_slice(&resp.body)
+            .map_err(|e| format!("friendships/requests JSON error: {e}"))?;
+        let items = json
+            .get("data")
+            .and_then(|x| x.as_array())
+            .map(|arr| arr.iter().filter_map(parse_friend_user).collect())
+            .unwrap_or_default();
+        Ok(items)
+    }
+
+    pub fn update_friendship(
+        &self,
+        session: &RaveSession,
+        target_user_id: u64,
+        accept: bool,
+    ) -> Result<(), String> {
+        let state = if accept { "friends" } else { "notfriends" };
+        let body = serde_json::json!({
+            "state": state,
+            "id": target_user_id,
+        });
+        self.auth
+            .gatekeeper_request(
+                "PUT",
+                "friendships",
+                Some(session.bearer_token()),
+                Some(&body),
+                10_000,
+            )
+            .map(|_| ())
+            .map_err(ApiError::into_message)
+    }
+
+    pub fn invite_to_mesh(
+        &self,
+        session: &RaveSession,
+        mesh_id: &str,
+        user_ids: &[u64],
+    ) -> Result<(), String> {
+        let clean =
+            parse_mesh_id(mesh_id).ok_or_else(|| "Некорректный UUID комнаты Rave.".to_string())?;
+        if user_ids.is_empty() {
+            return Err("Не выбран пользователь для приглашения.".into());
+        }
+        let body = serde_json::json!({
+            "ids": user_ids,
+            "deviceId": session.device_id,
+        });
+        self.auth
+            .gatekeeper_request(
+                "POST",
+                &format!("meshes/{clean}/invites"),
+                Some(session.bearer_token()),
+                Some(&body),
+                10_000,
+            )
+            .map(|_| ())
+            .map_err(ApiError::into_message)
+    }
 }
 
 #[cfg(test)]
@@ -492,5 +626,27 @@ mod tests {
         assert_eq!(s.users[0].avatar.as_deref(), Some("https://cdn.example/a.jpg"));
         assert_eq!(s.users[1].user_id, 99);
         assert_eq!(s.users[1].name, "Bob");
+    }
+
+    #[test]
+    fn parses_friend_summary_with_status_flags() {
+        let f = serde_json::json!({
+            "id": 777,
+            "displayName": "Alex",
+            "handle": "alex_ok",
+            "avatar": "https://cdn.example/alex.jpg",
+            "country": "RU",
+            "isOnline": true,
+            "inRave": true,
+            "state": "WATCHING"
+        });
+        let parsed = parse_friend_user(&f).unwrap();
+        assert_eq!(parsed.id, 777);
+        assert_eq!(parsed.name, "Alex");
+        assert_eq!(parsed.handle.as_deref(), Some("alex_ok"));
+        assert_eq!(parsed.country.as_deref(), Some("RU"));
+        assert!(parsed.is_online);
+        assert!(parsed.in_rave);
+        assert_eq!(parsed.state.as_deref(), Some("WATCHING"));
     }
 }

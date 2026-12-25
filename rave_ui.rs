@@ -1,7 +1,7 @@
 //! Native Win32 + WebView2 1:1 Rave Desktop shell backed by RaveAuthClient, RaveApi and RaveRoomBackend.
 use crate::{
     gui,
-    rave_api::{parse_mesh_id, MeshListKind, MeshSummary, RaveApi},
+    rave_api::{parse_mesh_id, FriendSummary, MeshListKind, MeshSummary, RaveApi},
     rave_auth::{default_store_path, AuthController, AuthStatus},
     rave_backend::RaveRoomBackend,
     room::{RoomBackend, RoomRole, RoomStatus},
@@ -95,6 +95,18 @@ struct AllMeshesResult {
     error: Option<String>,
 }
 
+struct FriendsResult {
+    friends: Vec<FriendSummary>,
+    requests: Vec<FriendSummary>,
+    error: Option<String>,
+}
+
+struct ActionToastResult {
+    text: String,
+    kind: &'static str,
+    refresh_friends: bool,
+}
+
 struct ShellState {
     hwnd: HWND,
     controller: Option<ICoreWebView2Controller>,
@@ -108,6 +120,8 @@ struct ShellState {
     last_time_sec: u64,
     last_time_push: Instant,
     mesh_rx: Option<Receiver<AllMeshesResult>>,
+    friends_rx: Option<Receiver<FriendsResult>>,
+    action_rx: Vec<Receiver<ActionToastResult>>,
     mesh_req_id: u64,
     acrylic_enabled: bool,
     ipc_rx: Receiver<String>,
@@ -290,6 +304,8 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
             st.room = None;
             st.room_meta = None;
             st.mesh_rx = None;
+            st.friends_rx = None;
+            st.action_rx.clear();
             st.mesh_req_id = st.mesh_req_id.wrapping_add(1);
             st.auth.logout();
             sync_room(st, true);
@@ -492,6 +508,119 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                 room.send_typing(active);
             }
         }
+        "list_friends" => {
+            let Some(session) = st.auth.snapshot().session else {
+                if let Some(wv) = &st.webview {
+                    push_event(
+                        wv,
+                        &json!({
+                            "type": "friends",
+                            "items": [],
+                            "requests": [],
+                            "error": "Сначала войдите в аккаунт Rave.",
+                        }),
+                    );
+                }
+                return;
+            };
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.friends_rx = Some(rx);
+            thread::spawn(move || {
+                let h_friends = {
+                    let c = auth_client.clone();
+                    let s = session.clone();
+                    thread::spawn(move || RaveApi::new(c).list_friends(&s, 100))
+                };
+                let h_reqs = {
+                    let c = auth_client;
+                    let s = session;
+                    thread::spawn(move || RaveApi::new(c).list_friend_requests(&s))
+                };
+                let (friends, error) = match h_friends.join() {
+                    Ok(Ok(v)) => (v, None),
+                    Ok(Err(e)) => (vec![], Some(e)),
+                    Err(_) => (vec![], Some("Ошибка загрузки списка друзей.".into())),
+                };
+                let requests = match h_reqs.join() {
+                    Ok(Ok(v)) => v,
+                    _ => vec![],
+                };
+                let _ = tx.send(FriendsResult {
+                    friends,
+                    requests,
+                    error,
+                });
+            });
+        }
+        "friend_action" => {
+            let Some(session) = st.auth.snapshot().session else {
+                toast(st, "Сначала войдите в аккаунт Rave.", "err");
+                return;
+            };
+            let user_id = msg.get("userId").and_then(|x| x.as_u64()).unwrap_or(0);
+            let action = msg.get("action").and_then(|x| x.as_str()).unwrap_or("");
+            if user_id == 0 || !matches!(action, "accept" | "decline") {
+                return;
+            }
+            let accept = action == "accept";
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.action_rx.push(rx);
+            thread::spawn(move || {
+                let res = RaveApi::new(auth_client).update_friendship(&session, user_id, accept);
+                let out = match res {
+                    Ok(()) => ActionToastResult {
+                        text: if accept {
+                            "Заявка в друзья принята".into()
+                        } else {
+                            "Заявка отклонена".into()
+                        },
+                        kind: "ok",
+                        refresh_friends: true,
+                    },
+                    Err(e) => ActionToastResult {
+                        text: format!("Не удалось обновить заявку: {e}"),
+                        kind: "err",
+                        refresh_friends: false,
+                    },
+                };
+                let _ = tx.send(out);
+            });
+        }
+        "invite_friend" => {
+            let Some(session) = st.auth.snapshot().session else {
+                toast(st, "Сначала войдите в аккаунт Rave.", "err");
+                return;
+            };
+            let Some(mesh_id) = st.room_meta.as_ref().map(|m| m.mesh_id.clone()) else {
+                toast(st, "Вы не в комнате.", "err");
+                return;
+            };
+            let user_id = msg.get("userId").and_then(|x| x.as_u64()).unwrap_or(0);
+            if user_id == 0 {
+                return;
+            }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.action_rx.push(rx);
+            thread::spawn(move || {
+                let res = RaveApi::new(auth_client).invite_to_mesh(&session, &mesh_id, &[user_id]);
+                let out = match res {
+                    Ok(()) => ActionToastResult {
+                        text: "Приглашение отправлено".into(),
+                        kind: "ok",
+                        refresh_friends: false,
+                    },
+                    Err(e) => ActionToastResult {
+                        text: format!("Не удалось пригласить: {e}"),
+                        kind: "err",
+                        refresh_friends: false,
+                    },
+                };
+                let _ = tx.send(out);
+            });
+        }
         "join_mesh" => {
             let Some(session) = st.auth.snapshot().session else {
                 toast(st, "Сначала войдите в аккаунт Rave.", "err");
@@ -623,6 +752,59 @@ fn sync_auth(st: &mut ShellState, force: bool) {
     let (seq, evt) = auth_event(&st.auth);
     st.auth_seq = seq;
     push_event(wv, &evt);
+}
+
+fn sync_friends(st: &mut ShellState) {
+    let Some(rx) = &st.friends_rx else {
+        return;
+    };
+    match rx.try_recv() {
+        Ok(res) => {
+            st.friends_rx = None;
+            if let Some(wv) = &st.webview {
+                push_event(
+                    wv,
+                    &json!({
+                        "type": "friends",
+                        "items": res.friends,
+                        "requests": res.requests,
+                        "error": res.error,
+                    }),
+                );
+            }
+        }
+        Err(TryRecvError::Empty) => {}
+        Err(TryRecvError::Disconnected) => {
+            st.friends_rx = None;
+        }
+    }
+}
+
+fn sync_actions(st: &mut ShellState) {
+    if st.action_rx.is_empty() {
+        return;
+    }
+    let mut done_events = Vec::new();
+    let mut need_refresh = false;
+    st.action_rx.retain(|rx| match rx.try_recv() {
+        Ok(res) => {
+            if res.refresh_friends {
+                need_refresh = true;
+            }
+            done_events.push((res.text, res.kind));
+            false
+        }
+        Err(TryRecvError::Empty) => true,
+        Err(TryRecvError::Disconnected) => false,
+    });
+    for (text, kind) in done_events {
+        toast(st, &text, kind);
+    }
+    if need_refresh {
+        if let Some(wv) = &st.webview {
+            push_event(wv, &json!({ "type": "friendsRefresh" }));
+        }
+    }
 }
 
 fn sync_meshes(st: &mut ShellState) {
@@ -825,6 +1007,8 @@ fn tick_shell() {
             st.cmd_buf = cmds;
             sync_auth(st, false);
             sync_meshes(st);
+            sync_friends(st);
+            sync_actions(st);
             sync_room(st, false);
         }
     });
@@ -1035,6 +1219,8 @@ pub fn run() -> Result<(), String> {
             last_time_sec: 0,
             last_time_push: Instant::now(),
             mesh_rx: None,
+            friends_rx: None,
+            action_rx: Vec::new(),
             mesh_req_id: 0,
             acrylic_enabled,
             ipc_rx,
