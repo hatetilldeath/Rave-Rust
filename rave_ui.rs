@@ -1,0 +1,1191 @@
+//! Native Win32 + WebView2 1:1 Rave Desktop shell backed by RaveAuthClient, RaveApi and RaveRoomBackend.
+use crate::{
+    gui,
+    rave_api::{parse_mesh_id, MeshListKind, MeshSummary, RaveApi},
+    rave_auth::{default_store_path, AuthController, AuthStatus},
+    rave_backend::RaveRoomBackend,
+    room::{RoomBackend, RoomRole, RoomStatus},
+};
+use serde_json::{json, Value};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    fs,
+    path::Path,
+    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    thread,
+    time::Instant,
+};
+use webview2_com::{
+    Microsoft::Web::WebView2::Win32::{
+        CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
+        ICoreWebView2Controller2, ICoreWebView2_3, COREWEBVIEW2_COLOR,
+        COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
+    },
+    CoTaskMemPWSTR, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, WebMessageReceivedEventHandler,
+};
+use windows::{
+    core::{w, Interface, HSTRING, PCWSTR, PWSTR},
+    Win32::{
+        Foundation::{COLORREF, E_POINTER, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Graphics::{
+            Dwm::{
+                DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+                DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+            },
+            Gdi::{
+                CreateSolidBrush, DeleteObject, GetMonitorInfoW, MonitorFromWindow, HBRUSH,
+                MONITORINFO, MONITOR_DEFAULTTONEAREST,
+            },
+        },
+        System::{
+            Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+            LibraryLoader::GetModuleHandleW,
+            Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
+        },
+        UI::{
+            Controls::MARGINS,
+            HiDpi::{
+                GetDpiForWindow, SetProcessDpiAwarenessContext,
+                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            },
+            Input::KeyboardAndMouse::ReleaseCapture,
+            WindowsAndMessaging::{
+                CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
+                GetWindowRect, IsZoomed, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW,
+                SendMessageW, SetTimer, ShowWindow, TranslateMessage, CW_USEDEFAULT, HTBOTTOM,
+                HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
+                HTTOPRIGHT, IDC_ARROW, MINMAXINFO, MSG, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+                SW_SHOW, WM_CLOSE, WM_DESTROY, WM_GETMINMAXINFO, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+                WM_SIZE, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+                WS_POPUP, WS_SIZEBOX, WS_SYSMENU, WS_VISIBLE,
+            },
+        },
+    },
+};
+
+const INDEX_HTML: &str = include_str!("ui/index.html");
+const STYLES_CSS: &str = include_str!("ui/styles.css");
+const APP_JS: &str = include_str!("ui/app.js");
+
+const TIMER_TICK: usize = 701;
+const VIRTUAL_HOST: &str = "rave-rust.local";
+const CF_UNICODETEXT_FMT: u32 = 13;
+
+struct RoomMeta {
+    mesh_id: String,
+    video_title: Option<String>,
+    video_url: Option<String>,
+    video_provider: Option<String>,
+    video_thumbnail: Option<String>,
+    video_duration_ms: u64,
+    avatars: HashMap<u64, String>,
+}
+
+struct AllMeshesResult {
+    req_id: u64,
+    invited: Vec<MeshSummary>,
+    friends: Vec<MeshSummary>,
+    local: Vec<MeshSummary>,
+    public: Vec<MeshSummary>,
+    public_cursor: Option<String>,
+    append: bool,
+    error: Option<String>,
+}
+
+struct ShellState {
+    hwnd: HWND,
+    controller: Option<ICoreWebView2Controller>,
+    webview: Option<ICoreWebView2>,
+    auth: AuthController,
+    auth_seq: u64,
+    room: Option<RaveRoomBackend>,
+    room_meta: Option<RoomMeta>,
+    last_room_ver: u64,
+    last_room_active: bool,
+    last_time_sec: u64,
+    last_time_push: Instant,
+    mesh_rx: Option<Receiver<AllMeshesResult>>,
+    mesh_req_id: u64,
+    acrylic_enabled: bool,
+    ipc_rx: Receiver<String>,
+    ipc_tx: Sender<String>,
+    cmd_buf: Vec<String>,
+    initialized: bool,
+}
+
+thread_local! {
+    static SHELL: RefCell<Option<ShellState>> = const { RefCell::new(None) };
+}
+
+fn ui_base_dir() -> Result<std::path::PathBuf, String> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| "LOCALAPPDATA not set".to_string())?
+        .join("Rave-Rust");
+    Ok(base)
+}
+
+fn write_if_changed(path: &Path, content: &str) -> Result<(), String> {
+    if let Ok(existing) = fs::read_to_string(path) {
+        if existing == content {
+            return Ok(());
+        }
+    }
+    fs::write(path, content).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+fn materialize_ui_assets(base: &Path) -> Result<std::path::PathBuf, String> {
+    let ui_dir = base.join("ui");
+    fs::create_dir_all(&ui_dir).map_err(|e| format!("create ui dir: {e}"))?;
+    write_if_changed(&ui_dir.join("index.html"), INDEX_HTML)?;
+    write_if_changed(&ui_dir.join("styles.css"), STYLES_CSS)?;
+    write_if_changed(&ui_dir.join("app.js"), APP_JS)?;
+    Ok(ui_dir)
+}
+
+fn push_event(wv: &ICoreWebView2, evt: &Value) {
+    let payload = HSTRING::from(evt.to_string());
+    unsafe {
+        let _ = wv.PostWebMessageAsJson(PCWSTR(payload.as_ptr()));
+    }
+}
+
+fn copy_to_clipboard(hwnd: HWND, text: &str) -> bool {
+    if text.is_empty() || text.len() > 14_000 {
+        return false;
+    }
+    let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    let bytes = wide.len() * std::mem::size_of::<u16>();
+    unsafe {
+        let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, bytes) else {
+            return false;
+        };
+        let dst = GlobalLock(mem) as *mut u16;
+        if dst.is_null() {
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+        let _ = GlobalUnlock(mem);
+        if OpenClipboard(Some(hwnd)).is_err() {
+            return false;
+        }
+        let ok = EmptyClipboard().is_ok()
+            && SetClipboardData(
+                CF_UNICODETEXT_FMT,
+                Some(windows::Win32::Foundation::HANDLE(mem.0)),
+            )
+            .is_ok();
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+fn auth_event(auth: &AuthController) -> (u64, Value) {
+    let snap = auth.snapshot();
+    let pending = matches!(
+        snap.status,
+        AuthStatus::Working(_) | AuthStatus::PendingEmail { .. } | AuthStatus::PendingBrowser { .. }
+    );
+    let challenge_url = match &snap.status {
+        AuthStatus::Challenge(c) => Some(c.url.clone()),
+        _ => None,
+    };
+    let session_json = snap.session.as_ref().map(|s| {
+        json!({
+            "name": s.name,
+            "handle": s.handle,
+            "avatar": s.avatar,
+            "userId": s.user_id,
+            "provider": s.provider,
+            "email": s.email,
+            "country": s.country,
+        })
+    });
+    let evt = json!({
+        "type": "auth",
+        "signedIn": snap.session.is_some(),
+        "pending": pending,
+        "notice": snap.notice,
+        "challengeUrl": challenge_url,
+        "session": session_json,
+    });
+    (snap.seq, evt)
+}
+
+fn handle_ipc(st: &mut ShellState, raw: &str) {
+    let Ok(msg) = serde_json::from_str::<Value>(raw) else {
+        return;
+    };
+    let cmd = msg.get("cmd").and_then(|x| x.as_str()).unwrap_or("");
+    match cmd {
+        "init" => {
+            st.initialized = true;
+            st.auth_seq = 0;
+            if let Some(wv) = &st.webview {
+                push_event(
+                    wv,
+                    &json!({ "type": "env", "acrylic": st.acrylic_enabled }),
+                );
+            }
+            sync_auth(st, true);
+            sync_room(st, true);
+        }
+        "win_min" => unsafe {
+            let _ = ShowWindow(st.hwnd, SW_MINIMIZE);
+        },
+        "win_max" => unsafe {
+            let zoomed = IsZoomed(st.hwnd).as_bool();
+            let _ = ShowWindow(st.hwnd, if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
+        },
+        "win_close" => unsafe {
+            let _ = SendMessageW(st.hwnd, WM_CLOSE, Some(WPARAM(0)), Some(LPARAM(0)));
+        },
+        "win_drag" => unsafe {
+            let _ = ReleaseCapture();
+            let _ = SendMessageW(
+                st.hwnd,
+                WM_NCLBUTTONDOWN,
+                Some(WPARAM(HTCAPTION as usize)),
+                Some(LPARAM(0)),
+            );
+        },
+        "auth_email" => {
+            let email = msg.get("email").and_then(|x| x.as_str()).unwrap_or("");
+            if let Err(e) = st.auth.start_email_login(email) {
+                toast(st, &e, "err");
+            }
+            sync_auth(st, true);
+        }
+        "auth_google" => {
+            if let Err(e) = st.auth.start_browser_login("google", gui::open_official) {
+                toast(st, &e, "err");
+            }
+            sync_auth(st, true);
+        }
+        "auth_facebook" => {
+            if let Err(e) = st.auth.start_browser_login("facebook", gui::open_official) {
+                toast(st, &e, "err");
+            }
+            sync_auth(st, true);
+        }
+        "auth_cancel" => {
+            st.auth.cancel_pending();
+            sync_auth(st, true);
+        }
+        "auth_check" => {
+            st.auth.verify_saved_in_background();
+            sync_auth(st, true);
+        }
+        "auth_open_challenge" => {
+            if let Some(url) = msg.get("url").and_then(|x| x.as_str()) {
+                if let Err(e) = gui::open_official(url) {
+                    toast(st, &e, "err");
+                }
+            }
+        }
+        "auth_logout" => {
+            st.room = None;
+            st.room_meta = None;
+            st.mesh_rx = None;
+            st.mesh_req_id = st.mesh_req_id.wrapping_add(1);
+            st.auth.logout();
+            sync_room(st, true);
+            sync_auth(st, true);
+        }
+        "list_all_meshes" | "list_meshes" => {
+            let req_id = msg.get("reqId").and_then(|x| x.as_u64()).unwrap_or(0);
+            st.mesh_req_id = req_id;
+            let Some(session) = st.auth.snapshot().session else {
+                st.mesh_rx = None;
+                if let Some(wv) = &st.webview {
+                    push_event(
+                        wv,
+                        &json!({
+                            "type": "meshesAll",
+                            "reqId": req_id,
+                            "invited": [],
+                            "friends": [],
+                            "local": [],
+                            "public": [],
+                            "error": "Сначала войдите в аккаунт Rave.",
+                        }),
+                    );
+                }
+                return;
+            };
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.mesh_rx = Some(rx);
+            thread::spawn(move || {
+                let mut invited = vec![];
+                let mut friends = vec![];
+                let mut local = vec![];
+                let mut public = vec![];
+                let mut public_cursor = None;
+                let mut errs = vec![];
+
+                let h_inv = {
+                    let c = auth_client.clone();
+                    let s = session.clone();
+                    thread::spawn(move || RaveApi::new(c).list_meshes(&s, MeshListKind::Invited, 12))
+                };
+                let h_fri = {
+                    let c = auth_client.clone();
+                    let s = session.clone();
+                    thread::spawn(move || RaveApi::new(c).list_meshes(&s, MeshListKind::Friends, 12))
+                };
+                let h_loc = {
+                    let c = auth_client.clone();
+                    let s = session.clone();
+                    thread::spawn(move || RaveApi::new(c).list_meshes(&s, MeshListKind::Local, 12))
+                };
+                let h_pub = {
+                    let c = auth_client;
+                    let s = session;
+                    thread::spawn(move || {
+                        RaveApi::new(c).list_meshes_page(&s, MeshListKind::Public, 24, None)
+                    })
+                };
+
+                match h_inv.join() {
+                    Ok(Ok(v)) => invited = v,
+                    Ok(Err(e)) => errs.push(e),
+                    Err(_) => {}
+                }
+                match h_fri.join() {
+                    Ok(Ok(v)) => friends = v,
+                    Ok(Err(e)) => errs.push(e),
+                    Err(_) => {}
+                }
+                match h_loc.join() {
+                    Ok(Ok(v)) => local = v,
+                    Ok(Err(e)) => errs.push(e),
+                    Err(_) => {}
+                }
+                match h_pub.join() {
+                    Ok(Ok((v, cur))) => {
+                        public = v;
+                        public_cursor = cur;
+                    }
+                    Ok(Err(e)) => errs.push(e),
+                    Err(_) => {}
+                }
+                let error = if invited.is_empty()
+                    && friends.is_empty()
+                    && local.is_empty()
+                    && public.is_empty()
+                    && !errs.is_empty()
+                {
+                    Some(errs.join(" · "))
+                } else {
+                    None
+                };
+                let _ = tx.send(AllMeshesResult {
+                    req_id,
+                    invited,
+                    friends,
+                    local,
+                    public,
+                    public_cursor,
+                    append: false,
+                    error,
+                });
+            });
+        }
+        "load_more_public" => {
+            let req_id = msg.get("reqId").and_then(|x| x.as_u64()).unwrap_or(0);
+            let cursor = msg
+                .get("cursor")
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let Some(cursor) = cursor else { return };
+            let Some(session) = st.auth.snapshot().session else {
+                return;
+            };
+            st.mesh_req_id = req_id;
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.mesh_rx = Some(rx);
+            thread::spawn(move || {
+                let res = match RaveApi::new(auth_client).list_meshes_page(
+                    &session,
+                    MeshListKind::Public,
+                    24,
+                    Some(&cursor),
+                ) {
+                    Ok((items, next)) => AllMeshesResult {
+                        req_id,
+                        invited: vec![],
+                        friends: vec![],
+                        local: vec![],
+                        public: items,
+                        public_cursor: next,
+                        append: true,
+                        error: None,
+                    },
+                    Err(e) => AllMeshesResult {
+                        req_id,
+                        invited: vec![],
+                        friends: vec![],
+                        local: vec![],
+                        public: vec![],
+                        public_cursor: None,
+                        append: true,
+                        error: Some(e),
+                    },
+                };
+                let _ = tx.send(res);
+            });
+        }
+        "search_meshes" => {
+            let req_id = msg.get("reqId").and_then(|x| x.as_u64()).unwrap_or(0);
+            let query = msg
+                .get("query")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            if query.is_empty() {
+                return;
+            }
+            let Some(session) = st.auth.snapshot().session else {
+                return;
+            };
+            st.mesh_req_id = req_id;
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.mesh_rx = Some(rx);
+            thread::spawn(move || {
+                let res = match RaveApi::new(auth_client).search_meshes(&session, &query, 24) {
+                    Ok((invited, friends, local, public)) => AllMeshesResult {
+                        req_id,
+                        invited,
+                        friends,
+                        local,
+                        public,
+                        public_cursor: None,
+                        append: false,
+                        error: None,
+                    },
+                    Err(e) => AllMeshesResult {
+                        req_id,
+                        invited: vec![],
+                        friends: vec![],
+                        local: vec![],
+                        public: vec![],
+                        public_cursor: None,
+                        append: false,
+                        error: Some(e),
+                    },
+                };
+                let _ = tx.send(res);
+            });
+        }
+        "typing" => {
+            let active = msg.get("active").and_then(|x| x.as_bool()).unwrap_or(false);
+            if let Some(room) = &st.room {
+                room.send_typing(active);
+            }
+        }
+        "join_mesh" => {
+            let Some(session) = st.auth.snapshot().session else {
+                toast(st, "Сначала войдите в аккаунт Rave.", "err");
+                return;
+            };
+            let raw_id = msg.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let Some(mesh_id) = parse_mesh_id(raw_id) else {
+                toast(st, "Некорректный UUID или ссылка rave://mesh/…", "err");
+                return;
+            };
+            let meta_val = msg.get("meta");
+            let mut avatars = HashMap::new();
+            if let Some(users) = meta_val.and_then(|m| m.get("users")).and_then(|u| u.as_array()) {
+                for u in users {
+                    if let (Some(id), Some(av)) = (
+                        u.get("user_id").and_then(|x| x.as_u64()),
+                        u.get("avatar").and_then(|x| x.as_str()),
+                    ) {
+                        if !av.is_empty() {
+                            avatars.insert(id, av.to_owned());
+                        }
+                    }
+                }
+            }
+            let meta = RoomMeta {
+                mesh_id: mesh_id.clone(),
+                video_title: meta_val
+                    .and_then(|m| m.get("video_title"))
+                    .and_then(|x| x.as_str())
+                    .map(ToOwned::to_owned),
+                video_url: meta_val
+                    .and_then(|m| m.get("video_url"))
+                    .and_then(|x| x.as_str())
+                    .map(ToOwned::to_owned),
+                video_provider: meta_val
+                    .and_then(|m| m.get("video_provider"))
+                    .and_then(|x| x.as_str())
+                    .map(ToOwned::to_owned),
+                video_thumbnail: meta_val
+                    .and_then(|m| m.get("video_thumbnail"))
+                    .and_then(|x| x.as_str())
+                    .map(ToOwned::to_owned),
+                video_duration_ms: meta_val
+                    .and_then(|m| m.get("video_duration_s"))
+                    .and_then(|x| x.as_f64())
+                    .map(|s| (s.max(0.0) * 1000.0).round() as u64)
+                    .unwrap_or(0),
+                avatars,
+            };
+            match RaveRoomBackend::connect(st.auth.client(), session, mesh_id) {
+                Ok(backend) => {
+                    st.room = Some(backend);
+                    st.room_meta = Some(meta);
+                    st.last_room_ver = 0;
+                    sync_room(st, true);
+                }
+                Err(e) => toast(st, &e, "err"),
+            }
+        }
+        "leave_mesh" => {
+            st.room = None;
+            st.room_meta = None;
+            st.last_room_ver = 0;
+            sync_room(st, true);
+        }
+        "send_chat" => {
+            let text = msg
+                .get("text")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            if text.is_empty() {
+                return;
+            }
+            if let Some(room) = &st.room {
+                if let Err(e) = room.try_send_chat(text) {
+                    toast(st, &format!("Чат: {e}"), "err");
+                }
+            }
+        }
+        "set_playback" => {
+            let pos_ms = msg.get("posMs").and_then(|x| x.as_u64()).unwrap_or(0);
+            let play = msg.get("play").and_then(|x| x.as_bool()).unwrap_or(false);
+            if let Some(room) = &st.room {
+                if let Err(e) = room.set_playback(pos_ms, play) {
+                    toast(st, &format!("Управление: {e}"), "err");
+                }
+            }
+        }
+        "open_external" => {
+            if let Some(url) = msg.get("url").and_then(|x| x.as_str()) {
+                if url.starts_with("https://") || url.starts_with("rave://") {
+                    if let Err(e) = gui::open_official(url) {
+                        toast(st, &e, "err");
+                    }
+                }
+            }
+        }
+        "copy_text" => {
+            if let Some(text) = msg.get("text").and_then(|x| x.as_str()) {
+                if copy_to_clipboard(st.hwnd, text) {
+                    toast(st, "Ссылка комнаты скопирована", "ok");
+                } else {
+                    toast(st, "Не удалось скопировать в буфер обмена", "err");
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn toast(st: &ShellState, text: &str, kind: &str) {
+    if let Some(wv) = &st.webview {
+        push_event(wv, &json!({ "type": "toast", "text": text, "kind": kind }));
+    }
+}
+
+fn sync_auth(st: &mut ShellState, force: bool) {
+    if !st.initialized {
+        return;
+    }
+    if !force && st.auth.seq() == st.auth_seq {
+        return;
+    }
+    let Some(wv) = &st.webview else {
+        return;
+    };
+    let (seq, evt) = auth_event(&st.auth);
+    st.auth_seq = seq;
+    push_event(wv, &evt);
+}
+
+fn sync_meshes(st: &mut ShellState) {
+    let Some(rx) = &st.mesh_rx else {
+        return;
+    };
+    match rx.try_recv() {
+        Ok(res) => {
+            st.mesh_rx = None;
+            if res.req_id != st.mesh_req_id {
+                return;
+            }
+            if let Some(wv) = &st.webview {
+                push_event(
+                    wv,
+                    &json!({
+                        "type": "meshesAll",
+                        "reqId": res.req_id,
+                        "invited": res.invited,
+                        "friends": res.friends,
+                        "local": res.local,
+                        "public": res.public,
+                        "publicCursor": res.public_cursor,
+                        "append": res.append,
+                        "error": res.error,
+                    }),
+                );
+            }
+        }
+        Err(TryRecvError::Empty) => {}
+        Err(TryRecvError::Disconnected) => {
+            st.mesh_rx = None;
+        }
+    }
+}
+
+fn sync_room(st: &mut ShellState, force: bool) {
+    if !st.initialized {
+        return;
+    }
+    let Some(wv) = &st.webview else {
+        return;
+    };
+    let Some(room) = &st.room else {
+        if force || st.last_room_active {
+            st.last_room_active = false;
+            st.last_room_ver = 0;
+            push_event(wv, &json!({ "type": "room", "active": false }));
+        }
+        return;
+    };
+
+    let ver = room.version();
+    if !force && ver == st.last_room_ver && st.last_room_active {
+        // Lightweight clock tick at most once per second without full room serialization.
+        if st.last_time_push.elapsed().as_millis() >= 900 {
+            let (v, _, typing_names, _) = room.meta_snapshot();
+            if let Some(snap) = v.snapshot.as_ref() {
+                let pos_ms = snap.target();
+                let sec = pos_ms / 1000;
+                if sec != st.last_time_sec || !typing_names.is_empty() {
+                    st.last_time_sec = sec;
+                    st.last_time_push = Instant::now();
+                    let dur_ms = st
+                        .room_meta
+                        .as_ref()
+                        .map(|m| m.video_duration_ms)
+                        .filter(|&d| d > 0)
+                        .unwrap_or(snap.dur);
+                    push_event(
+                        wv,
+                        &json!({
+                            "type": "roomTime",
+                            "posMs": pos_ms,
+                            "durMs": dur_ms,
+                            "play": snap.play,
+                            "rtt": snap.rtt,
+                            "typing": typing_names,
+                        }),
+                    );
+                }
+            }
+        }
+        return;
+    }
+
+    st.last_room_active = true;
+    st.last_room_ver = ver;
+    let (v, live_video_url, typing_names, chat_meta) = room.meta_snapshot();
+    let connected = room.is_connected();
+    let (status_text, status_kind) = match &v.status {
+        RoomStatus::Connected if connected => (
+            if v.role == Some(RoomRole::Host) {
+                "Лидер · Онлайн"
+            } else {
+                "Онлайн"
+            }
+            .to_owned(),
+            "connected",
+        ),
+        RoomStatus::Connecting => ("Подключение…".into(), "connecting"),
+        RoomStatus::Reconnecting => ("Переподключение…".into(), "connecting"),
+        RoomStatus::Other(s) => (s.clone(), "error"),
+        _ => ("Подключение…".into(), "connecting"),
+    };
+    let snap = v.snapshot.as_ref();
+    let pos_ms = snap.map(|s| s.target()).unwrap_or(0);
+    st.last_time_sec = pos_ms / 1000;
+    st.last_time_push = Instant::now();
+    let meta = st.room_meta.as_ref();
+    let dur_ms = meta
+        .map(|m| m.video_duration_ms)
+        .filter(|&d| d > 0)
+        .or_else(|| snap.map(|s| s.dur))
+        .unwrap_or(0);
+    let play = snap.map(|s| s.play).unwrap_or(false);
+    let rtt = snap.map(|s| s.rtt).unwrap_or(0);
+    // Prioritize live URL from stateMessage over stale lobby metadata.
+    let video_url = live_video_url.or_else(|| meta.and_then(|m| m.video_url.clone()));
+
+    let members: Vec<Value> = snap
+        .map(|s| {
+            s.members
+                .iter()
+                .map(|m| {
+                    let avatar = meta.and_then(|rm| rm.avatars.get(&m.id)).cloned();
+                    json!({
+                        "id": m.id,
+                        "name": m.name,
+                        "host": m.host,
+                        "avatar": avatar,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let chat: Vec<Value> = snap
+        .map(|s| {
+            s.chat
+                .iter()
+                .map(|c| {
+                    let avatar = meta.and_then(|rm| rm.avatars.get(&c.from)).cloned();
+                    let cm = chat_meta.get(&c.id);
+                    json!({
+                        "id": c.id,
+                        "from": c.from,
+                        "name": c.name,
+                        "avatar": avatar,
+                        "text": c.text,
+                        "mediaUrl": cm.and_then(|x| x.media_url.as_deref()),
+                        "replyText": cm.and_then(|x| x.reply_text.as_deref()),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    push_event(
+        wv,
+        &json!({
+            "type": "room",
+            "active": true,
+            "meshId": meta.map(|m| m.mesh_id.as_str()).unwrap_or(""),
+            "status": status_text,
+            "statusKind": status_kind,
+            "role": match v.role {
+                Some(RoomRole::Host) => "host",
+                Some(RoomRole::Viewer) => "viewer",
+                None => "",
+            },
+            "generation": v.generation,
+            "posMs": pos_ms,
+            "durMs": dur_ms,
+            "play": play,
+            "rtt": rtt,
+            "videoUrl": video_url,
+            "videoTitle": meta.and_then(|m| m.video_title.as_deref()),
+            "videoProvider": meta.and_then(|m| m.video_provider.as_deref()),
+            "videoThumbnail": meta.and_then(|m| m.video_thumbnail.as_deref()),
+            "members": members,
+            "chat": chat,
+            "typing": typing_names,
+            "pendingChat": v.pending_chat,
+            "unconfirmedChat": v.unconfirmed_chat,
+            "chatAccepting": v.chat_accepting,
+        }),
+    );
+}
+
+fn tick_shell() {
+    SHELL.with(|cell| {
+        if let Some(st) = cell.borrow_mut().as_mut() {
+            let mut cmds = std::mem::take(&mut st.cmd_buf);
+            cmds.clear();
+            while let Ok(raw) = st.ipc_rx.try_recv() {
+                cmds.push(raw);
+            }
+            for raw in cmds.drain(..) {
+                handle_ipc(st, &raw);
+            }
+            st.cmd_buf = cmds;
+            sync_auth(st, false);
+            sync_meshes(st);
+            sync_room(st, false);
+        }
+    });
+}
+
+fn resize_webview(hwnd: HWND) {
+    SHELL.with(|cell| {
+        if let Some(st) = cell.borrow().as_ref() {
+            if let Some(ctrl) = &st.controller {
+                let mut rc = RECT::default();
+                unsafe {
+                    let _ = GetClientRect(hwnd, &mut rc);
+                    let _ = ctrl.SetBounds(rc);
+                }
+            }
+        }
+    });
+}
+
+extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_SIZE => {
+            resize_webview(hwnd);
+            LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            let info = lparam.0 as *mut MINMAXINFO;
+            if !info.is_null() {
+                unsafe {
+                    let dpi = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+                    (*info).ptMinTrackSize.x = (840.0 * dpi).round() as i32;
+                    (*info).ptMinTrackSize.y = (560.0 * dpi).round() as i32;
+                    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    let mut mi = MONITORINFO {
+                        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                        (*info).ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+                        (*info).ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+                        (*info).ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+                        (*info).ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_NCHITTEST => {
+            unsafe {
+                if !IsZoomed(hwnd).as_bool() {
+                    let mut rc = RECT::default();
+                    let _ = GetWindowRect(hwnd, &mut rc);
+                    let x = (lparam.0 & 0xffff) as i16 as i32;
+                    let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                    let dpi = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+                    let b = (6.0 * dpi).round() as i32;
+                    let l = x < rc.left + b;
+                    let r = x >= rc.right - b;
+                    let t = y < rc.top + b;
+                    let bt = y >= rc.bottom - b;
+                    if t && l {
+                        return LRESULT(HTTOPLEFT as isize);
+                    }
+                    if t && r {
+                        return LRESULT(HTTOPRIGHT as isize);
+                    }
+                    if bt && l {
+                        return LRESULT(HTBOTTOMLEFT as isize);
+                    }
+                    if bt && r {
+                        return LRESULT(HTBOTTOMRIGHT as isize);
+                    }
+                    if l {
+                        return LRESULT(HTLEFT as isize);
+                    }
+                    if r {
+                        return LRESULT(HTRIGHT as isize);
+                    }
+                    if t {
+                        return LRESULT(HTTOP as isize);
+                    }
+                    if bt {
+                        return LRESULT(HTBOTTOM as isize);
+                    }
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_TICK {
+                tick_shell();
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_TICK);
+                PostQuitMessage(0);
+            }
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+pub fn run() -> Result<(), String> {
+    let base_dir = ui_base_dir()?;
+    let ui_dir = materialize_ui_assets(&base_dir)?;
+    let data_dir = base_dir.join("webview2");
+    fs::create_dir_all(&data_dir).map_err(|e| format!("create webview2 data dir: {e}"))?;
+
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+            .ok()
+            .map_err(|e| format!("CoInitializeEx: {e}"))?;
+    }
+
+    let hinst = unsafe {
+        GetModuleHandleW(None)
+            .map(|h| HINSTANCE(h.0))
+            .map_err(|e| e.to_string())?
+    };
+    let bg_brush: HBRUSH = unsafe { CreateSolidBrush(COLORREF(0x0014_0c0e)) };
+    let class_name = w!("RaveRustWebView2V1");
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(wnd_proc),
+        hInstance: hinst,
+        hCursor: unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() },
+        hbrBackground: bg_brush,
+        lpszClassName: class_name,
+        ..Default::default()
+    };
+    unsafe {
+        RegisterClassW(&wc);
+    }
+
+    let style = WS_POPUP
+        | WS_SIZEBOX
+        | WS_MINIMIZEBOX
+        | WS_MAXIMIZEBOX
+        | WS_SYSMENU
+        | WS_CLIPCHILDREN
+        | WS_VISIBLE;
+    let hwnd = unsafe {
+        CreateWindowExW(
+            Default::default(),
+            class_name,
+            w!("Rave-Rust"),
+            style,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            1240,
+            760,
+            None,
+            None,
+            Some(hinst),
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW: {e}"))?
+    };
+    let acrylic_enabled = unsafe {
+        let dark: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        let corner = DWMWCP_ROUND.0;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&corner as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        // Win11 DWM Acrylic backdrop (matches Rave Desktop 1.19.1 native windows-acrylic)
+        let margins = MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        let backdrop_type: i32 = 3; // DWMSBT_TRANSIENTWINDOW (Acrylic)
+        DwmSetWindowAttribute(
+            hwnd,
+            windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(38),
+            (&backdrop_type as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        )
+        .is_ok()
+    };
+
+    let (ipc_tx, ipc_rx) = mpsc::channel::<String>();
+    let auth = AuthController::new(default_store_path());
+    SHELL.with(|cell| {
+        *cell.borrow_mut() = Some(ShellState {
+            hwnd,
+            controller: None,
+            webview: None,
+            auth,
+            auth_seq: 0,
+            room: None,
+            room_meta: None,
+            last_room_ver: 0,
+            last_room_active: false,
+            last_time_sec: 0,
+            last_time_push: Instant::now(),
+            mesh_rx: None,
+            mesh_req_id: 0,
+            acrylic_enabled,
+            ipc_rx,
+            ipc_tx,
+            cmd_buf: Vec::with_capacity(8),
+            initialized: false,
+        });
+    });
+
+    let env = {
+        let (tx, rx) = mpsc::channel();
+        let data_w = HSTRING::from(data_dir.as_os_str());
+        CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
+            Box::new(move |handler| unsafe {
+                CreateCoreWebView2EnvironmentWithOptions(
+                    PCWSTR::null(),
+                    PCWSTR(data_w.as_ptr()),
+                    None,
+                    &handler,
+                )
+                .map_err(webview2_com::Error::WindowsError)
+            }),
+            Box::new(move |hr, env| {
+                hr?;
+                let _ = tx.send(env.ok_or_else(|| windows::core::Error::from(E_POINTER)));
+                Ok(())
+            }),
+        )
+        .map_err(|e| format!("WebView2 env: {e}"))?;
+        rx.recv()
+            .map_err(|_| "WebView2 env channel closed".to_string())?
+            .map_err(|e| format!("WebView2 env init: {e}"))?
+    };
+
+    let controller = {
+        let (tx, rx) = mpsc::channel();
+        CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
+            Box::new(move |handler| unsafe {
+                env.CreateCoreWebView2Controller(hwnd, &handler)
+                    .map_err(webview2_com::Error::WindowsError)
+            }),
+            Box::new(move |hr, ctrl| {
+                hr?;
+                let _ = tx.send(ctrl.ok_or_else(|| windows::core::Error::from(E_POINTER)));
+                Ok(())
+            }),
+        )
+        .map_err(|e| format!("WebView2 controller: {e}"))?;
+        rx.recv()
+            .map_err(|_| "WebView2 controller channel closed".to_string())?
+            .map_err(|e| format!("WebView2 controller init: {e}"))?
+    };
+
+    unsafe {
+        if let Ok(c2) = controller.cast::<ICoreWebView2Controller2>() {
+            let color = if acrylic_enabled {
+                COREWEBVIEW2_COLOR {
+                    A: 0,
+                    R: 0,
+                    G: 0,
+                    B: 0,
+                }
+            } else {
+                COREWEBVIEW2_COLOR {
+                    A: 255,
+                    R: 22,
+                    G: 20,
+                    B: 30,
+                }
+            };
+            let _ = c2.SetDefaultBackgroundColor(color);
+        }
+        let mut rc = RECT::default();
+        let _ = GetClientRect(hwnd, &mut rc);
+        let _ = controller.SetBounds(rc);
+        let _ = controller.SetIsVisible(true);
+    }
+
+    let webview = unsafe { controller.CoreWebView2().map_err(|e| e.to_string())? };
+    unsafe {
+        if let Ok(settings) = webview.Settings() {
+            let _ = settings.SetIsStatusBarEnabled(false);
+            let _ = settings.SetAreDefaultContextMenusEnabled(false);
+            let _ = settings.SetIsZoomControlEnabled(false);
+        }
+        if let Ok(wv3) = webview.cast::<ICoreWebView2_3>() {
+            let host_w = HSTRING::from(VIRTUAL_HOST);
+            let dir_w = HSTRING::from(ui_dir.as_os_str());
+            wv3.SetVirtualHostNameToFolderMapping(
+                PCWSTR(host_w.as_ptr()),
+                PCWSTR(dir_w.as_ptr()),
+                COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
+            )
+            .map_err(|e| format!("SetVirtualHostNameToFolderMapping: {e}"))?;
+        }
+        let tx = SHELL.with(|c| c.borrow().as_ref().unwrap().ipc_tx.clone());
+        let mut token = 0i64;
+        webview
+            .add_WebMessageReceived(
+                &WebMessageReceivedEventHandler::create(Box::new(move |_wv, args| {
+                    if let Some(args) = args {
+                        let mut ptr = PWSTR(std::ptr::null_mut());
+                        if args.WebMessageAsJson(&mut ptr).is_ok() {
+                            let s = CoTaskMemPWSTR::from(ptr).to_string();
+                            let _ = tx.send(s);
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )
+            .map_err(|e| format!("add_WebMessageReceived: {e}"))?;
+
+        let start_url = HSTRING::from(format!("https://{VIRTUAL_HOST}/index.html"));
+        webview
+            .Navigate(PCWSTR(start_url.as_ptr()))
+            .map_err(|e| format!("Navigate: {e}"))?;
+        let _ = SetTimer(Some(hwnd), TIMER_TICK, 50, None);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+    }
+
+    SHELL.with(|cell| {
+        if let Some(st) = cell.borrow_mut().as_mut() {
+            st.controller = Some(controller);
+            st.webview = Some(webview);
+        }
+    });
+
+    let mut msg = MSG::default();
+    unsafe {
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    SHELL.with(|cell| {
+        if let Some(mut st) = cell.borrow_mut().take() {
+            st.room = None;
+            st.webview = None;
+            if let Some(ctrl) = st.controller.take() {
+                unsafe {
+                    let _ = ctrl.Close();
+                }
+            }
+        }
+    });
+
+    unsafe {
+        let _ = DeleteObject(bg_brush.into());
+        CoUninitialize();
+    }
+    Ok(())
+}

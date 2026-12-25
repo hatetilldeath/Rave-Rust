@@ -376,7 +376,7 @@ pub struct AuthSnapshot {
 }
 
 #[derive(Debug)]
-enum ApiError {
+pub(crate) enum ApiError {
     Challenge(ChallengeInfo),
     Banned(String),
     Http(u16, String),
@@ -384,7 +384,7 @@ enum ApiError {
 }
 
 impl ApiError {
-    fn into_message(self) -> String {
+    pub(crate) fn into_message(self) -> String {
         match self {
             Self::Challenge(c) => format!(
                 "Требуется проверка ({}) — откройте ссылку проверки или повторите позже.",
@@ -424,9 +424,13 @@ impl RaveAuthClient {
         }
     }
 
-    #[cfg(test)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn device_id(&self) -> &str {
         &self.device_id
+    }
+
+    pub fn clock_offset_secs(&self) -> f64 {
+        *self.clock_offset_ms.lock().unwrap() as f64 / 1000.0
     }
 
     pub fn installation_id(&self) -> &str {
@@ -453,7 +457,7 @@ impl RaveAuthClient {
         save_store(self.store_path.as_deref(), &data)
     }
 
-    fn gatekeeper_request(
+    pub(crate) fn gatekeeper_request(
         &self,
         method: &str,
         path: &str,
@@ -1036,8 +1040,16 @@ impl AuthController {
         controller
     }
 
+    pub fn client(&self) -> Arc<RaveAuthClient> {
+        self.client.clone()
+    }
+
     pub fn snapshot(&self) -> AuthSnapshot {
         self.state.lock().unwrap().clone()
+    }
+
+    pub fn seq(&self) -> u64 {
+        self.seq.load(Ordering::Relaxed)
     }
 
     fn set_state(&self, status: AuthStatus, session: Option<RaveSession>, notice: impl Into<String>) {

@@ -112,7 +112,7 @@ static SendDraft dispatchedDraft;static bool hasDispatchedDraft=false;static uin
 static std::deque<int> events,seekEvents;static int dispatchedSeek=0,seekIntent=-1,actualSlider=0;static bool setupLoading=false;
 enum ID{PATH=10,NAME=11,ADDRESS=12,INVITE=13,MESSAGE=14,STATUS=15,MEMBERS=16,CHAT=17,TIME=18,
  BROWSE=101,CREATE=102,JOIN=103,LEAVE=104,COPY=105,PLAY=106,BACK=107,FWD=108,SEND=109,SEEK=110,CHAT_RECOVER=111,
- HOME_NEW=120,HOME_JOIN=121,HOME_SAMPLE=122,LOCAL=123,ADVANCED=124,CANCEL=125,MEMBER_TOGGLE=126,MUTE=127,FULL=128,MENU=129,WIN_MIN=130,WIN_MAX=131,WIN_CLOSE=132,HOME_RECENT=133,MODE_PC=134,MODE_LAN=135,DIRECT_URL=136,OPEN_OFFICIAL=137,HOME_INVITE_CTA=138,CHAT_BOTTOM=139,CHAT_TAB=140,INVITE_CHANGED=141,CHAT_VIS=142,VOLUME=143,SEARCH_CLEAR=144,HOME_DROP=145,AUTH_OPEN=146,AUTH_EMAIL_BTN=147,AUTH_GOOGLE_BTN=148,AUTH_FB_BTN=149,AUTH_CHALLENGE_BTN=150,AUTH_CANCEL_FLOW=151,AUTH_LOGOUT_BTN=152,AUTH_CHECK_BTN=153,SEARCH=19,RECENT=20,ACTIVITY=21,AUTH_EMAIL=22,AUTH_INFO=23};
+ HOME_NEW=120,HOME_JOIN=121,HOME_SAMPLE=122,LOCAL=123,ADVANCED=124,CANCEL=125,MEMBER_TOGGLE=126,MUTE=127,FULL=128,MENU=129,WIN_MIN=130,WIN_MAX=131,WIN_CLOSE=132,HOME_RECENT=133,MODE_PC=134,MODE_LAN=135,DIRECT_URL=136,OPEN_OFFICIAL=137,HOME_INVITE_CTA=138,CHAT_BOTTOM=139,CHAT_TAB=140,INVITE_CHANGED=141,CHAT_VIS=142,VOLUME=143,SEARCH_CLEAR=144,HOME_DROP=145,AUTH_OPEN=146,AUTH_EMAIL_BTN=147,AUTH_GOOGLE_BTN=148,AUTH_FB_BTN=149,AUTH_CHALLENGE_BTN=150,AUTH_CANCEL_FLOW=151,AUTH_LOGOUT_BTN=152,AUTH_CHECK_BTN=153,RAVE_JOIN_BTN=154,RAVE_LIST_BTN=155,SEARCH=19,RECENT=20,ACTIVITY=21,AUTH_EMAIL=22,AUTH_INFO=23,RAVE_ROOM_INPUT=24};
 static constexpr int CTRL_MAX=180;
 static HWND ctrl[CTRL_MAX]={};static int homeReturnFocus=LOCAL;static bool testHidden=false;static bool foreground=true;
 static std::wstring str(int id);
@@ -391,7 +391,7 @@ static LRESULT CALLBACK button_sub(HWND h,UINT m,WPARAM a,LPARAM b,UINT_PTR,DWOR
 static LRESULT CALLBACK edit_sub(HWND h,UINT m,WPARAM a,LPARAM b,UINT_PTR,DWORD_PTR){
  if(m==WM_PAINT){
   LRESULT v=DefSubclassProc(h,m,a,b);int id=GetDlgCtrlID(h);
-  const wchar_t* cue=id==MESSAGE?L"Сообщение…":id==PATH?L"Файл или HTTPS-ссылка":id==INVITE?L"Вставьте ссылку-приглашение":id==AUTH_EMAIL?L"email@example.com":id==SEARCH?L"Найти видео":nullptr;
+  const wchar_t* cue=id==MESSAGE?L"Сообщение…":id==PATH?L"Файл или HTTPS-ссылка":id==INVITE?L"Вставьте ссылку-приглашение":id==AUTH_EMAIL?L"email@example.com":id==RAVE_ROOM_INPUT?L"rave://mesh/... или UUID комнаты":id==SEARCH?L"Найти видео":nullptr;
   if(id==PATH&&GetFocus()!=h){
    std::wstring path=str(PATH);
    if(path.size()>3&&path[1]==L':'&&(path[2]==L'\\'||path[2]==L'/')){
@@ -413,7 +413,7 @@ static HWND child(const wchar_t* cls,const wchar_t* t,int id,DWORD style,DWORD e
  auto h=CreateWindowExW(ex,cls,t,WS_CHILD|style,0,0,1,1,wnd,(HMENU)(INT_PTR)id,instance,nullptr);if(id>=0&&id<CTRL_MAX)ctrl[id]=h;SendMessageW(h,WM_SETFONT,(WPARAM)font,TRUE);return h;
 }
 static HWND edit(int id,DWORD flags,int lim,const wchar_t* hint=nullptr){
- HWND h=child(L"EDIT",L"",id,WS_TABSTOP|flags);SendMessageW(h,EM_LIMITTEXT,lim,0);if(id==MESSAGE&&messageFont)SendMessageW(h,WM_SETFONT,(WPARAM)messageFont,TRUE);const int margin=id==MESSAGE?8:12;SendMessageW(h,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(margin,margin));if(hint||id==NAME||id==ADDRESS||id==AUTH_EMAIL)SetWindowSubclass(h,edit_sub,1,0);return h;
+ HWND h=child(L"EDIT",L"",id,WS_TABSTOP|flags);SendMessageW(h,EM_LIMITTEXT,lim,0);if(id==MESSAGE&&messageFont)SendMessageW(h,WM_SETFONT,(WPARAM)messageFont,TRUE);const int margin=id==MESSAGE?8:12;SendMessageW(h,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(margin,margin));if(hint||id==NAME||id==ADDRESS||id==AUTH_EMAIL||id==RAVE_ROOM_INPUT)SetWindowSubclass(h,edit_sub,1,0);return h;
 }
 static HWND btn(int id,const wchar_t* t){auto h=child(L"BUTTON",t,id,WS_TABSTOP|BS_OWNERDRAW);SetWindowSubclass(h,button_sub,1,0);return h;}
 static void place(int id,int x,int y,int w,int h,bool visible=true){
@@ -472,7 +472,7 @@ static void layout(){
  std::fill(wanted,wanted+CTRL_MAX,false);std::fill(fieldHit,fieldHit+CTRL_MAX,RECT{});
  if(screen==0){
   auto h=homeLayout(W,H);bool recent=!str(RECENT).empty()&&localFileAvailable(str(RECENT));
-  place(AUTH_OPEN,W-294,(chromeHeight(W)-34)/2,180,34);
+  int authW=W<900?120:180;place(AUTH_OPEN,W-authW-114,(chromeHeight(W)-34)/2,authW,34);
   place(LOCAL,h.sourceX,h.ch+48,h.sourceW,54);place(DIRECT_URL,h.sourceX,h.ch+108,h.sourceW,54);
   place(HOME_JOIN,h.sourceX,h.ch+214,h.sourceW,54);
   place(HOME_RECENT,h.pad,h.recentY,std::min(540,h.rx-2*h.pad),64,recent);
@@ -489,10 +489,14 @@ static void layout(){
    place(AUTH_FB_BTN,x+half+8,y+163,fw-half-8,42,!authPending);
    place(AUTH_CHALLENGE_BTN,x,y+219,fw,40,authChallenge);
   }else{
-   place(AUTH_CHECK_BTN,x,y+182,half,42,!authPending);
-   place(AUTH_LOGOUT_BTN,x+half+8,y+182,fw-half-8,42,!authPending);
-   place(AUTH_CANCEL_FLOW,x,y+182,fw,42,authPending);
-   place(AUTH_CHALLENGE_BTN,x,y+238,fw,40,authChallenge);
+   place(AUTH_CHECK_BTN,x,y+172,half,38,!authPending);
+   place(AUTH_LOGOUT_BTN,x+half+8,y+172,fw-half-8,38,!authPending);
+   place(AUTH_CANCEL_FLOW,x,y+172,fw,38,authPending);
+   place(AUTH_CHALLENGE_BTN,x,y+218,fw,38,authChallenge);
+   int ry=y+(authChallenge?268:224);
+   fieldEdit(RAVE_ROOM_INPUT,x+4,ry+22,fw-8,38);
+   place(RAVE_JOIN_BTN,x,ry+68,half,40,!authPending);
+   place(RAVE_LIST_BTN,x+half+8,ry+68,fw-half-8,40,!authPending);
   }
  }else if(screen==1||screen==2){
   auto form=setupGeometry(W,H);int fw=form.width,x=form.x,y=form.y;
@@ -626,12 +630,16 @@ static void drawAuth(Graphics& g,int W,int H){
   field(AUTH_EMAIL,y+55,fw);
   bottom=y+(authChallenge?268:214);
  }else{
-  RectF card((float)x,(float)(y+42),(float)fw,128);
+  RectF card((float)x,(float)(y+42),(float)fw,120);
   rounded(g,card,10,Color(38,255,255,255));
   outline(g,RectF(card.X+.5f,card.Y+.5f,card.Width-1,card.Height-1),10,Color(64,255,255,255));
   auto info=str(AUTH_INFO);
-  text(g,info.empty()?L"Вход выполнен":info,RectF((float)(x+14),(float)(y+52),(float)(fw-28),108),14,white,false,0,true);
-  bottom=y+(authChallenge?286:232);
+  text(g,info.empty()?L"Вход выполнен":info,RectF((float)(x+14),(float)(y+50),(float)(fw-28),104),13.5f,white,false,0,true);
+  int ry=y+(authChallenge?268:224);
+  text(g,L"Комната Rave (UUID или rave://mesh/…)",RectF((float)x,(float)ry,(float)fw,20),14,muted);
+  RectF a((float)x,(float)(ry+22),(float)fw,38);
+  rounded(g,a,6,fromRef(editColor));outline(g,RectF(a.X+.5f,a.Y+.5f,a.Width-1,a.Height-1),6,GetFocus()==ctrl[RAVE_ROOM_INPUT]?focusAccent():Color(64,255,255,255),GetFocus()==ctrl[RAVE_ROOM_INPUT]?2.f:1.f);
+  bottom=ry+114;
  }
  text(g,L"Нативный вход",RectF(h.sourceX,h.ch+13,h.sourceW,30),19,white,true);
  text(g,L"Google и Facebook открывают штатный login.html в браузере; Email использует MojoAuth Magic Link. Сессия подписывается и сохраняется локально.",RectF(h.sourceX,h.ch+52,h.sourceW,160),14,muted,false,0,true);
@@ -855,7 +863,7 @@ static void menu(){
  POINT p{13,51};ClientToScreen(wnd,&p);UINT x=TrackPopupMenu(m,TPM_LEFTALIGN|TPM_TOPALIGN|TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,wnd,nullptr);DestroyMenu(m);if(x)queue(x);
 }
 
-static int fieldAt(POINT p){for(int id:{PATH,NAME,ADDRESS,INVITE,MESSAGE,AUTH_EMAIL})if(wanted[id]&&ctrl[id]&&IsWindowEnabled(ctrl[id])&&PtInRect(&fieldHit[id],p))return id;return 0;}
+static int fieldAt(POINT p){for(int id:{PATH,NAME,ADDRESS,INVITE,MESSAGE,AUTH_EMAIL,RAVE_ROOM_INPUT})if(wanted[id]&&ctrl[id]&&IsWindowEnabled(ctrl[id])&&PtInRect(&fieldHit[id],p))return id;return 0;}
 static LRESULT CALLBACK wnd_proc(HWND h,UINT m,WPARAM a,LPARAM b){
  switch(m){
  case WM_NCCALCSIZE:if(a)return 0;break;
@@ -1020,7 +1028,7 @@ static LRESULT CALLBACK wnd_proc(HWND h,UINT m,WPARAM a,LPARAM b){
   text(g,str(id),RectF(8,0,w-16,h2),13,authSignedIn?green:white,true,1);
   if(focus)outline(g,RectF(1.5f,1.5f,w-3,h2-3),8,focusAccent(),1.8f);return TRUE;
  }
- bool primary=id==CREATE||id==JOIN||id==OPEN_OFFICIAL||id==AUTH_EMAIL_BTN;float radius=10.f;
+ bool primary=id==CREATE||id==JOIN||id==OPEN_OFFICIAL||id==AUTH_EMAIL_BTN||id==RAVE_JOIN_BTN;float radius=10.f;
  if(primary&&!disabled){
   rounded(g,RectF(1,1,w-2,h2-2),7,blend(white,ambient::rgb(0xC5CDDB),press));c=ink;
  }
@@ -1049,8 +1057,8 @@ extern "C" long gui_open(int hidden){
  edit(PATH,ES_AUTOHSCROLL,3500,L"Выбрать видео");edit(MESSAGE,ES_AUTOHSCROLL,180,L"Сообщение…");edit(SEARCH,ES_AUTOHSCROLL,100,L"Поиск локального видео…");
  // hidden backing controls are kept for the Rust API and tests.
  edit(STATUS,ES_AUTOHSCROLL,2000);edit(MEMBERS,ES_MULTILINE,3000);edit(CHAT,ES_MULTILINE,12000);edit(TIME,ES_AUTOHSCROLL,100);edit(RECENT,ES_AUTOHSCROLL,3500);edit(ACTIVITY,ES_AUTOHSCROLL,256);
- edit(AUTH_EMAIL,ES_AUTOHSCROLL,254,L"email@example.com");edit(AUTH_INFO,ES_MULTILINE,2000);
- btn(AUTH_OPEN,L"Войти в Rave");btn(AUTH_EMAIL_BTN,L"Войти по Email");btn(AUTH_GOOGLE_BTN,L"Войти через Google");btn(AUTH_FB_BTN,L"Войти через Facebook");btn(AUTH_CHALLENGE_BTN,L"Открыть проверку (Captcha)");btn(AUTH_CANCEL_FLOW,L"Отменить ожидание");btn(AUTH_LOGOUT_BTN,L"Выйти из аккаунта");btn(AUTH_CHECK_BTN,L"Проверить сессию");
+ edit(AUTH_EMAIL,ES_AUTOHSCROLL,254,L"email@example.com");edit(AUTH_INFO,ES_MULTILINE,2000);edit(RAVE_ROOM_INPUT,ES_AUTOHSCROLL,256,L"rave://mesh/... или UUID комнаты");
+ btn(AUTH_OPEN,L"Войти в Rave");btn(AUTH_EMAIL_BTN,L"Войти по Email");btn(AUTH_GOOGLE_BTN,L"Войти через Google");btn(AUTH_FB_BTN,L"Войти через Facebook");btn(AUTH_CHALLENGE_BTN,L"Открыть проверку (Captcha)");btn(AUTH_CANCEL_FLOW,L"Отменить ожидание");btn(AUTH_LOGOUT_BTN,L"Выйти из аккаунта");btn(AUTH_CHECK_BTN,L"Проверить сессию");btn(RAVE_JOIN_BTN,L"Войти в комнату Rave");btn(RAVE_LIST_BTN,L"Найти комнаты");
  btn(BROWSE,L"Выбрать");btn(CREATE,L"Создать комнату");btn(JOIN,L"Войти в Rave-Rust");btn(OPEN_OFFICIAL,L"Открыть ссылку Rave");btn(LEAVE,L"Выйти");btn(COPY,L"Пригласить");
  btn(PLAY,L"Играть");btn(BACK,L"Назад на 10 секунд");btn(FWD,L"Вперёд на 10 секунд");btn(SEND,L"Отправить сообщение");btn(CHAT_RECOVER,L"Скопировать неподтверждённые сообщения");
  btn(SEARCH_CLEAR,L"Очистить поиск");btn(HOME_NEW,L"Создать комнату");btn(HOME_JOIN,L"Войти по ссылке");btn(HOME_INVITE_CTA,L"Войти по ссылке");btn(HOME_SAMPLE,L"Попробовать демо · 0:12");btn(LOCAL,L"Выбрать файл");btn(ADVANCED,L"Настройки сети");btn(CANCEL,L"Назад");btn(MEMBER_TOGGLE,L"Участники");btn(CHAT_TAB,L"Чат");btn(CHAT_BOTTOM,L"Новые сообщения");btn(CHAT_VIS,L"Скрыть чат");btn(MUTE,L"Выключить звук");btn(FULL,L"На весь экран");btn(MENU,L"Меню");btn(WIN_MIN,L"Свернуть");btn(WIN_MAX,L"Развернуть");btn(WIN_CLOSE,L"Закрыть");btn(HOME_RECENT,L"Недавнее видео");btn(MODE_PC,L"Только этот ПК");btn(MODE_LAN,L"Локальная сеть");btn(DIRECT_URL,L"Прямая ссылка на видео");
@@ -1123,7 +1131,7 @@ extern "C" void gui_resize(int w,int h){
  }else SetWindowPos(wnd,nullptr,0,0,w,h,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
 }
 static int stepFormTab(bool backwards,int from=-1){
- std::vector<int> order=screen==0?std::vector<int>{LOCAL,DIRECT_URL,HOME_JOIN,HOME_RECENT,HOME_SAMPLE,AUTH_OPEN,WIN_MIN,WIN_MAX,WIN_CLOSE}:screen==3?std::vector<int>{LEAVE,CHAT_VIS,PLAY,BACK,FWD,SEEK,MUTE,VOLUME,FULL,COPY,CHAT_TAB,MEMBER_TOGGLE,CHAT_BOTTOM,CHAT_RECOVER,MESSAGE,SEND,WIN_MIN,WIN_MAX,WIN_CLOSE}:screen==4?std::vector<int>{CANCEL,AUTH_EMAIL,AUTH_EMAIL_BTN,AUTH_GOOGLE_BTN,AUTH_FB_BTN,AUTH_CHECK_BTN,AUTH_LOGOUT_BTN,AUTH_CANCEL_FLOW,AUTH_CHALLENGE_BTN,WIN_MIN,WIN_MAX,WIN_CLOSE}:screen==1?std::vector<int>{CANCEL,PATH,BROWSE,NAME,MODE_PC,MODE_LAN,ADVANCED,ADDRESS,CREATE,WIN_MIN,WIN_MAX,WIN_CLOSE}:std::vector<int>{CANCEL,INVITE,NAME,PATH,BROWSE,JOIN,OPEN_OFFICIAL,WIN_MIN,WIN_MAX,WIN_CLOSE};
+ std::vector<int> order=screen==0?std::vector<int>{LOCAL,DIRECT_URL,HOME_JOIN,HOME_RECENT,HOME_SAMPLE,AUTH_OPEN,WIN_MIN,WIN_MAX,WIN_CLOSE}:screen==3?std::vector<int>{LEAVE,CHAT_VIS,PLAY,BACK,FWD,SEEK,MUTE,VOLUME,FULL,COPY,CHAT_TAB,MEMBER_TOGGLE,CHAT_BOTTOM,CHAT_RECOVER,MESSAGE,SEND,WIN_MIN,WIN_MAX,WIN_CLOSE}:screen==4?std::vector<int>{CANCEL,AUTH_EMAIL,AUTH_EMAIL_BTN,AUTH_GOOGLE_BTN,AUTH_FB_BTN,AUTH_CHECK_BTN,AUTH_LOGOUT_BTN,AUTH_CANCEL_FLOW,AUTH_CHALLENGE_BTN,RAVE_ROOM_INPUT,RAVE_JOIN_BTN,RAVE_LIST_BTN,WIN_MIN,WIN_MAX,WIN_CLOSE}:screen==1?std::vector<int>{CANCEL,PATH,BROWSE,NAME,MODE_PC,MODE_LAN,ADVANCED,ADDRESS,CREATE,WIN_MIN,WIN_MAX,WIN_CLOSE}:std::vector<int>{CANCEL,INVITE,NAME,PATH,BROWSE,JOIN,OPEN_OFFICIAL,WIN_MIN,WIN_MAX,WIN_CLOSE};
  order.erase(std::remove_if(order.begin(),order.end(),[](int id){return !ctrl[id]||!(GetWindowLongPtrW(ctrl[id],GWL_STYLE)&WS_VISIBLE)||!IsWindowEnabled(ctrl[id]);}),order.end());if(order.empty())return 0;
  auto it=std::find_if(order.begin(),order.end(),[&](int id){return from>=0?from==id:ctrl[id]==GetFocus();});size_t idx=it==order.end()?(backwards?order.size()-1:0):((it-order.begin())+order.size()+(backwards?-1:1))%order.size();if(from<0)SetFocus(ctrl[order[idx]]);return order[idx];
 }
@@ -1146,6 +1154,7 @@ extern "C" int gui_pump(){
   if(m.message==WM_KEYDOWN&&m.wParam==VK_F11){fullscreen();continue;}
   if(fullScreen&&m.message==WM_KEYDOWN&&m.wParam==VK_ESCAPE){fullscreen();continue;}
   if(m.message==WM_KEYDOWN&&m.wParam==VK_RETURN&&GetFocus()==ctrl[AUTH_EMAIL]){if(!(m.lParam&(1L<<30))&&IsWindowEnabled(ctrl[AUTH_EMAIL_BTN]))queue(AUTH_EMAIL_BTN);continue;}
+  if(m.message==WM_KEYDOWN&&m.wParam==VK_RETURN&&GetFocus()==ctrl[RAVE_ROOM_INPUT]){if(!(m.lParam&(1L<<30))&&IsWindowEnabled(ctrl[RAVE_JOIN_BTN]))queue(RAVE_JOIN_BTN);continue;}
   if(m.message==WM_KEYDOWN&&m.wParam==VK_RETURN&&GetFocus()==ctrl[MESSAGE]){if(!(m.lParam&(1L<<30))&&IsWindowEnabled(ctrl[SEND]))queue(SEND);continue;}
   if(wnd&&IsDialogMessageW(wnd,&m))continue;TranslateMessage(&m);DispatchMessageW(&m);
  }if(closed)return -1;if(events.empty())return 0;int x=events.front();events.pop_front();if(x==SEEK&&!seekEvents.empty()){dispatchedSeek=seekEvents.front();seekEvents.pop_front();}if(x==SEND&&!sendDrafts.empty()){dispatchedDraft=std::move(sendDrafts.front());sendDrafts.pop_front();hasDispatchedDraft=true;}return x;

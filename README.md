@@ -1,24 +1,23 @@
-# Rave-Rust · v0.19.0 (Windows x64)
+# Rave-Rust · v0.20.0 (Windows x64)
 
-Лёгкий нативный Windows-клиент для совместного просмотра видео на **Rust + Win32 / GDI+ / Media Foundation** — без Electron, Chromium, WebView и npm.
+Лёгкий клиент Rave для Windows на **Rust + системном WebView2 / Win32** (без Electron и Chromium): нативная авторизация Rave 1.19.1, живое лобби с акриловым интерфейсом 1 в 1, серверный поиск, комнаты `mercury` / `protoo` с чатом и синхронизацией YouTube.
 
-- **Нативный вход в Rave (`v0.19`)**: вход по **Email (MojoAuth Magic Link)**, а также через **Google** и **Facebook** (`desktop/session`) с локальным сохранением сессии в `%LOCALAPPDATA%\Rave-Rust\rave_auth.json`.
-- **Свои приватные комнаты (`wire v5`)**: синхронизация локальных файлов (MP4/M4V/WMV) и прямых HTTPS-ссылок поверх TLS с закреплённым сертификатом, ролями ведущего/зрителя, надёжной очередью чата и авто-восстановлением соединения.
-- **Системная передача приглашений**: ссылки `rave.link` / `rave.watch` валидируются локально и по явному действию пользователя передаются Windows.
-
-## Нативный вход в Rave (`rave_auth.rs` + `http_win.cpp`)
-
-- **Подпись запросов Gatekeeper**: `WeMesh-Platform: Desktop`, `Client-Version: 1.19.1.2.0`, `Wemesh-Api-Version: 5.0`, `X-Challenge-Support: web/1`, `request-ts`, `ssaid` (двойной SHA-256 от `MachineGuid`) и `request-hash` (`Base64(HMAC-SHA256)`).
-- **Email Magic Link (MojoAuth)**: отправка ссылки на почту, фоновый опрос статуса и завершение цепочки `prelink` → `parse/users` → `auth2/mojo/login` → `auth/login`.
-- **Google / Facebook**: генерация `sessionId`, открытие штатного `https://rave.io/login.html` в системном браузере и опрос `desktop/session/{si}` с последующим созданием сессии.
-- **Устойчивость**: автокоррекция расхождения часов при `HTTP 401` по заголовку `Date`, автоматический fallback на зеркальные домены (`api1.a-l-p-a.com`, `api5.a-l-p-a.com`, `auth.a-l-p-a.com`), обработка `HTTP 428 ChallengeRequired` и `403 banInfo`.
-- **UI**: кнопка **«Войти в Rave»** в правом верхнем углу главного экрана (после входа показывает `@handle` или имя), отдельный экран аккаунта (`screen == 4`) с проверкой сессии и выходом (`auth/logout` + `parse/logout`).
-
-> Сессия пользователя хранится локально в `%LOCALAPPDATA%\Rave-Rust\rave_auth.json` и не попадает в репозиторий. Подключение внутрь официальных комнат `wss://<server>:443/?roomId=...` (протокол `mercury` / `protoo`) — следующий этап.
+- **WebView2-интерфейс в стиле Rave Desktop 1.19.1 (`v0.20`)**:
+  - Нативный **Windows 11 Acrylic** (`DWMWA_SYSTEMBACKDROP_TYPE = 3`, прозрачный WebView2, фолбэк `#1e1e1e` на Windows 10) и корректная максимизация `WS_POPUP` по рабочей области на нескольких мониторах.
+  - Прозрачный 5-элементный **`NavBar`** (**Аватар — Комнаты — `rave` — Настройки — Друзья**) с бейджем активных комнат друзей и отдельными кнопками окна.
+  - **Лобби комнат**: параллельная загрузка `Приглашения / Друзья / Рядом / Публичные`, пагинация по `cursor` («Загрузить ещё»), сворачиваемые секции (`localStorage`), плавающий матовый поиск (`POST meshes/search`), векторные бейджи провайдеров (**YouTube, VK, Netflix, Twitch, Google Drive, Vimeo, LIVE**), карточки `MeshThumbFC` (`aspect-ratio: 4.27`, `17.22px` радиус, аватарки в ряд с короной лидера, плавный прогресс-бар) и всплывающий **`MeshThumbTooltip`** со зрителями и возрастом комнаты.
+  - **Комната (`MeshLayout`)**: безрамочный плеер с парящими контролами по наведению, YouTube IFrame JS-синхронизация (`enablejsapi=1` + `postMessage`), перетаскиваемый разделитель ширины чата, прозрачный безрамочный чат с группировкой сообщений, таймстампами при наведении, цитатами ответов (`reply`), вложениями изображений/GIF (`media`), индикатором набора текста (`typing`), пикером эмодзи и кнопкой непрочитанных.
+  - **Экран входа (`Login`)**: минималистичный вход через **Google**, **Facebook** (`desktop/session`) и **Email (MojoAuth Magic Link)** с кольцом последнего использованного провайдера.
+  - **Горячие клавиши**: `Ctrl+F` (поиск), `Ctrl+R` (обновление), `Space` (пауза/пуск для лидера), `F11` / `Escape` (полный экран).
+- **Официальный протокол комнат (`rave_api.rs` + `rave_ws.rs` + `rave_backend.rs`)**:
+  - Gatekeeper-подписанный REST (`meshes/self`, `meshes/search`, `meshes/{id}`, `PUT meshes/{id}/state`, `DELETE meshes/{id}/devices/{deviceId}/leave`).
+  - Минимальный RFC 6455 WebSocket + `protoo` поверх `rustls` + `ring` (`BufReader`, кеш `ClientConfig`, дедлайны чтения, CRLF-проверка, `clientPing` каждые 5 с с измерением RTT, экспоненциальный backoff).
+  - Неблокирующий `Drop`, FIFO-дедуп чата, `typing` / `typing_stop`, `stateMessage` с монотонным `sequence`.
+- **Классический нативный Win32-режим (`--legacy-ui`)**: сохранён для приватных TLS `wire v5` комнат с локальными MP4/M4V/WMV и системным handoff `rave.link` / `rave.watch`.
 
 ## Быстрый старт
 
-Запуск готового бинарника: **`START.cmd`** или **`Rave-Rust.exe`**. Требуется Windows 10/11 x64 и Media Foundation (для Windows N — Media Feature Pack).
+Запуск готового бинарника: **`START.cmd`** или **`Rave-Rust.exe`** (старый Win32-режим: `Rave-Rust.exe --legacy-ui`). Требуется Windows 10/11 x64 и системный Edge WebView2 Runtime.
 
 ### Сборка из исходников
 
@@ -28,7 +27,7 @@
 build.cmd
 ```
 
-`build.cmd` компилирует C++-адаптеры (`native.cpp`, `media.cpp`, `identity.cpp`, `lan.cpp`, `http_win.cpp`) в `adapter.lib`, собирает релиз `Rave-Rust.exe` и прогоняет unit-тесты (`--offline`, без внешних зависимостей сверх `Cargo.lock`).
+`build.cmd` компилирует C++-адаптеры (`native.cpp`, `media.cpp`, `identity.cpp`, `lan.cpp`, `http_win.cpp`) в `adapter.lib`, собирает релиз `Rave-Rust.exe` и прогоняет unit-тесты (`--offline`, все зависимости зафиксированы в `Cargo.lock`).
 
 ### Дымовые проверки
 
@@ -42,10 +41,14 @@ Rave-Rust.exe --chat-smoke
 
 | Файл | Назначение |
 |---|---|
-| `main.rs` | Оркестрация приложения, GUI-цикл, синхронизатор и дымовые тесты |
+| `rave_ui.rs` + `ui/` | Win32 + WebView2 оболочка, IPC-мост (`PostWebMessageAsJson`), HTML/CSS/JS интерфейс Rave 1.19.1 |
 | `rave_auth.rs` | Клиент нативного входа Rave 1.19.1 (MojoAuth, Google/FB, Gatekeeper HMAC, хранение сессии) |
+| `rave_api.rs` | REST-клиент комнат (`meshes/self` с пагинацией, `meshes/search`, `meshes/{id}`, `state`, `leave`) |
+| `rave_ws.rs` | RFC 6455 WebSocket + `protoo` клиент для `mercury` (`stateMessage`, `chatMessage` с `reply`/`media`, `typing`) |
+| `rave_backend.rs` | Адаптер `RaveRoomBackend: RoomBackend` с `clientPing`/RTT, backoff и неблокирующим выходом |
 | `http_win.cpp` | WinHTTP HTTPS-транспорт с поддержкой прокси и чтением `MachineGuid` |
-| `native.cpp` / `gui.rs` | Нативный Win32 + GDI+ интерфейс, экраны лобби, комнат и аккаунта |
+| `main.rs` | Оркестрация приложения, запуск WebView2 или `--legacy-ui`, дымовые тесты |
+| `native.cpp` / `gui.rs` | Классический Win32 + GDI+ интерфейс для локальных MP4-комнат |
 | `media.cpp` / `source.rs` | Движок Windows Media Foundation, проверка локальных файлов и прямых HTTPS-ссылок |
 | `room.rs` / `local_backend.rs` | Общий интерфейс `RoomBackend` и адаптер локальных комнат |
 | `client.rs` / `server.rs` / `protocol.rs` / `trust.rs` | Приватный TLS `wire v5` бэкенд, роли, RTT-фильтр, чат и lease |
@@ -53,12 +56,13 @@ Rave-Rust.exe --chat-smoke
 | `handoff.rs` / `invitation.rs` | Классификация ссылок и безопасная передача `rave.link` / `rave.watch` в Windows |
 | `identity.cpp` / `lan.cpp` | Временный CNG-сертификат в памяти и определение LAN IPv4 |
 
+> Сессия пользователя хранится локально в `%LOCALAPPDATA%\Rave-Rust\rave_auth.json` и не попадает в репозиторий.
+
 ## Что дальше
 
-- Реверс и реализация WebSocket-протокола комнат (`mercury` / `protoo`: `wss://<server>:443/?roomId=<id>&peerId=<peerId>`)
-- REST-клиент комнат (`GET meshes/self`, `GET meshes/{id}`, `POST meshes`, `DELETE meshes/{id}/devices/{deviceId}/leave`)
-- Адаптер `RaveRoomBackend` поверх `RoomBackend` в `room.rs`
-- Поддержка потоков YouTube / web-источников из метаданных комнат
+- Создание своих официальных комнат Rave (`POST meshes`) и приглашение друзей
+- Просмотр списка друзей и переписки (`DM`)
+- Опциональная поддержка голоса/камер (WebRTC / mediasoup в `mercury`)
 
 ---
 

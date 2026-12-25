@@ -48,6 +48,9 @@ pub const AUTH_CHALLENGE_BTN: i32 = 150;
 pub const AUTH_CANCEL_FLOW: i32 = 151;
 pub const AUTH_LOGOUT_BTN: i32 = 152;
 pub const AUTH_CHECK_BTN: i32 = 153;
+pub const RAVE_JOIN_BTN: i32 = 154;
+pub const RAVE_LIST_BTN: i32 = 155;
+pub const RAVE_ROOM_INPUT: i32 = 24;
 extern "C" {
     fn gui_open(hidden: i32) -> i32;
     fn gui_open_official(url: *const u16) -> i32;

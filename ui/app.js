@@ -1,0 +1,1094 @@
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const send = (msg) => {
+    try {
+      window.chrome.webview.postMessage(msg);
+    } catch (e) {
+      console.error('IPC send failed', e);
+    }
+  };
+
+  const state = {
+    auth: null,
+    meshReqId: 0,
+    sections: { invited: [], friends: [], local: [], public: [] },
+    publicCursor: null,
+    loadingMore: false,
+    loadedAt: 0,
+    collapsedSections: new Set(),
+    meshMap: new Map(),
+    meshError: null,
+    loadingMeshes: false,
+    filter: '',
+    room: null,
+    lastVideoKey: '',
+    lastMembersKey: '',
+    lastYtState: '',
+    lastYtPosMs: 0,
+    lastTypingSent: 0,
+    typingStopTimer: null,
+    serverSearchActive: false,
+    lastRoomClockAt: 0,
+    renderedChatIds: new Set(),
+    lastMsgSender: null,
+    lastMsgTs: 0,
+    unseenCount: 0,
+    chatVisible: true,
+    membersOpen: false,
+    lastAmbient: '',
+  };
+
+  const SECTION_META = [
+    {
+      key: 'invited',
+      title: 'Приглашения',
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 7l8.5 6 8.5-6"/></svg>',
+    },
+    {
+      key: 'friends',
+      title: 'Друзья',
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.4"/><circle cx="16.5" cy="9.2" r="2.6"/><path d="M2.8 19.2c.7-3.4 3.1-5.2 6.2-5.2s5.5 1.8 6.2 5.2"/><path d="M15.2 14.2c2.5.1 4.4 1.5 5 4.2"/></svg>',
+    },
+    {
+      key: 'local',
+      title: 'Рядом',
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s6.5-5.6 6.5-10.4A6.5 6.5 0 0 0 5.5 10.6C5.5 15.4 12 21 12 21z"/><circle cx="12" cy="10.6" r="2.2"/></svg>',
+    },
+    {
+      key: 'public',
+      title: 'Публичные',
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5a13 13 0 0 1 0 17M12 3.5a13 13 0 0 0 0 17"/></svg>',
+    },
+  ];
+
+  const CROWN_SVG = `<svg class="crown" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 12l1-7 3.5 3L8 3.5 9.5 8 13 5l1 7H2z" fill="#ffc936" stroke="#18151f" stroke-width="0.9" stroke-linejoin="round"/></svg>`;
+  const CHEVRON_SVG = `<svg class="section-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const ICON_PLAY = '<path d="M6.5 4.5l10 5.5-10 5.5z" fill="currentColor"/>';
+  const ICON_PAUSE = '<rect x="5.5" y="4.5" width="3.5" height="11" rx="1" fill="currentColor"/><rect x="11" y="4.5" width="3.5" height="11" rx="1" fill="currentColor"/>';
+
+  function providerBadgeHtml(provider, isLive) {
+    if (isLive) return '<span class="card-provider live">LIVE</span>';
+    const p = String(provider || '').toLowerCase();
+    if (p.includes('youtube')) {
+      return '<span class="card-provider icon-only" title="YouTube"><svg viewBox="0 0 24 24"><path fill="#ff3333" d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2 31 31 0 0 0 0 12a31 31 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1A31 31 0 0 0 24 12a31 31 0 0 0-.5-5.8z"/><path fill="#fff" d="M9.6 15.6V8.4l6.3 3.6-6.3 3.6z"/></svg></span>';
+    }
+    if (p.includes('netflix')) {
+      return '<span class="card-provider icon-only" title="Netflix"><svg viewBox="0 0 24 24"><path fill="#e50914" d="M5 2h4l6 14.5V2h4v20h-4L9 7.5V22H5z"/></svg></span>';
+    }
+    if (p.includes('twitch')) {
+      return '<span class="card-provider icon-only" title="Twitch"><svg viewBox="0 0 24 24"><path fill="#9146ff" d="M4 2L2 6v14h5v2h3l2-2h4l6-6V2zm16 11l-3 3h-5l-2 2v-2H6V4h14z"/><path fill="#fff" d="M15 7h2v5h-2zm-4 0h2v5h-2z"/></svg></span>';
+    }
+    if (p.includes('drive')) {
+      return '<span class="card-provider icon-only" title="Google Drive"><svg viewBox="0 0 24 24"><path fill="#4285f4" d="M8 2h8l6 10h-8z"/><path fill="#34a853" d="M2 12L8 2l4 7-6 10z"/><path fill="#fbbc05" d="M6 19l4-7h12l-4 7z"/></svg></span>';
+    }
+    if (p.includes('vimeo')) {
+      return '<span class="card-provider icon-only" title="Vimeo"><svg viewBox="0 0 24 24"><path fill="#1ab7ea" d="M22 7.4c-.1 2.2-1.6 5.2-4.6 9-3.1 4-5.7 6-7.8 6-1.3 0-2.4-1.2-3.3-3.6L4.5 12c-.7-2.4-1.4-3.6-2.2-3.6-.2 0-.8.4-1.8 1.1L0 8.1c1.1-1 2.2-2 3.2-2.9 1.4-1.2 2.5-1.9 3.2-2 1.7-.2 2.7 1 3.1 3.5.4 2.7.7 4.4.9 5.1.5 2.2 1 3.3 1.6 3.3.5 0 1.2-.8 2.2-2.3s1.5-2.7 1.6-3.5c.1-1.3-.4-2-1.6-2-.6 0-1.1.1-1.7.4 1.1-3.7 3.3-5.5 6.4-5.4 2.3.1 3.4 1.6 3.1 4.5z"/></svg></span>';
+    }
+    if (p === 'vk' || p.includes('vkvideo') || p.includes('vk.')) {
+      return '<span class="card-provider icon-only" title="VK Видео"><svg viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#0077ff"/><path fill="#fff" d="M12.8 16.2c-4.7 0-7.4-3.2-7.5-8.5h2.4c.1 3.9 1.8 5.5 3.1 5.9V7.7h2.2v3.3c1.3-.1 2.7-1.7 3.2-3.3h2.2c-.4 2-1.9 3.6-3 4.2 1.1.5 2.8 1.9 3.4 4.3h-2.5c-.5-1.7-1.8-3-3.5-3.2v3.2h-.2z"/></svg></span>';
+    }
+    if (!p) return '';
+    return `<span class="card-provider">${esc(p.toUpperCase())}</span>`;
+  }
+
+  function formatRoomAge(createdAt) {
+    if (!createdAt) return '';
+    const ts = Date.parse(createdAt);
+    if (!Number.isFinite(ts)) return '';
+    const mins = Math.floor((Date.now() - ts) / 60_000);
+    if (mins < 1) return 'Открыта только что';
+    if (mins < 60) return `Открыта ${mins} мин`;
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return m > 0 ? `Открыта ${h} ч ${m} мин` : `Открыта ${h} ч`;
+  }
+
+  function loadCollapsedSections() {
+    try {
+      const arr = JSON.parse(localStorage.getItem('rave_collapsed_sections') || '[]');
+      if (Array.isArray(arr)) state.collapsedSections = new Set(arr);
+    } catch {}
+  }
+  function saveCollapsedSections() {
+    try { localStorage.setItem('rave_collapsed_sections', JSON.stringify([...state.collapsedSections])); } catch {}
+  }
+  loadCollapsedSections();
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+  }
+
+  function safeHttpUrl(raw) {
+    if (!raw || typeof raw !== 'string') return null;
+    try {
+      const u = new URL(raw.trim());
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+      return u.href;
+    } catch {
+      return null;
+    }
+  }
+
+  function parseYouTubeId(raw) {
+    const safe = safeHttpUrl(raw);
+    if (!safe) return null;
+    try {
+      const u = new URL(safe);
+      const h = u.hostname.toLowerCase();
+      let candidate = null;
+      if (h === 'youtu.be') {
+        candidate = u.pathname.slice(1).split('/')[0];
+      } else if (h === 'youtube.com' || h.endsWith('.youtube.com')) {
+        candidate = u.searchParams.get('v')
+          || (u.pathname.match(/\/(?:embed|shorts|live)\/([a-zA-Z0-9_-]+)/) || [])[1]
+          || null;
+      }
+      return candidate && /^[a-zA-Z0-9_-]{6,20}$/.test(candidate) ? candidate : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function avatarColor(seed) {
+    const palette = ['#6f67b8', '#42879b', '#a15b87', '#528d7b', '#af7e63', '#526ea8'];
+    let h = 2166136261;
+    const s = String(seed || '?');
+    for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+    return palette[Math.abs(h) % palette.length];
+  }
+
+  function avatarHtml(name, url, sizeClass = 'avatar-md', isLeader = false) {
+    const letter = esc((name || '?').replace(/^@/, '').slice(0, 1).toUpperCase() || '?');
+    const safeUrl = safeHttpUrl(url);
+    const img = safeUrl ? `<img src="${esc(safeUrl)}" alt="" loading="lazy" decoding="async" />` : '';
+    return `<span class="avatar-wrap"><span class="avatar ${sizeClass}" style="background:${avatarColor(name)}"><span class="avatar-fallback">${letter}</span>${img}</span>${isLeader ? CROWN_SVG : ''}</span>`;
+  }
+
+  function setSingleAvatar(el, label, rawUrl) {
+    const letter = (label || 'R').replace(/^@/, '').slice(0, 1).toUpperCase() || 'R';
+    const safeUrl = safeHttpUrl(rawUrl);
+    el.style.background = avatarColor(label);
+    el.innerHTML = `<span class="avatar-fallback">${esc(letter)}</span>${safeUrl ? `<img src="${esc(safeUrl)}" alt="" decoding="async" />` : ''}`;
+  }
+
+  function fmtTime(sec) {
+    const s = Math.max(0, Math.floor(sec || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    const p = (n) => String(n).padStart(2, '0');
+    return h > 0 ? `${h}:${p(m)}:${p(r)}` : `${p(m)}:${p(r)}`;
+  }
+
+  function fmtClockNow() {
+    const d = new Date();
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  // Delegated broken-image cleanup (strict CSP, zero inline onerror)
+  document.addEventListener('error', (e) => {
+    const t = e.target;
+    if (t && t.tagName === 'IMG') t.remove();
+  }, true);
+
+  let toastTimer = null;
+  function showToast(text, kind = 'info') {
+    const el = $('toast');
+    el.textContent = text;
+    el.className = `toast ${kind}`;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add('hidden'), 3200);
+  }
+
+  function setAmbient(rawUrl) {
+    const safe = safeHttpUrl(rawUrl) || '';
+    if (safe === state.lastAmbient) return;
+    state.lastAmbient = safe;
+    const el = $('ambient');
+    if (safe) {
+      el.style.backgroundImage = `url("${safe}")`;
+      el.classList.add('has-thumb');
+    } else {
+      el.style.backgroundImage = '';
+      el.classList.remove('has-thumb');
+    }
+  }
+
+  function markLastProvider(provider) {
+    if (!provider) return;
+    try { localStorage.setItem('rave_last_provider', provider); } catch {}
+    syncLastProviderRing();
+  }
+
+  function syncLastProviderRing() {
+    let last = '';
+    try { last = localStorage.getItem('rave_last_provider') || ''; } catch {}
+    document.querySelectorAll('.login-provider').forEach((el) => {
+      const match = el.dataset.provider === last;
+      el.querySelector('.provider-last-ring')?.classList.toggle('hidden', !match);
+      el.querySelector('.provider-last-label')?.classList.toggle('hidden', !match);
+    });
+  }
+
+  function renderAuth(a) {
+    state.auth = a;
+    if (!a.signedIn) {
+      $('view-login').classList.remove('hidden');
+      $('view-app').classList.add('hidden');
+      $('login-status').textContent = a.notice || '';
+      $('btn-login-cancel').classList.toggle('hidden', !a.pending);
+      $('btn-login-challenge').classList.toggle('hidden', !a.challengeUrl);
+      $('btn-login-verify').classList.toggle('hidden', !a.challengeUrl);
+      syncLastProviderRing();
+      setAmbient('');
+      return;
+    }
+
+    if (a.session?.provider) {
+      const p = a.session.provider.toLowerCase();
+      if (p.includes('google')) markLastProvider('google');
+      else if (p.includes('facebook') || p === 'fb') markLastProvider('facebook');
+      else if (p.includes('mojo') || p.includes('email')) markLastProvider('email');
+    }
+
+    $('view-login').classList.add('hidden');
+    $('view-app').classList.remove('hidden');
+
+    const s = a.session || {};
+    const label = s.handle ? `@${s.handle.replace(/^@/, '')}` : (s.name || s.email || 'Rave');
+    setSingleAvatar($('nav-avatar'), label, s.avatar);
+    setSingleAvatar($('pop-avatar'), label, s.avatar);
+    $('pop-name').textContent = s.name || label;
+    $('pop-handle').textContent = label;
+    $('pop-id').textContent = s.userId ? `ID ${s.userId}` : '';
+    $('pop-notice').textContent = a.notice || '';
+  }
+
+  function matchFilter(m, q) {
+    if (!q) return true;
+    return (m.video_title || '').toLowerCase().includes(q)
+      || (m.video_author || '').toLowerCase().includes(q)
+      || (m.video_provider || '').toLowerCase().includes(q)
+      || (m.id || '').toLowerCase().includes(q)
+      || (m.users || []).some((u) => (u.name || '').toLowerCase().includes(q));
+  }
+
+  function renderCardHtml(m) {
+    const playing = String(m.status || '').toLowerCase() === 'play';
+    const title = m.video_title || m.url || `Комната ${m.id.slice(0, 8)}`;
+    const dur = m.video_duration_s || 0;
+    const elapsed = playing && state.loadedAt > 0 ? (Date.now() - state.loadedAt) / 1000 : 0;
+    const pos = Math.min(dur || (m.position_s || 0) + elapsed, Math.max(0, (m.position_s || 0) + elapsed));
+    const ratio = dur > 0 ? Math.max(0, Math.min(1, pos / dur)) : (playing ? 0.35 : 0);
+    const allUsers = m.users || [];
+    const showMax = allUsers.length === 5 ? 5 : 4;
+    const visible = allUsers.slice(0, showMax);
+    const extra = allUsers.length - visible.length;
+    const safeThumb = safeHttpUrl(m.video_thumbnail);
+    const thumbHtml = safeThumb
+      ? `<img class="card-thumb" src="${esc(safeThumb)}" alt="" loading="lazy" decoding="async" />`
+      : `<div class="card-thumb-fallback">▶</div>`;
+    const provHtml = providerBadgeHtml(m.video_provider, m.is_live);
+    const avatarsHtml = visible.map((u) => {
+      const safeAv = safeHttpUrl(u.avatar);
+      const letter = esc((u.name || '?').replace(/^@/, '').slice(0, 1).toUpperCase() || '?');
+      return `<div class="card-avatar-slot">
+        <span class="avatar avatar-card" style="background:${avatarColor(u.name)}"><span class="avatar-fallback">${letter}</span>${safeAv ? `<img src="${esc(safeAv)}" alt="" loading="lazy" decoding="async" />` : ''}</span>
+        ${u.is_leader ? CROWN_SVG : ''}
+      </div>`;
+    }).join('') + (extra > 0 ? `<div class="card-avatar-more">+${extra}</div>` : '');
+
+    return `
+      <div class="room-card" role="button" tabindex="0" data-id="${esc(m.id)}">
+        <div class="card-left">
+          ${thumbHtml}
+          ${provHtml}
+          <div class="card-join-cue" aria-hidden="true">▶</div>
+        </div>
+        <div class="card-right">
+          <div class="card-title-box">
+            <div class="card-title">${esc(title)}</div>
+          </div>
+          <div class="card-avatars-row">${avatarsHtml}</div>
+          <div class="card-progress-wrap ${playing ? '' : 'paused'}">
+            <div class="card-progress-fill" style="--progress:${ratio.toFixed(3)}"></div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderLobby() {
+    const errEl = $('lobby-error');
+    if (state.meshError) {
+      errEl.textContent = state.meshError;
+      errEl.classList.remove('hidden');
+    } else {
+      errEl.classList.add('hidden');
+    }
+
+    const sectionsEl = $('lobby-sections');
+    const emptyEl = $('lobby-empty');
+    const footerEl = $('lobby-loading-footer');
+    const moreWrap = $('lobby-more-wrap');
+
+    if (state.loadingMeshes) {
+      $('btn-refresh').classList.add('spin');
+      emptyEl.classList.add('hidden');
+      moreWrap.classList.add('hidden');
+      footerEl.classList.remove('hidden');
+      sectionsEl.innerHTML = `<section>
+        <div class="lobby-section-header">${SECTION_META[3].icon}<span>Публичные</span></div>
+        <div class="lobby-grid">${Array.from({ length: 6 }, () => '<div class="skeleton" aria-hidden="true"></div>').join('')}</div>
+      </section>`;
+      return;
+    }
+
+    $('btn-refresh').classList.remove('spin');
+    footerEl.classList.add('hidden');
+
+    const q = state.filter.trim().toLowerCase();
+    let totalShown = 0;
+    const html = SECTION_META.map((sec) => {
+      const items = (state.sections[sec.key] || []).filter((m) => matchFilter(m, q));
+      if (items.length === 0) return '';
+      totalShown += items.length;
+      const collapsed = state.collapsedSections.has(sec.key);
+      return `<section data-section="${sec.key}" class="${collapsed ? 'collapsed' : ''}">
+        <button type="button" class="lobby-section-header" data-toggle-section="${sec.key}" aria-expanded="${collapsed ? 'false' : 'true'}">
+          ${sec.icon}<span>${sec.title}</span>${CHEVRON_SVG}
+        </button>
+        <div class="lobby-grid">${items.map(renderCardHtml).join('')}</div>
+      </section>`;
+    }).join('');
+
+    sectionsEl.innerHTML = html;
+    emptyEl.classList.toggle('hidden', totalShown > 0);
+    moreWrap.classList.toggle('hidden', !state.publicCursor || !!q || state.collapsedSections.has('public'));
+    $('btn-load-more').disabled = state.loadingMore;
+    $('btn-load-more').textContent = state.loadingMore ? 'Загрузка…' : 'Загрузить ещё';
+  }
+
+  function requestAllMeshes(silent = false) {
+    state.meshReqId += 1;
+    state.loadingMore = false;
+    if (!silent) {
+      state.loadingMeshes = true;
+      state.meshError = null;
+      renderLobby();
+    }
+    send({ cmd: 'list_all_meshes', reqId: state.meshReqId });
+  }
+
+  // Hover MeshThumbTooltip
+  const tooltip = $('mesh-tooltip');
+  let ttTimer = null;
+  let ttActiveId = '';
+  function showTooltipFor(card, clientX, clientY) {
+    const m = state.meshMap.get(card.dataset.id);
+    if (!m) return;
+    ttActiveId = m.id;
+    const playing = String(m.status || '').toLowerCase() === 'play';
+    const dur = m.video_duration_s || 0;
+    const pos = Math.min(dur || m.position_s || 0, Math.max(0, m.position_s || 0));
+    const ratio = dur > 0 ? Math.max(0, Math.min(1, pos / dur)) : (playing ? 0.35 : 0);
+
+    $('tt-title').textContent = m.video_title || m.url || `Комната ${m.id.slice(0, 8)}`;
+    const bits = [];
+    if (m.video_author) bits.push(m.video_author);
+    if (m.is_live) bits.push('LIVE');
+    else if (m.video_provider) bits.push(m.video_provider.toUpperCase());
+    $('tt-author').textContent = bits.join(' • ');
+    $('tt-state-ico').textContent = playing ? '▶' : '⏸';
+    $('tt-time').textContent = dur > 0 ? `${fmtTime(pos)} / ${fmtTime(dur)}` : (playing ? 'Воспроизведение' : 'Пауза');
+    $('tt-track').classList.toggle('paused', !playing);
+    $('tt-fill').style.setProperty('--progress', ratio.toFixed(3));
+    const users = m.users || [];
+    const count = users.length;
+    if (count > 0) {
+      const names = users.slice(0, 3).map((u) => u.name).filter(Boolean);
+      const rest = count - names.length;
+      const tail = rest > 0 ? ` и ещё ${rest}` : '';
+      $('tt-watching').textContent = names.length ? `${count} смотрят · ${names.join(', ')}${tail}` : `${count} смотрят`;
+    } else {
+      $('tt-watching').textContent = '0 смотрят';
+    }
+    const ageStr = formatRoomAge(m.created_at);
+    $('tt-age-row').classList.toggle('hidden', !ageStr);
+    $('tt-age').textContent = ageStr;
+
+    tooltip.classList.remove('hidden');
+    const tw = tooltip.offsetWidth || 320;
+    const th = tooltip.offsetHeight || 110;
+    const x = Math.min(window.innerWidth - tw - 12, Math.max(12, clientX + 14));
+    const y = Math.min(window.innerHeight - th - 12, Math.max(12, clientY + 14));
+    tooltip.style.left = `${x}px`;
+    tooltip.style.top = `${y}px`;
+  }
+  function hideTooltip() {
+    clearTimeout(ttTimer);
+    ttActiveId = '';
+    tooltip.classList.add('hidden');
+  }
+
+  function renderTyping(names) {
+    const el = $('room-typing');
+    const arr = Array.isArray(names) ? names.filter(Boolean) : [];
+    if (arr.length === 0) {
+      el.classList.add('hidden');
+      el.textContent = '';
+      return;
+    }
+    el.textContent = arr.length === 1
+      ? `${arr[0]} печатает…`
+      : arr.length === 2
+        ? `${arr[0]} и ${arr[1]} печатают…`
+        : `${arr[0]} и ещё ${arr.length - 1} печатают…`;
+    el.classList.remove('hidden');
+  }
+
+  function syncYouTubeIframe(play, posMs) {
+    const iframe = $('video-stage').querySelector('iframe');
+    if (!iframe || !iframe.contentWindow) return;
+    const stateKey = play ? 'play' : 'pause';
+    if (state.lastYtState !== stateKey) {
+      state.lastYtState = stateKey;
+      try {
+        iframe.contentWindow.postMessage(JSON.stringify({
+          event: 'command',
+          func: play ? 'playVideo' : 'pauseVideo',
+          args: [],
+        }), 'https://www.youtube.com');
+      } catch {}
+    }
+    if (Math.abs((posMs || 0) - state.lastYtPosMs) > 6000) {
+      state.lastYtPosMs = posMs || 0;
+      try {
+        iframe.contentWindow.postMessage(JSON.stringify({
+          event: 'command',
+          func: 'seekTo',
+          args: [Math.floor((posMs || 0) / 1000), true],
+        }), 'https://www.youtube.com');
+      } catch {}
+    } else {
+      state.lastYtPosMs = posMs || 0;
+    }
+  }
+
+  function updateRoomClock(posMs, durMs, play, rtt) {
+    const posS = (posMs || 0) / 1000;
+    const durS = (durMs || 0) / 1000;
+    $('player-time').textContent = `${fmtTime(posS)} / ${fmtTime(durS)}`;
+    const ratio = durS > 0 ? Math.max(0, Math.min(1, posS / durS)) : 0;
+    $('player-seek-fill').style.setProperty('--progress', ratio.toFixed(4));
+    $('player-thumb').style.setProperty('--progress', ratio.toFixed(4));
+    const rttEl = $('player-rtt');
+    if (rtt > 0) {
+      rttEl.textContent = `${rtt} мс`;
+      rttEl.classList.remove('hidden');
+    } else {
+      rttEl.classList.add('hidden');
+    }
+    const ico = $('ico-play');
+    const wanted = play ? ICON_PAUSE : ICON_PLAY;
+    if (ico.dataset.state !== (play ? 'p' : 's')) {
+      ico.dataset.state = play ? 'p' : 's';
+      ico.innerHTML = wanted;
+    }
+    $('player-overlay').classList.toggle('pinned', !play);
+  }
+
+  function renderRoom(r) {
+    state.room = r;
+    const active = !!r && !!r.active;
+    hideTooltip();
+    $('stage-lobby').classList.toggle('hidden', active);
+    $('stage-room').classList.toggle('hidden', !active);
+    $('nav-home-row').classList.toggle('hidden', active);
+    $('nav-room-row').classList.toggle('hidden', !active);
+
+    if (!active) {
+      document.body.classList.remove('room-fullscreen');
+      state.lastVideoKey = '';
+      state.lastYtState = '';
+      state.lastYtPosMs = 0;
+      state.lastMembersKey = '';
+      state.renderedChatIds.clear();
+      state.lastMsgSender = null;
+      state.lastMsgTs = 0;
+      state.unseenCount = 0;
+      renderTyping([]);
+      $('emoji-popover').classList.add('hidden');
+      $('btn-chat-unseen').classList.add('hidden');
+      $('video-stage').innerHTML = '';
+      $('room-chat-list').innerHTML = '';
+      setAmbient('');
+      return;
+    }
+
+    setAmbient(r.videoThumbnail || '');
+    $('room-nav-title').textContent = r.videoTitle || `Комната ${(r.meshId || '').slice(0, 8)}`;
+    const pill = $('room-nav-pill');
+    pill.textContent = r.status || '—';
+    pill.className = `status-pill ${r.statusKind || 'connecting'}`;
+
+    const safeVideoUrl = safeHttpUrl(r.videoUrl);
+    const ytId = parseYouTubeId(safeVideoUrl);
+    const isDirect = safeVideoUrl && /\.(mp4|webm|m4v)(\?|$)/i.test(safeVideoUrl);
+    const videoKey = `${r.meshId}|${safeVideoUrl || ''}`;
+    if (videoKey !== state.lastVideoKey) {
+      state.lastVideoKey = videoKey;
+      const stage = $('video-stage');
+      const overlay = $('video-overlay');
+      if (ytId) {
+        const startSec = Math.floor((r.posMs || 0) / 1000);
+        const originParam = encodeURIComponent(location.origin);
+        state.lastYtState = r.play ? 'play' : 'pause';
+        state.lastYtPosMs = r.posMs || 0;
+        stage.innerHTML = `<iframe src="https://www.youtube.com/embed/${encodeURIComponent(ytId)}?start=${startSec}&autoplay=${r.play ? 1 : 0}&rel=0&enablejsapi=1&origin=${originParam}" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>`;
+        overlay.classList.add('hidden');
+      } else if (isDirect) {
+        stage.innerHTML = `<video id="direct-video" src="${esc(safeVideoUrl)}" controls autoplay></video>`;
+        overlay.classList.add('hidden');
+      } else {
+        stage.innerHTML = '';
+        $('vo-provider').textContent = (r.videoProvider || 'RAVE').toUpperCase();
+        $('vo-title').textContent = r.videoTitle || 'Комната синхронизирована';
+        $('vo-sub').textContent = safeVideoUrl
+          ? 'Этот источник нельзя встроить напрямую — откройте в браузере, чат и участники активны.'
+          : 'Чат и список участников комнаты активны.';
+        $('btn-vo-open').classList.toggle('hidden', !safeVideoUrl);
+        overlay.classList.remove('hidden');
+      }
+    }
+
+    state.lastRoomClockAt = Date.now();
+    updateRoomClock(r.posMs, r.durMs, r.play, r.rtt || 0);
+    syncYouTubeIframe(r.play, r.posMs || 0);
+    renderTyping(r.typing || []);
+    const isHost = r.role === 'host';
+    $('btn-play').disabled = !isHost || r.statusKind !== 'connected';
+    $('player-thumb').classList.toggle('host', isHost);
+
+    // Members
+    const members = r.members || [];
+    const leaderIds = new Set(members.filter((u) => u.host).map((u) => u.id));
+    const membersKey = members.map((u) => `${u.id}:${u.host ? 1 : 0}:${u.name}:${u.avatar || ''}`).join('|');
+    if (membersKey !== state.lastMembersKey) {
+      state.lastMembersKey = membersKey;
+      $('room-avatar-stack').innerHTML = members.slice(0, 4)
+        .map((u) => avatarHtml(u.name, u.avatar, 'avatar-md', u.host)).join('');
+      $('room-member-count').textContent = `${members.length} в комнате`;
+      $('room-members-panel').innerHTML = members.map((u) => `
+        <div class="member-row">
+          ${avatarHtml(u.name, u.avatar, 'avatar-md', u.host)}
+          <span>${esc(u.name)}</span>
+          ${u.host ? '<span class="member-role">Лидер</span>' : ''}
+        </div>
+      `).join('');
+    }
+
+    // Incremental flat chat rows with consecutive grouping + hover timestamp + unseen counter
+    const chat = r.chat || [];
+    $('room-chat-empty').classList.toggle('hidden', chat.length > 0);
+    const listEl = $('room-chat-list');
+    const scrollEl = $('room-chat-scroll');
+    const myId = state.auth?.session?.userId;
+    const nearBottom = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 64;
+    let appended = 0;
+
+    if (chat.length === 0 && listEl.childElementCount > 0) {
+      listEl.innerHTML = '';
+      state.renderedChatIds.clear();
+      state.lastMsgSender = null;
+      state.lastMsgTs = 0;
+    } else {
+      const nowMs = Date.now();
+      for (const c of chat) {
+        if (state.renderedChatIds.has(c.id)) continue;
+        state.renderedChatIds.add(c.id);
+        const own = myId != null && c.from === myId;
+        const grouped = state.lastMsgSender === c.from && (nowMs - state.lastMsgTs) < 120_000;
+        state.lastMsgSender = c.from;
+        state.lastMsgTs = nowMs;
+
+        const div = document.createElement('div');
+        div.className = `chat-msg${own ? ' own' : ''}${grouped ? ' group-cont' : ''}`;
+        const replyHtml = c.replyText
+          ? `<div class="chat-reply-quote">${esc(c.replyText)}</div>`
+          : '';
+        const safeMedia = safeHttpUrl(c.mediaUrl);
+        const mediaHtml = safeMedia
+          ? `<img class="chat-media-img" src="${esc(safeMedia)}" alt="" loading="lazy" decoding="async" />`
+          : '';
+        const textHtml = c.text ? `<div class="chat-msg-text">${esc(c.text)}</div>` : '';
+        div.innerHTML = `
+          <div class="chat-avatar-lane">${grouped ? '' : avatarHtml(c.name, c.avatar, 'avatar-md', leaderIds.has(c.from))}</div>
+          <div class="chat-msg-body">
+            <div class="chat-msg-head">
+              <span class="chat-msg-name">${esc(c.name)}</span>
+              <span class="chat-time">${fmtClockNow()}</span>
+            </div>
+            ${replyHtml}${textHtml}${mediaHtml}
+          </div>
+        `;
+        listEl.appendChild(div);
+        appended += 1;
+      }
+      while (listEl.childElementCount > 200) {
+        listEl.firstElementChild.remove();
+      }
+    }
+
+    if (appended > 0) {
+      if (nearBottom) {
+        scrollEl.scrollTop = scrollEl.scrollHeight;
+        state.unseenCount = 0;
+        $('btn-chat-unseen').classList.add('hidden');
+      } else {
+        state.unseenCount += appended;
+        $('chat-unseen-count').textContent = String(state.unseenCount);
+        $('btn-chat-unseen').classList.remove('hidden');
+      }
+    }
+
+    const noteEl = $('room-chat-note');
+    if (r.unconfirmedChat > 0) {
+      noteEl.textContent = `Не подтверждено сообщений: ${r.unconfirmedChat}`;
+      noteEl.classList.remove('hidden');
+    } else if (r.pendingChat > 0) {
+      noteEl.textContent = `Отправка: ${r.pendingChat}…`;
+      noteEl.classList.remove('hidden');
+    } else {
+      noteEl.classList.add('hidden');
+    }
+    updateChatSendBtn();
+  }
+
+  function updateChatSendBtn() {
+    const canSend = !!state.room?.chatAccepting && $('chat-input').value.trim().length > 0;
+    $('btn-chat-send').disabled = !canSend;
+  }
+
+  function handleEvent(evt) {
+    if (!evt || !evt.type) return;
+    if (evt.type === 'env') {
+      document.body.classList.toggle('acrylic', !!evt.acrylic);
+      document.body.classList.toggle('no-acrylic', !evt.acrylic);
+    } else if (evt.type === 'auth') {
+      const wasSignedIn = !!state.auth?.signedIn;
+      renderAuth(evt);
+      if (evt.signedIn && !wasSignedIn) requestAllMeshes();
+    } else if (evt.type === 'meshesAll') {
+      if (evt.reqId && evt.reqId !== state.meshReqId) return;
+      state.loadingMeshes = false;
+      state.loadingMore = false;
+      if (evt.append) {
+        const seen = new Set(state.sections.public.map((m) => m.id));
+        for (const m of (evt.public || [])) {
+          if (!seen.has(m.id)) {
+            state.sections.public.push(m);
+            state.meshMap.set(m.id, m);
+          }
+        }
+      } else {
+        state.loadedAt = Date.now();
+        state.sections = {
+          invited: evt.invited || [],
+          friends: evt.friends || [],
+          local: evt.local || [],
+          public: evt.public || [],
+        };
+        state.meshMap.clear();
+        for (const k of ['invited', 'friends', 'local', 'public']) {
+          for (const m of state.sections[k]) state.meshMap.set(m.id, m);
+        }
+      }
+      state.publicCursor = evt.publicCursor || null;
+      state.meshError = evt.error || null;
+      const friendsCount = (state.sections.friends || []).length;
+      const fBadge = $('nav-friends-badge');
+      if (fBadge) {
+        fBadge.textContent = String(friendsCount);
+        fBadge.classList.toggle('hidden', friendsCount === 0);
+      }
+      renderLobby();
+    } else if (evt.type === 'room') {
+      renderRoom(evt);
+    } else if (evt.type === 'roomTime') {
+      if (state.room?.active) {
+        state.room.posMs = evt.posMs;
+        state.room.durMs = evt.durMs;
+        state.room.play = evt.play;
+        state.room.rtt = evt.rtt;
+        state.lastRoomClockAt = Date.now();
+        updateRoomClock(evt.posMs, evt.durMs, evt.play, evt.rtt);
+        if (Array.isArray(evt.typing)) renderTyping(evt.typing);
+      }
+    } else if (evt.type === 'toast') {
+      showToast(evt.text, evt.kind || 'info');
+    }
+  }
+
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.addEventListener('message', (e) => {
+      const data = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
+      handleEvent(data);
+    });
+  }
+  window.__raveEvent = handleEvent;
+
+  // Delegated Lobby grid events + MeshThumbTooltip
+  const sectionsRoot = $('lobby-sections');
+  sectionsRoot.addEventListener('click', (e) => {
+    const hdr = e.target.closest('[data-toggle-section]');
+    if (hdr) {
+      const key = hdr.dataset.toggleSection;
+      if (state.collapsedSections.has(key)) state.collapsedSections.delete(key);
+      else state.collapsedSections.add(key);
+      saveCollapsedSections();
+      renderLobby();
+      return;
+    }
+    const card = e.target.closest('.room-card');
+    if (!card) return;
+    const mesh = state.meshMap.get(card.dataset.id);
+    if (mesh) send({ cmd: 'join_mesh', id: mesh.id, meta: mesh });
+  });
+  $('btn-load-more').addEventListener('click', () => {
+    if (!state.publicCursor || state.loadingMore) return;
+    state.loadingMore = true;
+    state.meshReqId += 1;
+    renderLobby();
+    send({ cmd: 'load_more_public', cursor: state.publicCursor, reqId: state.meshReqId });
+  });
+  sectionsRoot.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const card = e.target.closest('.room-card');
+    if (!card) return;
+    e.preventDefault();
+    const mesh = state.meshMap.get(card.dataset.id);
+    if (mesh) send({ cmd: 'join_mesh', id: mesh.id, meta: mesh });
+  });
+  sectionsRoot.addEventListener('mousemove', (e) => {
+    const card = e.target.closest('.room-card');
+    if (!card) { hideTooltip(); return; }
+    if (ttActiveId === card.dataset.id) return;
+    clearTimeout(ttTimer);
+    const { clientX, clientY } = e;
+    ttTimer = setTimeout(() => showTooltipFor(card, clientX, clientY), 260);
+  });
+  sectionsRoot.addEventListener('mouseleave', hideTooltip);
+  $('stage-lobby').addEventListener('scroll', hideTooltip, { passive: true });
+
+  // Draggable room splitter
+  const splitter = $('room-splitter');
+  const meshLayout = $('stage-room');
+  splitter.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || !state.chatVisible) return;
+    e.preventDefault();
+    meshLayout.classList.add('resizing');
+    const onMove = (ev) => {
+      const w = Math.max(260, Math.min(540, window.innerWidth - ev.clientX - 8));
+      meshLayout.style.setProperty('--chat-width', `${w}px`);
+    };
+    const onUp = () => {
+      meshLayout.classList.remove('resizing');
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  });
+
+  // Unseen scroll-to-bottom button
+  $('room-chat-scroll').addEventListener('scroll', () => {
+    const sc = $('room-chat-scroll');
+    if (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 48) {
+      state.unseenCount = 0;
+      $('btn-chat-unseen').classList.add('hidden');
+    }
+  }, { passive: true });
+  $('btn-chat-unseen').addEventListener('click', () => {
+    const sc = $('room-chat-scroll');
+    sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
+    state.unseenCount = 0;
+    $('btn-chat-unseen').classList.add('hidden');
+  });
+
+  // Window drag & controls
+  document.querySelectorAll('.win-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      send({ cmd: `win_${btn.dataset.win}` });
+    });
+  });
+  document.querySelectorAll('.drag-area').forEach((area) => {
+    area.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest('.no-drag, .win-controls, button, input, form')) return;
+      send({ cmd: 'win_drag' });
+    });
+    area.addEventListener('dblclick', (e) => {
+      if (e.target.closest('.no-drag, .win-controls, button, input, form')) return;
+      send({ cmd: 'win_max' });
+    });
+  });
+
+  document.addEventListener('keydown', (e) => {
+    const inInput = ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName || '');
+    if (e.key === 'Escape') {
+      if (document.body.classList.contains('room-fullscreen')) {
+        document.body.classList.remove('room-fullscreen');
+        return;
+      }
+      $('emoji-popover').classList.add('hidden');
+      $('popover-profile').classList.add('hidden');
+      $('btn-profile').setAttribute('aria-expanded', 'false');
+    } else if (e.key === 'F11' && state.room?.active) {
+      e.preventDefault();
+      document.body.classList.toggle('room-fullscreen');
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && state.auth?.signedIn && !state.room?.active) {
+      e.preventDefault();
+      $('nav-search-input').focus();
+      $('nav-search-input').select();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r' && state.auth?.signedIn && !state.room?.active) {
+      e.preventDefault();
+      requestAllMeshes(false);
+    } else if (e.key === ' ' && !inInput && state.room?.active && state.room.role === 'host') {
+      e.preventDefault();
+      send({ cmd: 'set_playback', posMs: state.room.posMs || 0, play: !state.room.play });
+    }
+  });
+
+  // Settings: dim backdrop toggle
+  const dimChk = $('chk-dim-backdrop');
+  try {
+    const savedDim = localStorage.getItem('rave_dim_backdrop') === '1';
+    dimChk.checked = savedDim;
+    document.body.classList.toggle('dim-backdrop', savedDim);
+  } catch {}
+  dimChk.addEventListener('change', () => {
+    document.body.classList.toggle('dim-backdrop', dimChk.checked);
+    try { localStorage.setItem('rave_dim_backdrop', dimChk.checked ? '1' : '0'); } catch {}
+  });
+
+  // Smooth client-side lobby progress tick + active room clock tick + 45s auto-refresh
+  setInterval(() => {
+    if (document.hidden) return;
+    if (state.room?.active && state.room.play && state.lastRoomClockAt > 0) {
+      const dt = Date.now() - state.lastRoomClockAt;
+      state.lastRoomClockAt = Date.now();
+      state.room.posMs = Math.min(state.room.durMs || Infinity, (state.room.posMs || 0) + dt);
+      updateRoomClock(state.room.posMs, state.room.durMs, true, state.room.rtt || 0);
+      return;
+    }
+    if (!state.auth?.signedIn || state.room?.active || state.loadedAt === 0) return;
+    const elapsed = (Date.now() - state.loadedAt) / 1000;
+    document.querySelectorAll('.room-card').forEach((card) => {
+      const m = state.meshMap.get(card.dataset.id);
+      if (!m || String(m.status || '').toLowerCase() !== 'play' || !m.video_duration_s) return;
+      const ratio = Math.max(0, Math.min(1, ((m.position_s || 0) + elapsed) / m.video_duration_s));
+      card.querySelector('.card-progress-fill')?.style.setProperty('--progress', ratio.toFixed(3));
+    });
+  }, 500);
+  setInterval(() => {
+    if (state.auth?.signedIn && !state.room?.active && !document.hidden && !state.loadingMeshes && !state.serverSearchActive) {
+      requestAllMeshes(true);
+    }
+  }, 45_000);
+
+  // Login handlers
+  $('btn-login-google').addEventListener('click', () => { markLastProvider('google'); send({ cmd: 'auth_google' }); });
+  $('btn-login-facebook').addEventListener('click', () => { markLastProvider('facebook'); send({ cmd: 'auth_facebook' }); });
+  $('btn-login-email-toggle').addEventListener('click', () => {
+    $('login-providers').classList.add('hidden');
+    $('login-email-form').classList.remove('hidden');
+    $('btn-email-back').classList.remove('hidden');
+    $('login-email-input').focus();
+  });
+  $('btn-email-back').addEventListener('click', () => {
+    $('login-providers').classList.remove('hidden');
+    $('login-email-form').classList.add('hidden');
+    $('btn-email-back').classList.add('hidden');
+  });
+  $('login-email-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const email = $('login-email-input').value.trim();
+    if (email) { markLastProvider('email'); send({ cmd: 'auth_email', email }); }
+  });
+  $('btn-login-cancel').addEventListener('click', () => send({ cmd: 'auth_cancel' }));
+  $('btn-login-challenge').addEventListener('click', () => {
+    if (state.auth?.challengeUrl) send({ cmd: 'auth_open_challenge', url: state.auth.challengeUrl });
+  });
+  $('btn-login-verify').addEventListener('click', () => send({ cmd: 'auth_check' }));
+
+  // Home NavBar actions
+  $('btn-nav-rooms').addEventListener('click', () => {
+    $('stage-lobby').scrollTo({ top: 0, behavior: 'smooth' });
+  });
+  $('btn-nav-friends').addEventListener('click', () => {
+    const el = document.querySelector('[data-section="friends"]');
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    else showToast('Комнат друзей сейчас нет', 'info');
+  });
+  const toggleProfile = (e) => {
+    e.stopPropagation();
+    const hidden = $('popover-profile').classList.toggle('hidden');
+    $('btn-profile').setAttribute('aria-expanded', hidden ? 'false' : 'true');
+  };
+  $('btn-profile').addEventListener('click', toggleProfile);
+  $('btn-nav-settings').addEventListener('click', toggleProfile);
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#popover-profile, #btn-profile, #btn-nav-settings')) {
+      $('popover-profile').classList.add('hidden');
+      $('btn-profile').setAttribute('aria-expanded', 'false');
+    }
+  });
+  $('btn-pop-verify').addEventListener('click', () => send({ cmd: 'auth_check' }));
+  $('btn-pop-logout').addEventListener('click', () => {
+    $('popover-profile').classList.add('hidden');
+    send({ cmd: 'auth_logout' });
+  });
+
+  // Search & refresh (instant local filter + real POST meshes/search for >= 2 chars)
+  $('btn-refresh').addEventListener('click', () => {
+    state.serverSearchActive = false;
+    $('nav-search-input').value = '';
+    state.filter = '';
+    requestAllMeshes(false);
+  });
+  let searchTimer = null;
+  let serverSearchTimer = null;
+  $('nav-search-input').addEventListener('input', (e) => {
+    const val = e.target.value;
+    clearTimeout(searchTimer);
+    clearTimeout(serverSearchTimer);
+    searchTimer = setTimeout(() => {
+      state.filter = val;
+      renderLobby();
+    }, 100);
+    const trimmed = val.trim();
+    if (trimmed.length >= 2 && !/^(rave:\/\/mesh\/)?[0-9a-f-]{36}$/i.test(trimmed)) {
+      serverSearchTimer = setTimeout(() => {
+        state.serverSearchActive = true;
+        state.meshReqId += 1;
+        send({ cmd: 'search_meshes', query: trimmed, reqId: state.meshReqId });
+      }, 320);
+    } else if (trimmed.length === 0 && state.serverSearchActive) {
+      state.serverSearchActive = false;
+      requestAllMeshes(false);
+    }
+  });
+  $('nav-search-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const raw = $('nav-search-input').value.trim();
+    if (/^(rave:\/\/mesh\/)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(raw)) {
+      send({ cmd: 'join_mesh', id: raw });
+    } else if (raw.length >= 2) {
+      state.serverSearchActive = true;
+      state.meshReqId += 1;
+      send({ cmd: 'search_meshes', query: raw, reqId: state.meshReqId });
+    }
+  });
+
+  // Room controls
+  $('btn-room-back').addEventListener('click', () => send({ cmd: 'leave_mesh' }));
+  $('btn-room-chat-toggle').addEventListener('click', () => {
+    state.chatVisible = !state.chatVisible;
+    $('stage-room').classList.toggle('chat-hidden', !state.chatVisible);
+    $('btn-room-chat-toggle').classList.toggle('selected', state.chatVisible);
+    $('btn-room-chat-toggle').setAttribute('aria-pressed', state.chatVisible ? 'true' : 'false');
+  });
+  $('btn-members-toggle').addEventListener('click', () => {
+    state.membersOpen = !state.membersOpen;
+    $('room-members-panel').classList.toggle('hidden', !state.membersOpen);
+    $('btn-members-toggle').setAttribute('aria-expanded', state.membersOpen ? 'true' : 'false');
+  });
+  $('btn-copy-invite').addEventListener('click', async () => {
+    const link = state.room?.meshId ? `rave://mesh/${state.room.meshId}` : '';
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link);
+      showToast('Ссылка комнаты скопирована', 'ok');
+    } catch {
+      send({ cmd: 'copy_text', text: link });
+    }
+  });
+  $('btn-vo-open').addEventListener('click', () => {
+    if (state.room?.videoUrl) send({ cmd: 'open_external', url: state.room.videoUrl });
+  });
+  $('btn-play').addEventListener('click', () => {
+    if (!state.room) return;
+    send({ cmd: 'set_playback', posMs: state.room.posMs || 0, play: !state.room.play });
+  });
+  $('btn-fullscreen').addEventListener('click', () => {
+    document.body.classList.toggle('room-fullscreen');
+  });
+  document.querySelector('.player-timeline').addEventListener('click', (e) => {
+    if (!state.room || state.room.role !== 'host' || !state.room.durMs) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    const targetMs = Math.round(ratio * state.room.durMs);
+    send({ cmd: 'set_playback', posMs: targetMs, play: !!state.room.play });
+  });
+  // Emoji quick picker
+  const EMOJIS = ['😂', '❤️', '🔥', '😭', '👍', '😍', '😎', '🤯', '👀', '✨', '💀', '🎬', '🍿', '🎉'];
+  const emojiPop = $('emoji-popover');
+  emojiPop.innerHTML = EMOJIS.map((em) => `<button type="button" class="emoji-item" data-em="${em}">${em}</button>`).join('');
+  $('btn-emoji').addEventListener('click', (e) => {
+    e.stopPropagation();
+    emojiPop.classList.toggle('hidden');
+  });
+  emojiPop.addEventListener('click', (e) => {
+    const btn = e.target.closest('.emoji-item');
+    if (!btn) return;
+    const inp = $('chat-input');
+    inp.value = `${inp.value}${btn.dataset.em}`;
+    inp.focus();
+    updateChatSendBtn();
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#emoji-popover, #btn-emoji')) emojiPop.classList.add('hidden');
+  });
+
+  // Outgoing throttled typing activity
+  const notifyTyping = (active) => {
+    if (!state.room?.chatAccepting) return;
+    send({ cmd: 'typing', active });
+  };
+  $('chat-input').addEventListener('input', () => {
+    updateChatSendBtn();
+    const hasText = $('chat-input').value.trim().length > 0;
+    clearTimeout(state.typingStopTimer);
+    if (hasText) {
+      const now = Date.now();
+      if (now - state.lastTypingSent > 3000) {
+        state.lastTypingSent = now;
+        notifyTyping(true);
+      }
+      state.typingStopTimer = setTimeout(() => {
+        state.lastTypingSent = 0;
+        notifyTyping(false);
+      }, 3500);
+    } else if (state.lastTypingSent > 0) {
+      state.lastTypingSent = 0;
+      notifyTyping(false);
+    }
+  });
+  $('chat-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const text = $('chat-input').value.trim();
+    if (!text) return;
+    clearTimeout(state.typingStopTimer);
+    state.lastTypingSent = 0;
+    emojiPop.classList.add('hidden');
+    send({ cmd: 'send_chat', text });
+    $('chat-input').value = '';
+    updateChatSendBtn();
+  });
+
+  send({ cmd: 'init' });
+})();

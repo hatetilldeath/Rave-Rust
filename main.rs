@@ -11,7 +11,11 @@ mod local_backend;
 mod netlab;
 mod protocol;
 mod presence;
+mod rave_api;
 mod rave_auth;
+mod rave_backend;
+mod rave_ui;
+mod rave_ws;
 mod room;
 mod server;
 mod source;
@@ -314,6 +318,7 @@ struct App {
     auth_seq: u64,
     auth_pending: bool,
     auth_challenge_url: Option<String>,
+    rave_list_rx: Option<Receiver<Result<Vec<rave_api::MeshSummary>, String>>>,
 }
 impl App {
     fn new(hidden: bool) -> Result<Self, String> {
@@ -340,6 +345,7 @@ impl App {
             auth_seq: 0,
             auth_pending: false,
             auth_challenge_url: None,
+            rave_list_rx: None,
         };
         app.sync_auth();
         Ok(app)
@@ -841,12 +847,108 @@ impl App {
                 self.auth.logout();
                 self.sync_auth();
             }
+            RAVE_LIST_BTN => {
+                let Some(session) = self.auth.snapshot().session else {
+                    return Err("Сначала войдите в аккаунт Rave.".into());
+                };
+                if self.rave_list_rx.is_some() {
+                    return Ok(());
+                }
+                let api = rave_api::RaveApi::new(self.auth.client());
+                let (tx, rx) = mpsc::channel();
+                self.rave_list_rx = Some(rx);
+                self.status("Загружаем список комнат Rave…");
+                thread::spawn(move || {
+                    let mut out = Vec::new();
+                    let mut errs = Vec::new();
+                    for kind in [
+                        rave_api::MeshListKind::Invited,
+                        rave_api::MeshListKind::Friends,
+                        rave_api::MeshListKind::Public,
+                    ] {
+                        match api.list_meshes(&session, kind, 5) {
+                            Ok(list) => {
+                                for m in list {
+                                    if !out.iter().any(|x: &rave_api::MeshSummary| x.id == m.id) {
+                                        out.push(m);
+                                    }
+                                }
+                            }
+                            Err(e) => errs.push(e),
+                        }
+                    }
+                    if out.is_empty() && !errs.is_empty() {
+                        let _ = tx.send(Err(errs.join(" | ")));
+                    } else {
+                        let _ = tx.send(Ok(out));
+                    }
+                });
+            }
+            RAVE_JOIN_BTN => {
+                if self.session.is_some() {
+                    return Err("Сначала выйдите из текущей комнаты.".into());
+                }
+                let Some(session) = self.auth.snapshot().session else {
+                    return Err("Сначала войдите в аккаунт Rave.".into());
+                };
+                let raw = self.gui.read(RAVE_ROOM_INPUT).to_string_lossy().into_owned();
+                let mesh_id = rave_api::parse_mesh_id(&raw)
+                    .ok_or_else(|| "Укажите UUID комнаты или ссылку rave://mesh/<uuid>.".to_string())?;
+                let backend = rave_backend::RaveRoomBackend::connect(
+                    self.auth.client(),
+                    session,
+                    mesh_id.clone(),
+                )?;
+                self.loaded = None;
+                self.loading = None;
+                gui::close();
+                self.created_room = false;
+                self.room_scope = 0;
+                self.presence = presence::Presence::new(false);
+                self.gui.write(INVITE, format!("rave://mesh/{mesh_id}"));
+                self.gui.write(PATH, format!("Rave room {}", &mesh_id[..8]));
+                self.gui.write(ACTIVITY, "");
+                self.session = Some(Box::new(backend));
+                self.sync = Syncer::new();
+                self.controls = HostControls::default();
+                self.gui.screen(3);
+                self.status("Подключаемся к комнате Rave…");
+            }
             _ => {}
         }
         Ok(())
     }
     fn tick(&mut self) -> Result<(), String> {
         self.sync_auth();
+        if let Some(rx) = &self.rave_list_rx {
+            match rx.try_recv() {
+                Ok(Ok(list)) => {
+                    self.rave_list_rx = None;
+                    if list.is_empty() {
+                        self.status("Активных комнат Rave (приглашения/друзья/публичные) не найдено.");
+                    } else {
+                        if self.gui.read(RAVE_ROOM_INPUT).to_string_lossy().trim().is_empty() {
+                            self.gui.write(RAVE_ROOM_INPUT, &list[0].id);
+                        }
+                        let text = list
+                            .iter()
+                            .take(4)
+                            .map(|m| m.short_label())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        self.status(text);
+                    }
+                }
+                Ok(Err(e)) => {
+                    self.rave_list_rx = None;
+                    self.status(format!("Ошибка списка комнат: {e}"));
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.rave_list_rx = None;
+                }
+            }
+        }
         if self.loading.is_some() {
             if let Err(e) = self.load_tick() {
                 self.loading = None;
@@ -975,26 +1077,34 @@ impl App {
                     self.last_chat = s.chat.clone();
                 }
             }
-            self.sync.adjust(v.snapshot.as_deref(), v.generation)?;
+            if self.loaded.is_some() {
+                self.sync.adjust(v.snapshot.as_deref(), v.generation)?;
+            }
         }
         self.setup_controls();
         self.gui.seek_intent(pending_seek);
         self.gui.enable(LEAVE, self.session.is_some());
         for id in [PLAY, BACK, FWD, SEEK] {
-            self.gui.enable(id, authority && active);
+            self.gui
+                .enable(id, authority && active && self.loaded.is_some());
         }
         self.gui.chat_feedback(&chat_notice, chat_recover);
         self.gui.enable(SEND, chat_can_send);
         self.gui.write(
             PLAY,
-            if display_playing.unwrap_or_else(playing) {
+            if display_playing.unwrap_or_else(|| self.loaded.is_some() && playing()) {
                 "Пауза"
             } else {
                 "Играть"
             },
         );
-        let d = dur();
-        let p = pos();
+        let (p, d) = if self.loaded.is_some() {
+            (pos(), dur())
+        } else if let Some(snap) = self.session.as_ref().and_then(|s| s.view().snapshot) {
+            (snap.target(), snap.dur)
+        } else {
+            (0, 0)
+        };
         self.gui.progress(p, d);
         self.gui
             .write(TIME, format!("{}  /  {}", stamp(p), stamp(d)));
@@ -1020,7 +1130,11 @@ impl App {
                 self.status(e);
             }
             self.gui
-                .wait(if self.session.is_some() || self.loading.is_some() || self.auth_pending {
+                .wait(if self.session.is_some()
+                    || self.loading.is_some()
+                    || self.auth_pending
+                    || self.rave_list_rx.is_some()
+                {
                     45
                 } else {
                     180
@@ -1275,7 +1389,8 @@ fn verify_security(invfile: &Path, file: &Path) -> Result<(), String> {
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().collect();
     match args.get(1).and_then(|x| x.to_str()) {
-        None => App::new(false)?.run(),
+        None => return rave_ui::run(),
+        Some("--legacy-ui") => App::new(false)?.run(),
         Some("--review") if args.len() == 4 || args.len() == 6 => {
             let size = if args.len() == 6 {
                 (
