@@ -324,12 +324,24 @@ impl App {
     fn status(&self, x: impl AsRef<OsStr>) {
         self.gui.write(STATUS, x);
     }
+    fn can_leave_with(&self, confirm: impl FnOnce() -> bool) -> bool {
+        let Some(session) = &self.session else {
+            return true;
+        };
+        let v = session.view();
+        if !self.gui.read(MESSAGE).is_empty() || v.pending_chat > 0 || v.unconfirmed_chat > 0 {
+            confirm()
+        } else {
+            true
+        }
+    }
     fn close_room(&mut self) {
         self.session.take();
         self.sync = Syncer::new();
         self.controls = HostControls::default();
         self.chat_reject = None;
         self.gui.chat_feedback("", false);
+        self.gui.write(MESSAGE, "");
         self.last_chat.clear();
         self.last_members.clear();
         self.gui.write(MEMBERS, "");
@@ -471,7 +483,14 @@ impl App {
             let x = self.loading.take().unwrap();
             gui::fit();
             if !x.path.direct() {
-                self.gui.write(RECENT, x.path.label());
+                let is_demo = env::current_exe()
+                    .ok()
+                    .and_then(|p| fs::canonicalize(p.with_file_name("watch-demo.mp4")).ok())
+                    .zip(fs::canonicalize(x.path.label()).ok())
+                    .is_some_and(|(demo, selected)| demo == selected);
+                if !is_demo {
+                    self.gui.write(RECENT, x.path.label());
+                }
             }
             self.loaded = Some((x.path, x.hash.unwrap(), dur()));
             self.activate(x.next)?;
@@ -498,6 +517,7 @@ impl App {
         gui::join_mode(kind);
         if self.loading.is_none() {
             self.status(match kind {
+                invitation::Kind::Own if Invite::parse(&self.join_draft).is_ok_and(|i|i.addr.ip().is_loopback()) => "Приглашение только для ПК ведущего. Для второго ПК нужна комната в локальной сети.",
                 invitation::Kind::Empty | invitation::Kind::Own | invitation::Kind::Official => "",
                 invitation::Kind::Invalid => "Ссылка не распознана. Вставьте приглашение Rave-Rust или HTTPS-ссылку rave.link или rave.watch.",
             });
@@ -544,38 +564,28 @@ impl App {
                 self.gui.screen(1);
                 self.status("Файл выбран. Укажите имя и создайте комнату.");
             }
-            HOME_NEW => {
-                // Library selection is inert; only this explicit Create action
-                // opens the setup with the chosen real source, never plays it.
-                match gui::home_create_selection() {
-                    HOME_SAMPLE => return self.command(HOME_SAMPLE),
-                    HOME_RECENT => {
-                        let path = std::path::PathBuf::from(self.gui.read(RECENT));
-                        if !path.is_file() {
-                            return Err(
-                                "Файл больше не доступен. Выберите видео с компьютера.".into()
-                            );
-                        }
-                        return self.command(HOME_RECENT);
-                    }
-                    _ => return Err("Сначала выберите видео.".into()),
-                }
-            }
             HOME_RECENT => {
-                self.gui.write(PATH, self.gui.read(RECENT));
+                let path = std::path::PathBuf::from(self.gui.read(RECENT));
+                if !path.is_file() {
+                    self.gui.write(RECENT, "");
+                    return Err("Файл больше не доступен. Выберите видео с компьютера.".into());
+                }
+                self.gui.write(PATH, path.as_os_str());
                 self.gui.screen(1);
                 self.status("");
             }
             LOCAL => {
-                self.gui.screen(1);
+                // The native file picker returns HOME_DROP only on success.
+                // Cancelling the picker leaves both the page and prior source untouched.
                 self.status("");
                 gui::choose();
             }
             DIRECT_URL => {
                 self.gui.screen(1);
                 self.gui.write(PATH, "");
+                gui::focus(PATH);
                 self.status(
-                    "Вставьте прямую HTTPS-ссылку на разрешённое MP4, не страницу видеосервиса.",
+                    "Вставьте прямую HTTPS-ссылку на MP4, M4V или WMV, не страницу видеосервиса.",
                 );
             }
             MODE_PC => {
@@ -595,7 +605,7 @@ impl App {
                     );
                 }
             }
-            HOME_JOIN | HOME_INVITE_CTA => {
+            HOME_JOIN => {
                 self.gui.write(INVITE, &self.join_draft);
                 self.gui.screen(2);
                 self.refresh_join();
@@ -626,7 +636,11 @@ impl App {
             CREATE => self.begin(Action::Create)?,
             JOIN => self.begin(Action::Join)?,
             OPEN_OFFICIAL => self.open_official_with(gui::open_official)?,
-            LEAVE => self.close_room(),
+            LEAVE => {
+                if self.can_leave_with(gui::confirm_leave) {
+                    self.close_room();
+                }
+            }
             PLAY | BACK | FWD | SEEK => {
                 if let Some(room) = &self.session {
                     let view = room.view();
@@ -661,7 +675,12 @@ impl App {
                 );
             }
             SEND => {
-                let s = self.gui.read(MESSAGE).to_string_lossy().trim().to_owned();
+                let queued = gui::take_send_draft();
+                let text = queued
+                    .as_ref()
+                    .map(|(draft, _)| draft.clone())
+                    .unwrap_or_else(|| self.gui.read(MESSAGE));
+                let s = text.to_string_lossy().trim().to_owned();
                 let result = self
                     .session
                     .as_ref()
@@ -669,7 +688,11 @@ impl App {
                     .and_then(|c| c.try_send_chat(s));
                 match result {
                     Ok(()) => {
-                        self.gui.write(MESSAGE, "");
+                        if let Some((_, revision)) = queued {
+                            gui::clear_send_draft(revision);
+                        } else {
+                            self.gui.write(MESSAGE, "");
+                        }
                         self.chat_reject = None;
                     }
                     Err(reason) => {
@@ -748,15 +771,23 @@ impl App {
                 pending_seek = self.controls.pending_display(now);
             }
             let shown = match &v.status {
-                RoomStatus::MediaMismatch => "Выбран другой видеоролик".into(),
-                RoomStatus::InvitationRejected => "Приглашение неверно".into(),
-                RoomStatus::CertificateMismatch => "Не совпал сертификат комнаты".into(),
+                RoomStatus::MediaMismatch => {
+                    "Выбран другой видеоролик. Выйдите и выберите то же видео, что у ведущего."
+                        .into()
+                }
+                RoomStatus::InvitationRejected => {
+                    "Приглашение неверно. Выйдите и попросите новую ссылку.".into()
+                }
+                RoomStatus::CertificateMismatch => {
+                    "Не совпал сертификат комнаты. Выйдите и проверьте приглашение у ведущего."
+                        .into()
+                }
                 RoomStatus::WaitingForHost => "Ожидаем ведущего…".into(),
                 RoomStatus::Reconnecting => "Переподключаемся…".into(),
                 RoomStatus::Connecting => "Подключаемся…".into(),
                 RoomStatus::Other(text) => text.clone(),
                 RoomStatus::Connected if v.role == Some(RoomRole::Host) => "Ведущий".into(),
-                RoomStatus::Connected if v.role == Some(RoomRole::Viewer) => "В комнате".into(),
+                RoomStatus::Connected if v.role == Some(RoomRole::Viewer) => "Зритель".into(),
                 RoomStatus::Connected => "Подключаемся…".into(),
             };
             self.status(shown);
@@ -766,6 +797,7 @@ impl App {
                 | RoomStatus::CertificateMismatch => 2,
                 RoomStatus::Other(_) => 2,
                 RoomStatus::Connected if active => 1,
+                RoomStatus::Reconnecting => 3,
                 _ => 0,
             });
             if let Some(s) = &v.snapshot {
@@ -827,7 +859,11 @@ impl App {
         loop {
             let cmd = self.gui.pump();
             if cmd < 0 {
-                break;
+                if self.can_leave_with(gui::confirm_leave) {
+                    break;
+                }
+                gui::cancel_close();
+                continue;
             }
             if cmd > 0 {
                 if let Err(e) = self.command(cmd) {
@@ -1106,6 +1142,13 @@ fn run() -> Result<(), String> {
             };
             return review(Path::new(&args[2]), Path::new(&args[3]), size);
         }
+        Some("--review-guest") if args.len() == 6 => {
+            let size = (
+                args[4].to_string_lossy().parse().map_err(err)?,
+                args[5].to_string_lossy().parse().map_err(err)?,
+            );
+            return review_guest(Path::new(&args[2]), Path::new(&args[3]), size);
+        }
         Some("--ui-smoke") if args.len() == 3 => return ui_smoke(Path::new(&args[2])),
         Some("--backend-smoke") if args.len() == 2 => return backend_smoke(),
         Some("--chat-smoke") if args.len() == 2 => {
@@ -1236,16 +1279,25 @@ fn rapid_ui_controls(app: &mut App) -> Result<(), String> {
 
 fn ui_smoke(file: &Path) -> Result<(), String> {
     let mut app = App::new(true)?;
-    app.gui.write(SEARCH, "not found test");
-    if gui::shown(HOME_SAMPLE) {
-        return Err("Search filter did not hide nonmatching demo".into());
+    if ![LOCAL, DIRECT_URL, HOME_JOIN, HOME_SAMPLE]
+        .iter()
+        .all(|id| gui::shown(*id))
+        || gui::shown(HOME_RECENT)
+        || gui::shown(CREATE)
+        || gui::page() != 0
+        || app.loading.is_some()
+        || app.session.is_some()
+        || ready()
+    {
+        return Err(
+            "First run must show only real source routes, without a selected demo or decoder"
+                .into(),
+        );
     }
-    if !gui::shown(SEARCH_CLEAR) {
-        return Err("Search clear control unavailable".into());
-    }
-    gui::click(SEARCH_CLEAR);
-    if !gui::shown(HOME_SAMPLE) || !app.gui.read(SEARCH).is_empty() {
-        return Err("Search clear did not restore demo".into());
+    if gui::test_form_tab(LOCAL, false) != DIRECT_URL
+        || gui::test_form_tab(DIRECT_URL, false) != HOME_JOIN
+    {
+        return Err("Start source route tab order failed".into());
     }
     gui::test_motion_mode(0);
     gui::test_hover(HOME_SAMPLE);
@@ -1267,9 +1319,9 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
         return Err("Drop did not queue create-form action".into());
     }
     app.command(HOME_DROP)?;
-    if gui::test_form_tab(NAME, false) != PATH
-        || gui::test_form_tab(PATH, false) != BROWSE
-        || gui::test_form_tab(BROWSE, false) != MODE_PC
+    if gui::test_form_tab(PATH, false) != BROWSE
+        || gui::test_form_tab(BROWSE, false) != NAME
+        || gui::test_form_tab(NAME, false) != MODE_PC
         || gui::test_form_tab(CREATE, true) != 124
     {
         return Err("Create form visual tab order failed".into());
@@ -1279,50 +1331,32 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
     }
     app.command(CANCEL)?;
     app.gui.write(RECENT, &fixture);
-    let recent_name = Path::new(&fixture)
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy();
-    app.gui.write(SEARCH, recent_name.as_ref());
-    if !gui::shown(HOME_RECENT)
-        || gui::shown(HOME_SAMPLE)
-        || gui::control_y(HOME_RECENT) != 309
-        || gui::home_selection() != HOME_RECENT
-    {
-        return Err("Recent-only result must occupy the first visible library slot".into());
+    if !gui::shown(HOME_RECENT) {
+        return Err("An actual available local recent must appear".into());
     }
     gui::click(HOME_RECENT);
-    if app.gui.pump() != 0 || gui::page() != 0 || app.loading.is_some() || app.session.is_some() {
-        return Err("Library selection must not open media or switch page".into());
+    if app.gui.pump() != HOME_RECENT {
+        return Err("Recent action did not queue".into());
     }
-    gui::click(HOME_NEW);
-    // A later selection/filter in the same message pump cannot change the
-    // media that was selected at the explicit Create press.
-    app.gui.write(SEARCH, "Ночной берег");
-    if gui::home_selection() != HOME_SAMPLE || app.gui.pump() != HOME_NEW {
-        return Err("Selected Create action unavailable".into());
-    }
-    app.command(HOME_NEW)?;
+    app.command(HOME_RECENT)?;
     if gui::page() != 1 || app.gui.read(PATH).to_string_lossy() != fixture || app.loaded.is_some() {
-        return Err("Selected Create did not prefill exact source".into());
+        return Err("Recent must prefill the exact source without decoder".into());
     }
     app.command(CANCEL)?;
     app.gui.write(RECENT, "");
-    app.gui.write(SEARCH, "");
-    if !gui::shown(HOME_JOIN) || gui::home_selection() != HOME_SAMPLE {
-        return Err("Lobby source rail or demo selection missing".into());
+    if gui::shown(HOME_RECENT) || !gui::shown(HOME_JOIN) {
+        return Err("Empty start pretended to have a history".into());
     }
-    app.gui.write(SEARCH, "no matching fixture");
-    if app.gui.enabled(HOME_NEW) || gui::home_selection() != 0 {
-        return Err("No-result library incorrectly enables Create".into());
+    gui::click(DIRECT_URL);
+    if app.gui.pump() != DIRECT_URL {
+        return Err("Direct URL action not queued".into());
     }
-    gui::click(SEARCH_CLEAR);
-    if !app.gui.enabled(HOME_NEW) || gui::home_selection() != HOME_SAMPLE {
-        return Err("Clear restores valid selected media".into());
+    app.command(DIRECT_URL)?;
+    if gui::page() != 1 || !app.gui.read(PATH).is_empty() {
+        return Err("New URL reused previous file".into());
     }
-    println!(
-        "PASS inert library selection, exact selected Create, no-result disabled and restoration"
-    );
+    app.command(CANCEL)?;
+    println!("PASS task-first start, actual recent, exact chosen source, cleared new URL");
     gui::click(HOME_JOIN);
     let e = app.gui.pump();
     if e != HOME_JOIN {
@@ -1410,10 +1444,10 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
     }
     app.command(CANCEL)?;
     println!("PASS join-first empty/invalid/official/own routing, draft, explicit fake handoff");
-    gui::click(HOME_NEW);
+    gui::click(HOME_SAMPLE);
     let e = app.gui.pump();
-    if e != HOME_NEW {
-        return Err("Native lobby Create event failed".into());
+    if e != HOME_SAMPLE {
+        return Err("Explicit secondary demo action failed".into());
     }
     app.command(e)?;
     gui::click(MODE_LAN);
@@ -1583,7 +1617,7 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
             gui::click(LEAVE);
             step = 3;
         } else if step == 3 && app.session.is_none() && app.gui.read(MEMBERS).is_empty() {
-            println!("PASS GUI event path: local search, native lobby, create room, member, Play, mute, fullscreen and exit, Leave");
+            println!("PASS GUI event path: task-first start, native create, member, Play, mute, fullscreen and exit, Leave");
             return Ok(());
         }
         app.gui.wait(35)
@@ -1593,7 +1627,7 @@ fn ui_smoke(file: &Path) -> Result<(), String> {
 fn review(file: &Path, folder: &Path, size: (i32, i32)) -> Result<(), String> {
     let mut app = App::new(false)?;
     gui::resize(size.0, size.1);
-    app.gui.write(NAME, "Тестовый ведущий");
+    app.gui.write(NAME, "Саша");
     app.gui.pump();
     app.gui.wait(150);
     app.gui.pump();
@@ -1670,22 +1704,16 @@ fn review(file: &Path, folder: &Path, size: (i32, i32)) -> Result<(), String> {
                 "Cancel after choosing must release decoder and reveal actual recent".into(),
             );
         }
-        gui::click(HOME_RECENT);
-        let since = Instant::now();
-        while since.elapsed() < Duration::from_millis(250) {
-            app.gui.wait(15);
-            app.gui.pump();
-        }
         app.gui.capture(&folder.join("lobby-recent.png"))?;
-        app.gui.write(SEARCH, "non-matching-fixture");
-        app.gui.capture(&folder.join("lobby-empty.png"))?;
-        if app.gui.enabled(HOME_NEW) {
-            return Err("Empty search incorrectly enables Create".into());
+        gui::click(HOME_RECENT);
+        if app.gui.pump() != HOME_RECENT {
+            return Err("Recent action missing".into());
         }
-        gui::click(SEARCH_CLEAR);
+        app.command(HOME_RECENT)?;
+        app.gui.capture(&folder.join("lobby-selected.png"))?;
+        app.command(CANCEL)?;
         app.gui.write(RECENT, "");
-        app.gui.pump();
-        println!("PASS successful recent and decoder release, cache-only preview/empty search");
+        println!("PASS successful local recent and decoder release");
     }
     app.command(HOME_JOIN)?;
     app.gui.pump();
@@ -1726,6 +1754,7 @@ fn review(file: &Path, folder: &Path, size: (i32, i32)) -> Result<(), String> {
     app.gui.wait(100);
     app.gui.pump();
     app.gui.capture(&folder.join("create-room.png"))?;
+    app.gui.capture(&folder.join("source-selected.png"))?;
     gui::click(ADVANCED);
     app.gui.pump();
     app.command(MODE_PC)?;
@@ -1734,101 +1763,178 @@ fn review(file: &Path, folder: &Path, size: (i32, i32)) -> Result<(), String> {
     gui::click(ADVANCED);
     app.gui.pump();
     gui::click(CREATE);
+    // A separate native guest process, both real TLS clients, same silent
+    // selected video. The short-lived loopback invitation travels over stdin,
+    // never on the command line, in screenshots, or in a saved log.
+    struct Guest(std::process::Child);
+    impl Drop for Guest {
+        fn drop(&mut self) {
+            if self.0.try_wait().ok().flatten().is_none() {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
     let start = Instant::now();
-    let mut viewer = None;
-    let mut guest_sent = false;
-    let mut playing_sent = false;
+    let mut guest: Option<Guest> = None;
+    let mut sent = false;
+    let mut sought = false;
+    let mut captured = false;
+    let mut long_sent = false;
     loop {
         let e = app.gui.pump();
         if e < 0 {
-            break;
+            return Err("Review window closed".into());
         }
         if e > 0 {
-            app.command(e)?
+            app.command(e)?;
         }
         app.tick()?;
-        if start.elapsed() > Duration::from_secs(18) {
-            return Err("Review timed out".into());
+        if start.elapsed() > Duration::from_secs(30) {
+            return Err("Two-client review timed out".into());
         }
-        if viewer.is_none() {
-            if let Some((_, id, d)) = &app.loaded {
-                if app.session.as_ref().is_some_and(|room| room.is_connected()) {
-                    viewer = Some(LocalRoomBackend::join(
-                        &app.gui.read(INVITE).to_string_lossy(),
-                        "Тестовый гость".into(),
-                        id.clone(),
-                        *d,
-                    )?);
-                }
-            }
+        if guest.is_none() && app.session.as_ref().is_some_and(|r| r.is_connected()) {
+            use std::process::{Command, Stdio};
+            let mut child = Command::new(env::current_exe().map_err(err)?)
+                .arg("--review-guest")
+                .arg(file)
+                .arg(folder)
+                .arg(size.0.to_string())
+                .arg(size.1.to_string())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(err)?;
+            let invite = app.gui.read(INVITE);
+            writeln!(
+                child.stdin.take().ok_or("Guest stdin unavailable")?,
+                "{}",
+                invite.to_string_lossy()
+            )
+            .map_err(err)?;
+            guest = Some(Guest(child));
         }
-        if let Some(v) = &viewer {
-            if !guest_sent && v.is_connected() {
-                let long = "Проверка чата: сообщение доставлено! Очень длинная реплика должна целиком переноситься на несколько строк, даже в небольшом окне. Смотрим наш тестовый немой ролик.".to_string();
-                if !v.send_chat(long) {
-                    return Err("Unable to queue review chat".into());
-                }
-                guest_sent = true;
-            }
-            if guest_sent
-                && !playing_sent
-                && app.gui.read(CHAT).to_string_lossy().contains("доставлено")
+        let members = app.last_members.len();
+        let chat = app.gui.read(CHAT).to_string_lossy().into_owned();
+        if members == 2 && !sent {
+            if ![130, 131, 132]
+                .iter()
+                .all(|id| gui::shown(*id) && app.gui.enabled(*id))
             {
-                gui::click(PLAY);
-                playing_sent = true;
+                return Err("Room caption controls hidden/disabled".into());
             }
-        }
-        if playing_sent && gui::playing() && gui::pos() > 1500 {
             verify_aspect()?;
+            app.gui.capture(&folder.join("watch-room-empty.png"))?;
+            app.gui.write(MESSAGE, "Начинаем?");
+            gui::click(SEND);
+            sent = true;
+        }
+        if sent && !sought && chat.contains("Да, давай") {
+            let per = (2000 * 1000 / gui::dur().max(1)).min(1000) as i32;
+            app.gui.test_seek_queue(per);
+            sought = true;
+        }
+        let still = sought && !gui::playing() && !gui::seeking() && gui::pos().abs_diff(2000) < 180;
+        if still && !captured {
+            verify_aspect()?;
+            // Wait for actual decoder seek/paint. Video remains paused.
+            app.gui.wait(120);
+            app.gui.pump();
+            app.tick()?;
             app.gui.capture(&folder.join("watch-room.png"))?;
             gui::click(CHAT_VIS);
             verify_aspect()?;
-            app.gui.wait(100);
-            app.gui.pump();
             app.gui
                 .capture(&folder.join("watch-room-chat-hidden.png"))?;
             gui::click(CHAT_VIS);
             verify_aspect()?;
-            gui::click(PLAY);
-            let pause_deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                let e = app.gui.pump();
-                if e < 0 {
-                    return Err("Review window closed".into());
+            captured = true;
+        }
+        if captured && !long_sent && folder.join("guest-watch-room.png").is_file() {
+            app.gui.write(MESSAGE,"Проверка переноса длинного сообщения: в небольшом окне весь текст должен оставаться видимым, а приглашение и элементы воспроизведения не должны пересекаться с ним.");
+            gui::click(SEND);
+            long_sent = true;
+        }
+        if long_sent && chat.contains("Проверка переноса") {
+            app.gui.capture(&folder.join("watch-room-long-chat.png"))?;
+            if let Some(g) = guest.as_mut() {
+                if let Some(exit) = g.0.try_wait().map_err(err)? {
+                    if !exit.success() {
+                        return Err("Guest review failed".into());
+                    }
+                    println!("PASS own-window captures: first run, real source, invite routes, host and guest connected over TLS; paused same clip, separate long message and chat-hidden");
+                    return Ok(());
                 }
-                if e > 0 {
-                    app.command(e)?;
-                }
-                app.tick()?;
-                let paused = app
-                    .session
-                    .as_ref()
-                    .and_then(|r| r.view().snapshot)
-                    .is_some_and(|s| !s.play);
-                if paused && !gui::playing() && !gui::motion_active() {
-                    break;
-                }
-                if Instant::now() > pause_deadline {
-                    return Err("Review pause did not settle".into());
-                }
-                app.gui.wait(40);
             }
-            let paused_pos = gui::pos();
-            app.gui.wait(250);
+        }
+        if let Some(g) = guest.as_mut() {
+            if !captured && g.0.try_wait().map_err(err)?.is_some() {
+                return Err("Guest exited before host capture".into());
+            }
+        }
+        app.gui.wait(35);
+    }
+}
+
+fn review_guest(file: &Path, folder: &Path, size: (i32, i32)) -> Result<(), String> {
+    let mut invite = String::new();
+    std::io::stdin().read_line(&mut invite).map_err(err)?;
+    let invite = invite.trim();
+    if !Invite::parse(invite)?.addr.ip().is_loopback() {
+        return Err("Review only supports loopback".into());
+    }
+    let mut app = App::new(false)?;
+    gui::resize(size.0, size.1);
+    app.gui.screen(2);
+    app.gui.write(INVITE, invite);
+    app.refresh_join();
+    app.gui.write(PATH, file.as_os_str());
+    app.gui.write(NAME, "Маша");
+    app.begin(Action::Join)?;
+    let start = Instant::now();
+    let mut sent = false;
+    let mut captured = false;
+    loop {
+        let e = app.gui.pump();
+        if e < 0 {
+            return Err("Guest closed".into());
+        }
+        if e > 0 {
+            app.command(e)?;
+        }
+        app.tick()?;
+        if start.elapsed() > Duration::from_secs(23) {
+            return Err("Guest review timeout".into());
+        }
+        let chat = app.gui.read(CHAT).to_string_lossy().into_owned();
+        if !sent && app.last_members.len() == 2 && chat.contains("Начинаем?") {
+            if app.gui.enabled(PLAY) || app.gui.enabled(SEEK) {
+                return Err("Guest has host controls".into());
+            }
+            app.gui.write(MESSAGE, "Да, давай");
+            gui::click(SEND);
+            sent = true;
+        }
+        if sent
+            && !captured
+            && chat.contains("Да, давай")
+            && gui::pos().abs_diff(2000) < 180
+            && !gui::seeking()
+            && !gui::playing()
+        {
+            verify_aspect()?;
+            app.gui.wait(120);
             app.gui.pump();
             app.tick()?;
-            if gui::playing() || gui::pos().abs_diff(paused_pos) > 100 || gui::motion_active() {
-                return Err("Paused view did not remain still".into());
-            }
-            app.gui.capture(&folder.join("watch-room-paused.png"))?;
-            println!(
-                "PASS own-window captures: lobby, three join states, create, actual TLS watch room and paused still frame"
-            );
+            app.gui.capture(&folder.join("guest-watch-room.png"))?;
+            captured = true;
+        }
+        if captured && chat.contains("Проверка переноса") {
             return Ok(());
         }
-        app.gui.wait(40)
+        app.gui.wait(35);
     }
-    Ok(())
 }
 
 // Deterministic UI admission test without networking or clipboard mutation.
@@ -1922,6 +2028,47 @@ fn chat_gui_smoke() -> Result<(), String> {
     {
         return Err("Accepted chat was not cleared exactly after successful admission".into());
     }
+    // Reproduce the original queued SEND race: a new draft was already
+    // typed before the command is consumed. Only the captured draft may send.
+    app.gui.write(MESSAGE, "first queued");
+    gui::click(SEND);
+    gui::click(SEND); // repeated activation of the same editor revision
+    app.gui.write(MESSAGE, "next untouched");
+    if app.gui.pump() != SEND {
+        return Err("Queued Send missing".into());
+    }
+    app.command(SEND)?;
+    if app.gui.read(MESSAGE) != "next untouched"
+        || state.lock().unwrap().accepted.last().map(String::as_str) != Some("first queued")
+        || app.gui.pump() == SEND
+    {
+        return Err("Queued Send duplicated, read or erased the next draft".into());
+    }
+    // Same text entered again is a new edit revision, not content dedup.
+    app.gui.write(MESSAGE, "first queued");
+    gui::click(SEND);
+    if app.gui.pump() != SEND {
+        return Err("New revision incorrectly suppressed".into());
+    }
+    app.command(SEND)?;
+    if state
+        .lock()
+        .unwrap()
+        .accepted
+        .iter()
+        .filter(|text| text.as_str() == "first queued")
+        .count()
+        != 2
+        || !app.gui.read(MESSAGE).is_empty()
+    {
+        return Err(
+            "Identical text in a different editor revision was not accepted exactly once".into(),
+        );
+    }
+    app.gui.write(MESSAGE, "next untouched");
+    if app.can_leave_with(|| false) || !app.can_leave_with(|| true) {
+        return Err("Unsaved draft must require explicit leave confirmation".into());
+    }
     {
         let mut s = state.lock().unwrap();
         s.active = false;
@@ -1981,7 +2128,10 @@ fn chat_gui_smoke() -> Result<(), String> {
         return Err("Recovery mutated draft or discarded retained messages".into());
     }
     app.close_room();
-    println!("PASS chat GUI: 9th/full, disconnected, invalid drafts retained; ACK capacity, explicit recovery via fake clipboard");
+    if !app.gui.read(MESSAGE).is_empty() {
+        return Err("Old private draft leaked out of room".into());
+    }
+    println!("PASS chat GUI: 9th/full, disconnected, invalid drafts retained; exact queued Send, next draft retained, leave confirm, scoped draft, recovery via fake clipboard");
     Ok(())
 }
 

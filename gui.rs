@@ -17,9 +17,7 @@ pub const CREATE: i32 = 102;
 pub const JOIN: i32 = 103;
 pub const OPEN_OFFICIAL: i32 = 137;
 pub const CHAT_VIS: i32 = 142;
-pub const SEARCH_CLEAR: i32 = 144;
 pub const HOME_DROP: i32 = 145;
-pub const HOME_INVITE_CTA: i32 = 138;
 pub const INVITE_CHANGED: i32 = 141;
 pub const RECENT: i32 = 20;
 pub const LEAVE: i32 = 104;
@@ -30,7 +28,6 @@ pub const FWD: i32 = 108;
 pub const SEND: i32 = 109;
 pub const SEEK: i32 = 110;
 pub const CHAT_RECOVER: i32 = 111;
-pub const HOME_NEW: i32 = 120;
 pub const HOME_JOIN: i32 = 121;
 pub const HOME_SAMPLE: i32 = 122;
 pub const HOME_RECENT: i32 = 133;
@@ -45,8 +42,11 @@ extern "C" {
     fn gui_open_official(url: *const u16) -> i32;
     fn gui_screen(page: i32);
     fn gui_page() -> i32;
-    fn gui_home_selection() -> i32;
-    fn gui_home_create_selection() -> i32;
+    fn gui_focus(id: i32);
+    fn gui_confirm_leave() -> i32;
+    fn gui_cancel_close();
+    fn gui_take_send_draft(out: *mut u16, count: i32, revision: *mut u64) -> i32;
+    fn gui_clear_send_draft(revision: u64);
     fn gui_join_mode(mode: i32);
     fn gui_room_status(kind: i32);
     fn gui_chat_update(display: *const u16, data: *const u16);
@@ -54,7 +54,6 @@ extern "C" {
     fn gui_copy_text(text: *const u16) -> i32;
     fn gui_resize(w: i32, h: i32);
     fn gui_chat_metric(which: i32) -> i32;
-    fn gui_control_y(id: i32) -> i32;
     fn gui_test_chat_wheel(inside: i32, delta: i32);
     fn gui_browse();
     fn gui_is_full() -> i32;
@@ -265,7 +264,6 @@ pub fn is_full() -> bool {
 pub fn shown(id: i32) -> bool {
     unsafe { gui_shown(id) != 0 }
 }
-pub const SEARCH: i32 = 19;
 pub const FULL: i32 = 128;
 
 pub fn open_url(url: &str, hidden: bool) -> Result<(), String> {
@@ -299,11 +297,23 @@ pub fn open_official(url: &str) -> Result<(), String> {
     }
 }
 
-pub fn home_create_selection() -> i32 {
-    unsafe { gui_home_create_selection() }
+pub fn confirm_leave() -> bool {
+    unsafe { gui_confirm_leave() != 0 }
 }
-pub fn home_selection() -> i32 {
-    unsafe { gui_home_selection() }
+pub fn cancel_close() {
+    unsafe { gui_cancel_close() }
+}
+pub fn focus(id: i32) {
+    unsafe { gui_focus(id) }
+}
+pub fn take_send_draft() -> Option<(OsString, u64)> {
+    let mut out = [0u16; 181];
+    let mut revision = 0;
+    let n = unsafe { gui_take_send_draft(out.as_mut_ptr(), out.len() as i32, &mut revision) };
+    (n >= 0).then(|| (OsString::from_wide(&out[..n as usize]), revision))
+}
+pub fn clear_send_draft(revision: u64) {
+    unsafe { gui_clear_send_draft(revision) }
 }
 
 pub fn page() -> i32 {
@@ -323,10 +333,6 @@ pub fn chat_metric(which: i32) -> i32 {
 }
 pub fn test_chat_wheel(inside: bool, delta: i32) {
     unsafe { gui_test_chat_wheel(inside as i32, delta) }
-}
-
-pub fn control_y(id: i32) -> i32 {
-    unsafe { gui_control_y(id) }
 }
 
 pub fn video_metric(which: i32) -> i32 {
