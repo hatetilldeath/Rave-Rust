@@ -34,6 +34,10 @@ pub const WEMESH_API_VERSION: &str = "5.0";
 pub const CHALLENGE_SUPPORT: &str = "web/1";
 
 const RAVE_API_BASES: [&str; 2] = ["https://api.red.wemesh.ca/", "https://api1.a-l-p-a.com/"];
+const WALLACE_BASES: [&str; 2] = [
+    "https://wallace2.red.wemesh.ca/",
+    "https://wallace.prod.wemesh.ca.global.prod.fastly.net/",
+];
 const PARSE_BASES: [&str; 2] = ["https://api.soborol.com/", "https://api5.a-l-p-a.com/"];
 const MOJO_BASES: [&str; 2] = ["https://api.mojoauth.com/", "https://auth.a-l-p-a.com/"];
 
@@ -402,6 +406,8 @@ pub struct RaveAuthClient {
     store_path: Option<PathBuf>,
     clock_offset_ms: Mutex<i64>,
     rave_idx: Mutex<usize>,
+    wallace_idx: Mutex<usize>,
+    dm_jwt_cache: Mutex<Option<(String, i64)>>,
     parse_idx: Mutex<usize>,
     mojo_idx: Mutex<usize>,
     device_id: String,
@@ -417,6 +423,8 @@ impl RaveAuthClient {
             store_path,
             clock_offset_ms: Mutex::new(0),
             rave_idx: Mutex::new(0),
+            wallace_idx: Mutex::new(0),
+            dm_jwt_cache: Mutex::new(None),
             parse_idx: Mutex::new(0),
             mojo_idx: Mutex::new(0),
             device_id: stored.device_id,
@@ -448,6 +456,83 @@ impl RaveAuthClient {
             return None;
         }
         serde_json::from_slice(&resp.body).ok()
+    }
+
+    pub(crate) fn http_post_json(
+        &self,
+        url: &str,
+        body: &serde_json::Value,
+        timeout_ms: i32,
+    ) -> Option<serde_json::Value> {
+        let bytes = serde_json::to_vec(body).ok()?;
+        let resp = self
+            .http
+            .request(
+                "POST",
+                url,
+                &[
+                    ("Content-Type", "application/json"),
+                    ("Accept", "application/json"),
+                ],
+                &bytes,
+                timeout_ms,
+            )
+            .ok()?;
+        if !(200..300).contains(&resp.status) {
+            return None;
+        }
+        serde_json::from_slice(&resp.body).ok()
+    }
+
+    pub(crate) fn clear_dm_jwt_cache(&self) {
+        *self.dm_jwt_cache.lock().unwrap() = None;
+    }
+
+    pub(crate) fn fetch_dm_jwt(&self, session: &RaveSession) -> Result<String, ApiError> {
+        let now = now_ms();
+        {
+            let guard = self.dm_jwt_cache.lock().unwrap();
+            if let Some((tok, exp_ms)) = guard.as_ref() {
+                if now < *exp_ms {
+                    return Ok(tok.clone());
+                }
+            }
+        }
+        let dev: String =
+            url::form_urlencoded::byte_serialize(session.device_id.as_bytes()).collect();
+        let path = format!("users/self/validateMe?deviceId={dev}");
+        let resp =
+            self.gatekeeper_request("GET", &path, Some(session.bearer_token()), None, 12_000)?;
+        let json: serde_json::Value =
+            serde_json::from_slice(&resp.body).map_err(|e| ApiError::Other(e.to_string()))?;
+        let jwt = json
+            .get("data")
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ApiError::Other("validateMe не вернул JWT для DM.".into()))?
+            .to_owned();
+        // Cache for 50 minutes (official client caches 55 min)
+        *self.dm_jwt_cache.lock().unwrap() = Some((jwt.clone(), now + 50 * 60 * 1000));
+        Ok(jwt)
+    }
+
+    pub(crate) fn persist_profile_update(
+        &self,
+        name: Option<&str>,
+        handle: Option<&str>,
+    ) -> Result<Option<RaveSession>, String> {
+        let mut s = self.saved_session();
+        if let Some(sess) = s.as_mut() {
+            if let Some(n) = name.map(str::trim).filter(|x| !x.is_empty()) {
+                sess.name = n.to_owned();
+            }
+            if let Some(h) = handle.map(|x| x.trim().trim_start_matches('@')).filter(|x| !x.is_empty()) {
+                sess.handle = Some(h.to_owned());
+            }
+            self.persist_session(Some(sess.clone()))?;
+        }
+        Ok(s)
     }
 
     pub fn installation_id(&self) -> &str {
@@ -482,17 +567,57 @@ impl RaveAuthClient {
         body: Option<&serde_json::Value>,
         timeout_ms: i32,
     ) -> Result<HttpResponse, ApiError> {
+        self.gatekeeper_request_bases(
+            &RAVE_API_BASES,
+            &self.rave_idx,
+            method,
+            path,
+            token,
+            body,
+            timeout_ms,
+        )
+    }
+
+    pub(crate) fn wallace_request(
+        &self,
+        method: &str,
+        path: &str,
+        dm_jwt: &str,
+        body: Option<&serde_json::Value>,
+        timeout_ms: i32,
+    ) -> Result<HttpResponse, ApiError> {
+        self.gatekeeper_request_bases(
+            &WALLACE_BASES,
+            &self.wallace_idx,
+            method,
+            path,
+            Some(dm_jwt),
+            body,
+            timeout_ms,
+        )
+    }
+
+    fn gatekeeper_request_bases(
+        &self,
+        bases: &[&str],
+        idx_slot: &Mutex<usize>,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<&serde_json::Value>,
+        timeout_ms: i32,
+    ) -> Result<HttpResponse, ApiError> {
         let body_bytes = match body {
             Some(v) => serde_json::to_vec(v).map_err(|e| ApiError::Other(e.to_string()))?,
             None => Vec::new(),
         };
         for clock_retry in 0..2 {
-            let start_idx = *self.rave_idx.lock().unwrap();
+            let start_idx = *idx_slot.lock().unwrap();
             let mut last_err = None;
             let mut resp_opt = None;
-            for step in 0..RAVE_API_BASES.len() {
-                let idx = (start_idx + step) % RAVE_API_BASES.len();
-                let url = format!("{}{}", RAVE_API_BASES[idx], path.trim_start_matches('/'));
+            for step in 0..bases.len() {
+                let idx = (start_idx + step) % bases.len();
+                let url = format!("{}{}", bases[idx], path.trim_start_matches('/'));
                 let offset = *self.clock_offset_ms.lock().unwrap();
                 let ts = now_ms() + offset;
                 let ts_s = ts.to_string();
@@ -517,7 +642,7 @@ impl RaveAuthClient {
                     .request(method, &url, &hdr_refs, &body_bytes, timeout_ms)
                 {
                     Ok(r) => {
-                        *self.rave_idx.lock().unwrap() = idx;
+                        *idx_slot.lock().unwrap() = idx;
                         resp_opt = Some(r);
                         break;
                     }
@@ -1067,6 +1192,20 @@ impl AuthController {
 
     pub fn seq(&self) -> u64 {
         self.seq.load(Ordering::Relaxed)
+    }
+
+    pub fn apply_profile_update(&self, name: Option<&str>, handle: Option<&str>) {
+        if let Ok(Some(updated)) = self.client.persist_profile_update(name, handle) {
+            self.set_state(
+                AuthStatus::SignedIn(updated.clone()),
+                Some(updated),
+                "Профиль обновлён.",
+            );
+        }
+    }
+
+    pub fn clear_dm_cache(&self) {
+        self.client.clear_dm_jwt_cache();
     }
 
     fn set_state(&self, status: AuthStatus, session: Option<RaveSession>, notice: impl Into<String>) {

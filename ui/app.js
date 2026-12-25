@@ -11,10 +11,16 @@
   const state = {
     auth: null,
     homeTab: 'rooms',
+    friendsSubTab: 'friends',
     friends: [],
     friendRequests: [],
     userSearchResults: [],
     userSearchReqId: 0,
+    ytSearchReqId: 0,
+    ytSearchItems: [],
+    dmThreads: [],
+    activeDmThreadId: null,
+    dmMessages: [],
     friendsError: null,
     friendsLoading: false,
     friendsFilter: '',
@@ -280,6 +286,8 @@
     $('pop-handle').textContent = label;
     $('pop-id').textContent = s.userId ? `ID ${s.userId}` : '';
     $('pop-notice').textContent = a.notice || '';
+    if (document.activeElement !== $('pop-edit-name')) $('pop-edit-name').value = s.name || '';
+    if (document.activeElement !== $('pop-edit-handle')) $('pop-edit-handle').value = s.handle || '';
   }
 
   function matchFilter(m, q) {
@@ -686,6 +694,10 @@
             <div class="friend-sub">${esc(subBits.join(' · ') || statusText)}</div>
           </div>
           ${badge}
+          <div class="friend-card-actions">
+            <button type="button" class="friend-icon-btn" data-dm-uid="${esc(f.id)}" title="Написать сообщение" aria-label="Написать сообщение">✉</button>
+            <button type="button" class="friend-icon-btn danger" data-unfriend-uid="${esc(f.id)}" title="Удалить из друзей" aria-label="Удалить из друзей">✕</button>
+          </div>
         </div>
       `;
     }).join('');
@@ -719,6 +731,8 @@
       $('btn-room-invite').setAttribute('aria-expanded', 'false');
       $('create-room-popover').classList.add('hidden');
       $('btn-create-room').setAttribute('aria-expanded', 'false');
+      $('room-settings-panel').classList.add('hidden');
+      $('btn-room-settings').setAttribute('aria-expanded', 'false');
       state.inviteOpen = false;
       $('btn-chat-unseen').classList.add('hidden');
       $('video-stage').innerHTML = '';
@@ -770,23 +784,34 @@
     const isHost = r.role === 'host';
     $('btn-play').disabled = !isHost || r.statusKind !== 'connected';
     $('player-thumb').classList.toggle('host', isHost);
+    $('btn-room-settings').classList.toggle('hidden', !isHost);
 
     // Members
     const members = r.members || [];
     const leaderIds = new Set(members.filter((u) => u.host).map((u) => u.id));
-    const membersKey = members.map((u) => `${u.id}:${u.host ? 1 : 0}:${u.name}:${u.avatar || ''}`).join('|');
+    const myUid = state.auth?.session?.userId;
+    const membersKey = `${isHost ? 1 : 0}|` + members.map((u) => `${u.id}:${u.host ? 1 : 0}:${u.name}:${u.avatar || ''}`).join('|');
     if (membersKey !== state.lastMembersKey) {
       state.lastMembersKey = membersKey;
       $('room-avatar-stack').innerHTML = members.slice(0, 4)
         .map((u) => avatarHtml(u.name, u.avatar, 'avatar-md', u.host)).join('');
       $('room-member-count').textContent = `${members.length} в комнате`;
-      $('room-members-panel').innerHTML = members.map((u) => `
+      $('room-members-panel').innerHTML = members.map((u) => {
+        const canMod = isHost && Number(u.id) !== Number(myUid);
+        const modHtml = canMod
+          ? `<div class="member-actions">
+               <button type="button" class="friend-icon-btn" data-promote-uid="${esc(u.id)}" title="Передать лидерство" aria-label="Передать лидерство">👑</button>
+               <button type="button" class="friend-icon-btn danger" data-kick-uid="${esc(u.id)}" title="Исключить" aria-label="Исключить из комнаты">✕</button>
+             </div>`
+          : (u.host ? '<span class="member-role">Лидер</span>' : '');
+        return `
         <div class="member-row">
           ${avatarHtml(u.name, u.avatar, 'avatar-md', u.host)}
           <span>${esc(u.name)}</span>
-          ${u.host ? '<span class="member-role">Лидер</span>' : ''}
+          ${modHtml}
         </div>
-      `).join('');
+      `;
+      }).join('');
     }
 
     // Incremental flat chat rows with consecutive grouping + hover timestamp + unseen counter
@@ -930,6 +955,37 @@
         $('create-room-popover').classList.add('hidden');
         $('btn-create-room').setAttribute('aria-expanded', 'false');
         $('create-room-url').value = '';
+        $('yt-search-results').classList.add('hidden');
+        $('yt-search-results').innerHTML = '';
+      }
+    } else if (evt.type === 'ytSearch') {
+      if (evt.reqId && evt.reqId !== state.ytSearchReqId) return;
+      state.ytSearchItems = evt.items || [];
+      renderYtSearch();
+    } else if (evt.type === 'dmThreads') {
+      state.dmThreads = evt.items || [];
+      if (evt.error) showToast(evt.error, 'err');
+      renderDmThreads();
+    } else if (evt.type === 'dmOpened') {
+      if (evt.error) { showToast(evt.error, 'err'); return; }
+      if (evt.thread) {
+        const exists = state.dmThreads.some((t) => t.thread_id === evt.thread.thread_id);
+        if (!exists) state.dmThreads.unshift(evt.thread);
+        state.activeDmThreadId = evt.thread.thread_id;
+        state.dmMessages = evt.messages || [];
+        setFriendsSubTab('dm');
+        renderDmThreads();
+        renderDmChat();
+      }
+    } else if (evt.type === 'dmMessages') {
+      if (evt.threadId !== state.activeDmThreadId) return;
+      state.dmMessages = evt.messages || [];
+      renderDmChat();
+    } else if (evt.type === 'dmSent') {
+      if (evt.error) { showToast(evt.error, 'err'); return; }
+      if (evt.message && evt.threadId === state.activeDmThreadId) {
+        state.dmMessages.push(evt.message);
+        renderDmChat();
       }
     } else if (evt.type === 'room') {
       renderRoom(evt);
@@ -1067,6 +1123,8 @@
       $('btn-room-invite').setAttribute('aria-expanded', 'false');
       $('create-room-popover').classList.add('hidden');
       $('btn-create-room').setAttribute('aria-expanded', 'false');
+      $('room-settings-panel').classList.add('hidden');
+      $('btn-room-settings').setAttribute('aria-expanded', 'false');
       state.inviteOpen = false;
     } else if (e.key === 'F11' && state.room?.active) {
       e.preventDefault();
@@ -1181,6 +1239,74 @@
     btn.textContent = 'Отправлено';
     send({ cmd: 'request_friend', userId: uid });
   });
+  // Profile inline edit (#4)
+  $('pop-profile-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = $('pop-edit-name').value.trim();
+    const handle = $('pop-edit-handle').value.trim();
+    if (!name && !handle) return;
+    send({ cmd: 'update_profile', name, handle });
+  });
+
+  // Room leader settings & member moderation (#1)
+  $('btn-room-settings').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const panel = $('room-settings-panel');
+    const hidden = panel.classList.toggle('hidden');
+    $('btn-room-settings').setAttribute('aria-expanded', hidden ? 'false' : 'true');
+  });
+  $('btn-rs-save').addEventListener('click', () => {
+    send({
+      cmd: 'update_room_settings',
+      isPublic: $('rs-public').checked,
+      isFriend: $('rs-friend').checked,
+      isLocal: $('rs-local').checked,
+      playMode: $('rs-playmode').value,
+      voipMode: $('rs-voipmode').value,
+    });
+    $('room-settings-panel').classList.add('hidden');
+    $('btn-room-settings').setAttribute('aria-expanded', 'false');
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#room-settings-panel, #btn-room-settings')) {
+      $('room-settings-panel').classList.add('hidden');
+      $('btn-room-settings').setAttribute('aria-expanded', 'false');
+    }
+  });
+  $('room-members-panel').addEventListener('click', (e) => {
+    const pr = e.target.closest('[data-promote-uid]');
+    if (pr) { send({ cmd: 'transfer_leadership', userId: Number(pr.dataset.promoteUid) }); return; }
+    const kk = e.target.closest('[data-kick-uid]');
+    if (kk) { send({ cmd: 'kick_user', userId: Number(kk.dataset.kickUid) }); }
+  });
+
+  // YouTube search inside + create-room popover (#2)
+  let ytSearchTimer = null;
+  $('create-room-url').addEventListener('input', (e) => {
+    clearTimeout(ytSearchTimer);
+    const val = e.target.value.trim();
+    if (parseYouTubeId(val) || val.length < 2) {
+      state.ytSearchReqId += 1;
+      state.ytSearchItems = [];
+      renderYtSearch();
+      return;
+    }
+    ytSearchTimer = setTimeout(() => {
+      state.ytSearchReqId += 1;
+      send({ cmd: 'search_youtube', query: val, reqId: state.ytSearchReqId });
+    }, 320);
+  });
+  $('yt-search-results').addEventListener('click', (e) => {
+    const row = e.target.closest('[data-yt-url]');
+    if (!row || state.creatingRoom) return;
+    const url = row.dataset.ytUrl;
+    state.creatingRoom = true;
+    $('create-room-url').value = url;
+    $('btn-create-room-submit').disabled = true;
+    $('btn-create-room-submit').textContent = 'Создание…';
+    send({ cmd: 'create_youtube_room', url });
+  });
+
   // Create official YouTube room popover
   $('btn-create-room').addEventListener('click', (e) => {
     e.stopPropagation();
@@ -1218,7 +1344,102 @@
     btn.disabled = true;
     send({ cmd: 'friend_action', userId: uid, action });
   });
+  function setFriendsSubTab(sub) {
+    state.friendsSubTab = sub;
+    const isDm = sub === 'dm';
+    $('friends-pane-list').classList.toggle('hidden', isDm);
+    $('friends-pane-dm').classList.toggle('hidden', !isDm);
+    $('btn-ftab-friends').classList.toggle('pill-primary', !isDm);
+    $('btn-ftab-dm').classList.toggle('pill-primary', isDm);
+    if (isDm) send({ cmd: 'list_dm_threads' });
+  }
+
+  function renderDmThreads() {
+    const el = $('dm-threads-list');
+    const items = state.dmThreads || [];
+    $('dm-threads-empty').classList.toggle('hidden', items.length > 0);
+    el.innerHTML = items.map((t) => {
+      const active = t.thread_id === state.activeDmThreadId;
+      return `<button type="button" class="dm-thread-row${active ? ' active' : ''}" data-tid="${esc(t.thread_id)}">
+        ${avatarHtml(t.peer_name, t.peer_avatar, 'avatar-sm', false)}
+        <div class="friend-meta">
+          <div class="friend-name">${esc(t.peer_name)}</div>
+          <div class="friend-sub">${esc(t.last_text || 'Открыть диалог')}</div>
+        </div>
+      </button>`;
+    }).join('');
+  }
+
+  function renderDmChat() {
+    const thr = state.dmThreads.find((t) => t.thread_id === state.activeDmThreadId);
+    $('dm-chat-head').textContent = thr ? thr.peer_name : 'Выберите диалог или нажмите ✉ у друга';
+    $('dm-send-form').classList.toggle('hidden', !thr);
+    const list = $('dm-messages-list');
+    const msgs = state.dmMessages || [];
+    $('dm-messages-empty').classList.toggle('hidden', !thr || msgs.length > 0);
+    const myId = state.auth?.session?.userId;
+    list.innerHTML = msgs.map((m) => {
+      const own = Number(m.from) === Number(myId);
+      const safeMedia = safeHttpUrl(m.media_url);
+      const imgHtml = safeMedia ? `<img class="chat-media-img" src="${esc(safeMedia)}" alt="" loading="lazy" />` : '';
+      return `<div class="dm-msg${own ? ' own' : ''}">${esc(m.text)}${imgHtml}</div>`;
+    }).join('');
+    const sc = $('dm-messages-scroll');
+    sc.scrollTop = sc.scrollHeight;
+  }
+
+  function renderYtSearch() {
+    const box = $('yt-search-results');
+    const items = state.ytSearchItems || [];
+    box.classList.toggle('hidden', items.length === 0);
+    box.innerHTML = items.map((it) => `
+      <button type="button" class="yt-res-row" data-yt-url="${esc(it.url)}">
+        <img class="yt-res-thumb" src="${esc(safeHttpUrl(it.thumbnail) || '')}" alt="" loading="lazy" />
+        <div class="yt-res-meta">
+          <div class="yt-res-title">${esc(it.title)}</div>
+          <div class="yt-res-sub">${esc([it.author, it.duration].filter(Boolean).join(' · '))}</div>
+        </div>
+      </button>
+    `).join('');
+  }
+
+  $('btn-ftab-friends').addEventListener('click', () => setFriendsSubTab('friends'));
+  $('btn-ftab-dm').addEventListener('click', () => setFriendsSubTab('dm'));
+  $('btn-dm-refresh').addEventListener('click', () => send({ cmd: 'list_dm_threads' }));
+  $('dm-threads-list').addEventListener('click', (e) => {
+    const row = e.target.closest('[data-tid]');
+    if (!row) return;
+    state.activeDmThreadId = row.dataset.tid;
+    renderDmThreads();
+    send({ cmd: 'load_dm_messages', threadId: state.activeDmThreadId });
+  });
+  $('dm-send-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const text = $('dm-send-input').value.trim();
+    if (!text || !state.activeDmThreadId) return;
+    send({ cmd: 'send_dm', threadId: state.activeDmThreadId, text });
+    $('dm-send-input').value = '';
+  });
+
   $('friends-list').addEventListener('click', (e) => {
+    const dmBtn = e.target.closest('[data-dm-uid]');
+    if (dmBtn) {
+      e.stopPropagation();
+      send({ cmd: 'open_dm', userId: Number(dmBtn.dataset.dmUid) });
+      return;
+    }
+    const unfBtn = e.target.closest('[data-unfriend-uid]');
+    if (unfBtn) {
+      e.stopPropagation();
+      if (!unfBtn.classList.contains('armed')) {
+        unfBtn.classList.add('armed');
+        unfBtn.textContent = 'Удалить?';
+        setTimeout(() => { unfBtn.classList.remove('armed'); unfBtn.textContent = '✕'; }, 3500);
+        return;
+      }
+      send({ cmd: 'unfriend', userId: Number(unfBtn.dataset.unfriendUid) });
+      return;
+    }
     const card = e.target.closest('.friend-card.joinable');
     if (!card) return;
     const mesh = state.meshMap.get(card.dataset.meshId);
@@ -1261,6 +1482,8 @@
       $('btn-room-invite').setAttribute('aria-expanded', 'false');
       $('create-room-popover').classList.add('hidden');
       $('btn-create-room').setAttribute('aria-expanded', 'false');
+      $('room-settings-panel').classList.add('hidden');
+      $('btn-room-settings').setAttribute('aria-expanded', 'false');
       state.inviteOpen = false;
     }
   });

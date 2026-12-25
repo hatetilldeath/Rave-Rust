@@ -145,6 +145,9 @@
           <span id="room-nav-pill" class="status-pill connecting" role="status">Подключение</span>
         </div>
         <div class="room-nav-actions no-drag">
+          <button id="btn-room-settings" class="nav-icon hidden" title="Настройки комнаты" aria-label="Настройки комнаты" aria-expanded="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
           <button id="btn-room-invite" class="nav-icon" title="Пригласить друга" aria-label="Пригласить друга" aria-expanded="false">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9.5" cy="8" r="3.4"/><path d="M3 19.2c.8-3.4 3.2-5.2 6.5-5.2s5.7 1.8 6.5 5.2"/><path d="M18.5 8v6M15.5 11h6"/></svg>
           </button>
@@ -196,6 +199,11 @@
 
       <div id="friends-error" class="lobby-error hidden" role="alert"></div>
       <div class="friends-wrap">
+        <div class="friends-subtabs">
+          <button id="btn-ftab-friends" type="button" class="pill-btn pill-primary">Друзья</button>
+          <button id="btn-ftab-dm" type="button" class="pill-btn">Сообщения</button>
+        </div>
+        <div id="friends-pane-list">
         <div id="friends-requests-section" class="friends-block hidden">
           <div class="lobby-section-header friends-section-title">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>
@@ -219,6 +227,31 @@
         </div>
         <div id="friends-list" class="friends-grid"></div>
         <div id="friends-empty" class="lobby-empty hidden">Список друзей пуст</div>
+        </div>
+
+        <div id="friends-pane-dm" class="dm-layout hidden">
+          <div class="dm-threads-col">
+            <div class="dm-col-head">
+              <span>Диалоги</span>
+              <button id="btn-dm-refresh" type="button" class="search-refresh" title="Обновить диалоги" aria-label="Обновить диалоги">
+                <svg viewBox="0 0 20 20"><path d="M15.8 10a5.8 5.8 0 1 1-1.7-4.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M15.8 3.8v3.4h-3.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+            </div>
+            <div id="dm-threads-list" class="dm-threads-list"></div>
+            <div id="dm-threads-empty" class="invite-empty hidden">Диалогов пока нет</div>
+          </div>
+          <div class="dm-chat-col">
+            <div id="dm-chat-head" class="dm-chat-head">Выберите диалог или нажмите ✉ у друга</div>
+            <div id="dm-messages-scroll" class="dm-messages-scroll">
+              <div id="dm-messages-list" class="dm-messages-list"></div>
+              <div id="dm-messages-empty" class="invite-empty hidden">Сообщений пока нет</div>
+            </div>
+            <form id="dm-send-form" class="dm-send-form hidden">
+              <input id="dm-send-input" type="text" maxlength="1000" placeholder="Личное сообщение…" aria-label="Личное сообщение" autocomplete="off" />
+              <button id="btn-dm-send" type="submit" class="pill-btn pill-primary">Отправить</button>
+            </form>
+          </div>
+        </div>
       </div>
     </main>
 
@@ -317,18 +350,45 @@
     </div>
   </div>
 
-  <!-- CREATE OFFICIAL YOUTUBE ROOM POPOVER -->
+  <!-- CREATE OFFICIAL YOUTUBE ROOM POPOVER (URL or Search) -->
   <div id="create-room-popover" class="popover create-room-popover hidden" role="dialog" aria-label="Создать комнату с YouTube">
     <div class="invite-head">
       <span>Новая комната YouTube</span>
     </div>
     <form id="create-room-form" class="create-room-form">
-      <input id="create-room-url" type="url" placeholder="https://youtube.com/watch?v=…" aria-label="Ссылка на YouTube видео" autocomplete="off" required />
+      <input id="create-room-url" type="text" placeholder="Ссылка YouTube или поиск видео…" aria-label="Ссылка или поиск YouTube" autocomplete="off" required />
+      <div id="yt-search-results" class="yt-search-results hidden"></div>
       <div class="create-room-actions">
         <button id="btn-create-room-cancel" type="button" class="pill-btn">Отмена</button>
         <button id="btn-create-room-submit" type="submit" class="pill-btn pill-primary">Создать</button>
       </div>
     </form>
+  </div>
+
+  <!-- ROOM LEADER SETTINGS POPOVER -->
+  <div id="room-settings-panel" class="popover invite-popover hidden" role="dialog" aria-label="Настройки комнаты">
+    <div class="invite-head"><span>Настройки комнаты</span></div>
+    <div class="rs-grid">
+      <label class="pop-toggle"><span>Публичная</span><input id="rs-public" type="checkbox" checked /></label>
+      <label class="pop-toggle"><span>Для друзей</span><input id="rs-friend" type="checkbox" checked /></label>
+      <label class="pop-toggle"><span>Рядом (локальная)</span><input id="rs-local" type="checkbox" /></label>
+      <label class="rs-select-row">
+        <span>Режим плеера</span>
+        <select id="rs-playmode">
+          <option value="LEADER">Лидер</option>
+          <option value="VOTE">Голосование</option>
+          <option value="AUTOPLAY">Автоплей</option>
+        </select>
+      </label>
+      <label class="rs-select-row">
+        <span>Голос (VoIP)</span>
+        <select id="rs-voipmode">
+          <option value="ALL">Все</option>
+          <option value="LEADER">Только лидер</option>
+        </select>
+      </label>
+    </div>
+    <button id="btn-rs-save" type="button" class="pill-btn pill-primary">Сохранить</button>
   </div>
 
   <!-- IN-ROOM INVITE FRIEND POPOVER -->
@@ -354,6 +414,11 @@
       </div>
     </div>
     <div id="pop-notice" class="pop-notice"></div>
+    <form id="pop-profile-form" class="pop-profile-form">
+      <input id="pop-edit-name" type="text" maxlength="40" placeholder="Имя отображения" aria-label="Имя отображения" autocomplete="off" />
+      <input id="pop-edit-handle" type="text" maxlength="32" placeholder="@handle" aria-label="Хэндл" autocomplete="off" />
+      <button id="btn-pop-save" type="submit" class="pill-btn">Сохранить профиль</button>
+    </form>
     <div class="pop-settings">
       <label class="pop-toggle">
         <span>Плотный тёмный фон</span>

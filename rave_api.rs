@@ -305,6 +305,211 @@ pub struct FriendSummary {
     pub state: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DmThread {
+    pub thread_id: String,
+    pub peer_id: Option<u64>,
+    pub peer_name: String,
+    pub peer_avatar: Option<String>,
+    pub last_text: String,
+    pub last_ts_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DmMessage {
+    pub id: String,
+    pub from: u64,
+    pub text: String,
+    pub ts_ms: i64,
+    pub media_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct YouTubeSearchItem {
+    pub video_id: String,
+    pub title: String,
+    pub author: String,
+    pub duration: String,
+    pub thumbnail: String,
+    pub url: String,
+}
+
+fn parse_ts_ms(v: Option<&Value>) -> i64 {
+    match v {
+        Some(Value::Number(n)) => {
+            if let Some(i) = n.as_i64() {
+                if i > 1_000_000_000_000 { i } else { i * 1000 }
+            } else if let Some(f) = n.as_f64() {
+                if f > 1_000_000_000_000.0 { f as i64 } else { (f * 1000.0) as i64 }
+            } else {
+                0
+            }
+        }
+        Some(Value::String(s)) => {
+            if let Ok(i) = s.trim().parse::<i64>() {
+                if i > 1_000_000_000_000 { i } else { i * 1000 }
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    }
+}
+
+pub fn parse_dm_message(v: &Value) -> Option<DmMessage> {
+    let id = non_empty_str(v, &["id", "messageId", "correlateId"])?;
+    let from = v
+        .get("originator")
+        .or_else(|| v.get("senderId"))
+        .or_else(|| v.get("from"))
+        .and_then(|x| {
+            x.as_u64()
+                .or_else(|| x.as_str().and_then(|s| s.parse::<u64>().ok()))
+        })
+        .unwrap_or(0);
+    let body = v.get("messageBody").unwrap_or(v);
+    let text = non_empty_str(body, &["chat", "text", "transcript"]).unwrap_or_default();
+    let media_url = body
+        .get("media")
+        .and_then(|x| x.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|m| non_empty_str(m, &["url", "thumbnailUrl"]));
+    if text.is_empty() && media_url.is_none() {
+        return None;
+    }
+    let ts_ms = parse_ts_ms(
+        v.get("timestamp")
+            .or_else(|| v.get("createdAt"))
+            .or_else(|| v.get("sentAt")),
+    );
+    Some(DmMessage {
+        id,
+        from,
+        text,
+        ts_ms,
+        media_url,
+    })
+}
+
+pub fn parse_dm_thread(v: &Value, self_id: u64) -> Option<DmThread> {
+    let thread_id = non_empty_str(v, &["threadId", "id"])?;
+    let members = v
+        .get("participants")
+        .or_else(|| v.get("users"))
+        .or_else(|| v.get("members"))
+        .and_then(|x| x.as_array());
+    let peer = members.and_then(|arr| {
+        arr.iter()
+            .find(|u| {
+                let uid = u
+                    .get("id")
+                    .or_else(|| u.get("userId"))
+                    .or_else(|| u.get("user_id"))
+                    .and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())));
+                uid != Some(self_id)
+            })
+            .or_else(|| arr.first())
+    });
+    let peer_id = peer.and_then(|u| {
+        u.get("id")
+            .or_else(|| u.get("userId"))
+            .or_else(|| u.get("user_id"))
+            .and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
+    });
+    let peer_name = peer
+        .and_then(|u| non_empty_str(u, &["displayName", "name", "handle"]))
+        .or_else(|| non_empty_str(v, &["name", "title"]))
+        .unwrap_or_else(|| {
+            peer_id
+                .map(|id| format!("User {id}"))
+                .unwrap_or_else(|| format!("Чат {}", &thread_id[..thread_id.len().min(6)]))
+        });
+    let peer_avatar = peer.and_then(pick_avatar);
+    let last_msg = v.get("lastMessage").or_else(|| v.get("latestMessage"));
+    let last_text = last_msg
+        .and_then(|lm| {
+            let b = lm.get("messageBody").unwrap_or(lm);
+            non_empty_str(b, &["chat", "text"])
+        })
+        .unwrap_or_default();
+    let last_ts_ms = parse_ts_ms(
+        last_msg
+            .and_then(|lm| lm.get("timestamp").or_else(|| lm.get("createdAt")))
+            .or_else(|| v.get("lastActivityTimestamp"))
+            .or_else(|| v.get("updatedAt")),
+    );
+    Some(DmThread {
+        thread_id,
+        peer_id,
+        peer_name,
+        peer_avatar,
+        last_text,
+        last_ts_ms,
+    })
+}
+
+fn collect_youtube_results(v: &Value, out: &mut Vec<YouTubeSearchItem>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
+    match v {
+        Value::Object(map) => {
+            if let Some(vr) = map.get("videoRenderer") {
+                if let Some(id) = vr.get("videoId").and_then(|x| x.as_str()).filter(|s| valid_yt_id(s)) {
+                    let title = vr
+                        .pointer("/title/runs/0/text")
+                        .or_else(|| vr.pointer("/title/simpleText"))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("YouTube")
+                        .to_owned();
+                    let author = vr
+                        .pointer("/ownerText/runs/0/text")
+                        .or_else(|| vr.pointer("/shortBylineText/runs/0/text"))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_owned();
+                    let duration = vr
+                        .pointer("/lengthText/simpleText")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("LIVE")
+                        .to_owned();
+                    let thumbnail = vr
+                        .pointer("/thumbnail/thumbnails/0/url")
+                        .and_then(|x| x.as_str())
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"));
+                    if !out.iter().any(|x| x.video_id == id) {
+                        out.push(YouTubeSearchItem {
+                            url: format!("https://www.youtube.com/watch?v={id}"),
+                            video_id: id.to_owned(),
+                            title,
+                            author,
+                            duration,
+                            thumbnail,
+                        });
+                    }
+                    return;
+                }
+            }
+            for val in map.values() {
+                collect_youtube_results(val, out, limit);
+                if out.len() >= limit {
+                    return;
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for val in arr {
+                collect_youtube_results(val, out, limit);
+                if out.len() >= limit {
+                    return;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn parse_friend_user(v: &Value) -> Option<FriendSummary> {
     let id = v.get("id").and_then(|x| {
         x.as_u64()
@@ -758,6 +963,264 @@ impl RaveApi {
         }
         Ok(summary)
     }
+
+    // ---- #4: Profile edit & unfriend ----
+
+    pub fn update_display_profile(
+        &self,
+        session: &RaveSession,
+        display_name: Option<&str>,
+        handle: Option<&str>,
+    ) -> Result<(), String> {
+        let mut obj = serde_json::Map::new();
+        if let Some(n) = display_name.map(str::trim).filter(|s| !s.is_empty()) {
+            obj.insert("displayName".into(), Value::String(n.to_owned()));
+        }
+        if let Some(h) = handle
+            .map(|s| s.trim().trim_start_matches('@'))
+            .filter(|s| !s.is_empty())
+        {
+            obj.insert("handle".into(), Value::String(h.to_owned()));
+        }
+        if obj.is_empty() {
+            return Err("Укажите новое имя или хэндл.".into());
+        }
+        let body = Value::Object(obj);
+        self.auth
+            .gatekeeper_request(
+                "PUT",
+                "users/self/display",
+                Some(session.bearer_token()),
+                Some(&body),
+                10_000,
+            )
+            .map(|_| ())
+            .map_err(ApiError::into_message)
+    }
+
+    pub fn unfriend_user(&self, session: &RaveSession, target_user_id: u64) -> Result<(), String> {
+        let path = format!("friendships/unfriend?id={target_user_id}");
+        self.auth
+            .gatekeeper_request("DELETE", &path, Some(session.bearer_token()), None, 10_000)
+            .map(|_| ())
+            .map_err(ApiError::into_message)
+    }
+
+    // ---- #1: Leader room controls ----
+
+    pub fn transfer_leadership(
+        &self,
+        session: &RaveSession,
+        mesh_id: &str,
+        new_leader_id: u64,
+    ) -> Result<(), String> {
+        let clean =
+            parse_mesh_id(mesh_id).ok_or_else(|| "Некорректный UUID комнаты Rave.".to_string())?;
+        let body = serde_json::json!({ "newLeaderId": new_leader_id });
+        self.auth
+            .gatekeeper_request(
+                "POST",
+                &format!("meshes/{clean}/transferleadership"),
+                Some(session.bearer_token()),
+                Some(&body),
+                10_000,
+            )
+            .map(|_| ())
+            .map_err(ApiError::into_message)
+    }
+
+    pub fn kick_from_mesh(
+        &self,
+        session: &RaveSession,
+        mesh_id: &str,
+        user_id: u64,
+    ) -> Result<(), String> {
+        let clean =
+            parse_mesh_id(mesh_id).ok_or_else(|| "Некорректный UUID комнаты Rave.".to_string())?;
+        let body = serde_json::json!({
+            "ids": [user_id],
+            "deviceId": session.device_id,
+        });
+        self.auth
+            .gatekeeper_request(
+                "POST",
+                &format!("meshes/{clean}/kick"),
+                Some(session.bearer_token()),
+                Some(&body),
+                10_000,
+            )
+            .map(|_| ())
+            .map_err(ApiError::into_message)
+    }
+
+    pub fn update_mesh_settings(
+        &self,
+        session: &RaveSession,
+        mesh_id: &str,
+        is_public: bool,
+        is_friend: bool,
+        is_local: bool,
+        play_mode: &str,
+        voip_mode: &str,
+    ) -> Result<(), String> {
+        let clean =
+            parse_mesh_id(mesh_id).ok_or_else(|| "Некорректный UUID комнаты Rave.".to_string())?;
+        let body = serde_json::json!({
+            "lat": 0.0,
+            "lng": 0.0,
+            "radius": 0,
+            "isLocal": is_local,
+            "isPublic": is_public,
+            "isFriend": is_friend,
+            "playMode": play_mode,
+            "voipMode": voip_mode,
+        });
+        self.auth
+            .gatekeeper_request(
+                "PUT",
+                &format!("meshes/{clean}"),
+                Some(session.bearer_token()),
+                Some(&body),
+                10_000,
+            )
+            .map(|_| ())
+            .map_err(ApiError::into_message)
+    }
+
+    // ---- #3: Direct Messages (Wallace) ----
+
+    pub fn list_dm_threads(&self, session: &RaveSession) -> Result<Vec<DmThread>, String> {
+        let jwt = self.auth.fetch_dm_jwt(session).map_err(ApiError::into_message)?;
+        let resp = self
+            .auth
+            .wallace_request("GET", "dms/", &jwt, None, 12_000)
+            .map_err(ApiError::into_message)?;
+        let json: Value =
+            serde_json::from_slice(&resp.body).map_err(|e| format!("dms/ JSON error: {e}"))?;
+        let self_id = session.user_id.unwrap_or(0);
+        let mut threads: Vec<DmThread> = json
+            .get("data")
+            .and_then(|x| x.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|t| parse_dm_thread(t, self_id))
+                    .collect()
+            })
+            .unwrap_or_default();
+        threads.sort_by(|a, b| b.last_ts_ms.cmp(&a.last_ts_ms));
+        Ok(threads)
+    }
+
+    pub fn open_dm_thread(
+        &self,
+        session: &RaveSession,
+        target_user_id: u64,
+    ) -> Result<DmThread, String> {
+        let jwt = self.auth.fetch_dm_jwt(session).map_err(ApiError::into_message)?;
+        let body = serde_json::json!({ "targetUserId": target_user_id });
+        let resp = self
+            .auth
+            .wallace_request("POST", "dms/thread", &jwt, Some(&body), 12_000)
+            .map_err(ApiError::into_message)?;
+        let json: Value = serde_json::from_slice(&resp.body)
+            .map_err(|e| format!("POST dms/thread JSON error: {e}"))?;
+        let data = json.get("data").unwrap_or(&json);
+        parse_dm_thread(data, session.user_id.unwrap_or(0))
+            .ok_or_else(|| "Сервер DM не вернул идентификатор диалога.".into())
+    }
+
+    pub fn get_dm_messages(
+        &self,
+        session: &RaveSession,
+        thread_id: &str,
+    ) -> Result<Vec<DmMessage>, String> {
+        let tid = thread_id.trim();
+        if tid.is_empty() || tid.contains('/') || tid.contains('?') {
+            return Err("Некорректный ID диалога.".into());
+        }
+        let jwt = self.auth.fetch_dm_jwt(session).map_err(ApiError::into_message)?;
+        let resp = self
+            .auth
+            .wallace_request("GET", &format!("dms/thread/{tid}"), &jwt, None, 12_000)
+            .map_err(ApiError::into_message)?;
+        let json: Value = serde_json::from_slice(&resp.body)
+            .map_err(|e| format!("dms/thread JSON error: {e}"))?;
+        let arr = json
+            .get("data")
+            .and_then(|d| d.as_array().or_else(|| d.get("messages").and_then(|m| m.as_array())))
+            .or_else(|| json.get("messages").and_then(|m| m.as_array()));
+        let mut msgs: Vec<DmMessage> = arr
+            .map(|a| a.iter().filter_map(parse_dm_message).collect())
+            .unwrap_or_default();
+        msgs.sort_by_key(|m| m.ts_ms);
+        Ok(msgs)
+    }
+
+    pub fn send_dm_message(
+        &self,
+        session: &RaveSession,
+        thread_id: &str,
+        text: &str,
+    ) -> Result<DmMessage, String> {
+        let tid = thread_id.trim();
+        let clean_text = text.trim();
+        if tid.is_empty() || tid.contains('/') || tid.contains('?') {
+            return Err("Некорректный ID диалога.".into());
+        }
+        if clean_text.is_empty() {
+            return Err("Пустое сообщение.".into());
+        }
+        let jwt = self.auth.fetch_dm_jwt(session).map_err(ApiError::into_message)?;
+        let correlate = format!("rave-rust-{}", now_ms());
+        let body = serde_json::json!({
+            "messageType": "MESSAGE",
+            "messageBody": { "chat": clean_text },
+            "correlateId": correlate,
+        });
+        let resp = self
+            .auth
+            .wallace_request("POST", &format!("dms/thread/{tid}"), &jwt, Some(&body), 12_000)
+            .map_err(ApiError::into_message)?;
+        if let Ok(json) = serde_json::from_slice::<Value>(&resp.body) {
+            let data = json.get("data").unwrap_or(&json);
+            if let Some(m) = parse_dm_message(data) {
+                return Ok(m);
+            }
+        }
+        Ok(DmMessage {
+            id: correlate,
+            from: session.user_id.unwrap_or(0),
+            text: clean_text.to_owned(),
+            ts_ms: now_ms(),
+            media_url: None,
+        })
+    }
+
+    // ---- #2: YouTube search (InnerTube WEB client, no API key) ----
+
+    pub fn search_youtube(&self, query: &str, limit: usize) -> Result<Vec<YouTubeSearchItem>, String> {
+        let q = query.trim();
+        if q.chars().count() < 2 {
+            return Ok(vec![]);
+        }
+        let body = serde_json::json!({
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": "2.20250101.00.00",
+                    "hl": "ru"
+                }
+            },
+            "query": q
+        });
+        let json = self
+            .auth
+            .http_post_json("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", &body, 8_000)
+            .ok_or_else(|| "Не удалось выполнить поиск YouTube.".to_string())?;
+        let mut items = Vec::new();
+        collect_youtube_results(&json, &mut items, limit.clamp(1, 15));
+        Ok(items)
+    }
 }
 
 #[cfg(test)]
@@ -857,5 +1320,50 @@ mod tests {
         );
         assert_eq!(parse_youtube_video_id("https://example.com/watch?v=abc"), None);
         assert_eq!(parse_youtube_video_id("not-a-url"), None);
+    }
+
+    #[test]
+    fn parses_dm_thread_and_message_and_yt_search() {
+        let t = serde_json::json!({
+            "threadId": "thr-1",
+            "participants": [
+                { "id": 1, "displayName": "Me" },
+                { "id": 2, "displayName": "Elena", "avatar": "https://cdn.example/e.jpg" }
+            ],
+            "lastMessage": {
+                "id": "m-9",
+                "originator": 2,
+                "messageBody": { "chat": "Привет!" },
+                "timestamp": 1700000000
+            }
+        });
+        let thread = parse_dm_thread(&t, 1).unwrap();
+        assert_eq!(thread.thread_id, "thr-1");
+        assert_eq!(thread.peer_id, Some(2));
+        assert_eq!(thread.peer_name, "Elena");
+        assert_eq!(thread.last_text, "Привет!");
+        assert_eq!(thread.last_ts_ms, 1_700_000_000_000);
+
+        let m = parse_dm_message(t.get("lastMessage").unwrap()).unwrap();
+        assert_eq!(m.id, "m-9");
+        assert_eq!(m.from, 2);
+        assert_eq!(m.text, "Привет!");
+
+        let yt = serde_json::json!({
+            "contents": [{
+                "videoRenderer": {
+                    "videoId": "dQw4w9WgXcQ",
+                    "title": { "runs": [{ "text": "Demo Video" }] },
+                    "ownerText": { "runs": [{ "text": "Demo Channel" }] },
+                    "lengthText": { "simpleText": "03:33" }
+                }
+            }]
+        });
+        let mut out = Vec::new();
+        collect_youtube_results(&yt, &mut out, 8);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].video_id, "dQw4w9WgXcQ");
+        assert_eq!(out[0].title, "Demo Video");
+        assert_eq!(out[0].duration, "03:33");
     }
 }

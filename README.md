@@ -1,7 +1,12 @@
-# Rave-Rust · v0.22.0 (Windows x64)
+# Rave-Rust · v0.23.0 (Windows x64)
 
-Лёгкий клиент Rave для Windows на **Rust + системном WebView2 / Win32** (без Electron и Chromium): нативная авторизация Rave 1.19.1, живое лобби с акриловым интерфейсом 1 в 1, создание YouTube-комнат, серверный поиск, друзья и заявки, приглашения в комнату, комнаты `mercury` / `protoo` с чатом и синхронизацией YouTube.
+Лёгкий клиент Rave для Windows на **Rust + системном WebView2 / Win32** (без Electron и Chromium): нативная авторизация Rave 1.19.1, живое лобби с акриловым интерфейсом 1 в 1, создание и поиск YouTube-комнат, личные сообщения (DM), редактирование профиля, управление комнатой для лидера, друзья и заявки, приглашения, комнаты `mercury` / `protoo` с чатом.
 
+- **Личные сообщения, профиль, модерация и поиск YouTube (`v0.23`)**:
+  - **Личные сообщения (DM)**: Wallace REST API (`https://wallace2.red.wemesh.ca/` + кешируемый JWT из `GET users/self/validateMe`), список диалогов, открытие диалога кнопкой `✉` у любого друга, отправка сообщений (`POST dms/thread/{id}`).
+  - **Профиль и друзья**: редактирование отображаемого имени и `@handle` (`PUT users/self/display`) прямо в поповере профиля с сохранением в сессии; безопасное удаление из друзей в два клика (`DELETE friendships/unfriend?id=...`).
+  - **Управление комнатой для лидера**: кнопка настроек (`PUT meshes/{id}`: публичность, доступ для друзей/рядом, `playMode`, `voipMode`) и кнопки передачи лидерства (`transferleadership`) / исключения (`kick`) в списке участников.
+  - **Поиск видео YouTube в поповере `+`**: ввод запроса прямо в поле создания комнаты (`youtubei/v1/search` без API-ключа) с карточками результатов и созданием комнаты в один клик.
 - **Создание YouTube-комнат и поиск пользователей (`v0.22`)**:
   - Кнопка **`+`** рядом с поиском в лобби: создание официальной комнаты Rave с YouTube-видео (`oEmbed` метаданные → `POST videos/youtube` → `POST meshes` → автоматический вход в созданную комнату).
   - Поиск людей в Rave (`GET users/search?all=true`) прямо во вкладке **Друзья** с отправкой заявки (`POST friendships`).
@@ -52,7 +57,7 @@ Rave-Rust.exe --chat-smoke
 |---|---|
 | `rave_ui.rs` + `ui/` | Win32 + WebView2 оболочка, IPC-мост (`PostWebMessageAsJson`), HTML/CSS/JS интерфейс Rave 1.19.1 |
 | `rave_auth.rs` | Клиент нативного входа Rave 1.19.1 (MojoAuth, Google/FB, Gatekeeper HMAC, хранение сессии) |
-| `rave_api.rs` | REST-клиент комнат и друзей (`meshes/self`, `meshes/search`, `POST meshes`, `videos/youtube`, `meshes/{id}`, `state`, `leave`, `invites`, `users/search`, `friendships`, `friendships/requests`) |
+| `rave_api.rs` | REST-клиент комнат, друзей, DM и YouTube (`meshes/*`, `videos/youtube`, `youtubei/v1/search`, `users/self/display`, `users/search`, `friendships*`, `dms/*`) |
 | `rave_ws.rs` | RFC 6455 WebSocket + `protoo` клиент для `mercury` (`stateMessage`, `chatMessage` с `reply`/`media`, `typing`) |
 | `rave_backend.rs` | Адаптер `RaveRoomBackend: RoomBackend` с `clientPing`/RTT, backoff и неблокирующим выходом |
 | `http_win.cpp` | WinHTTP HTTPS-транспорт с поддержкой прокси и чтением `MachineGuid` |

@@ -1,7 +1,10 @@
 //! Native Win32 + WebView2 1:1 Rave Desktop shell backed by RaveAuthClient, RaveApi and RaveRoomBackend.
 use crate::{
     gui,
-    rave_api::{parse_mesh_id, FriendSummary, MeshListKind, MeshSummary, RaveApi},
+    rave_api::{
+        parse_mesh_id, DmMessage, FriendSummary, MeshListKind, MeshSummary, RaveApi,
+        YouTubeSearchItem,
+    },
     rave_auth::{default_store_path, AuthController, AuthStatus},
     rave_backend::RaveRoomBackend,
     room::{RoomBackend, RoomRole, RoomStatus},
@@ -117,6 +120,16 @@ struct UserSearchResult {
     error: Option<String>,
 }
 
+struct YtSearchResult {
+    req_id: u64,
+    items: Vec<YouTubeSearchItem>,
+    error: Option<String>,
+}
+
+struct DmEventResult {
+    payload: Value,
+}
+
 struct ShellState {
     hwnd: HWND,
     controller: Option<ICoreWebView2Controller>,
@@ -133,7 +146,10 @@ struct ShellState {
     friends_rx: Option<Receiver<FriendsResult>>,
     user_search_rx: Option<Receiver<UserSearchResult>>,
     user_search_req_id: u64,
+    yt_search_rx: Option<Receiver<YtSearchResult>>,
+    yt_search_req_id: u64,
     create_room_rx: Option<Receiver<CreateRoomResult>>,
+    dm_rx: Vec<Receiver<DmEventResult>>,
     action_rx: Vec<Receiver<ActionToastResult>>,
     mesh_req_id: u64,
     acrylic_enabled: bool,
@@ -319,8 +335,11 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
             st.mesh_rx = None;
             st.friends_rx = None;
             st.user_search_rx = None;
+            st.yt_search_rx = None;
             st.create_room_rx = None;
+            st.dm_rx.clear();
             st.action_rx.clear();
+            st.auth.clear_dm_cache();
             st.mesh_req_id = st.mesh_req_id.wrapping_add(1);
             st.auth.logout();
             sync_room(st, true);
@@ -696,6 +715,282 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                 let _ = tx.send(CreateRoomResult { mesh });
             });
         }
+        "search_youtube" => {
+            let req_id = msg.get("reqId").and_then(|x| x.as_u64()).unwrap_or(0);
+            let query = msg
+                .get("query")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            st.yt_search_req_id = req_id;
+            if query.chars().count() < 2 {
+                st.yt_search_rx = None;
+                if let Some(wv) = &st.webview {
+                    push_event(
+                        wv,
+                        &json!({ "type": "ytSearch", "reqId": req_id, "items": [], "error": null }),
+                    );
+                }
+                return;
+            }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.yt_search_rx = Some(rx);
+            thread::spawn(move || {
+                let res = match RaveApi::new(auth_client).search_youtube(&query, 8) {
+                    Ok(items) => YtSearchResult {
+                        req_id,
+                        items,
+                        error: None,
+                    },
+                    Err(e) => YtSearchResult {
+                        req_id,
+                        items: vec![],
+                        error: Some(e),
+                    },
+                };
+                let _ = tx.send(res);
+            });
+        }
+        "update_profile" => {
+            let Some(session) = st.auth.snapshot().session else {
+                toast(st, "Сначала войдите в аккаунт Rave.", "err");
+                return;
+            };
+            let name = msg
+                .get("name")
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let handle = msg
+                .get("handle")
+                .and_then(|x| x.as_str())
+                .map(|s| s.trim().trim_start_matches('@'))
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            if name.is_none() && handle.is_none() {
+                toast(st, "Укажите имя или хэндл.", "err");
+                return;
+            }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                let res = RaveApi::new(auth_client).update_display_profile(
+                    &session,
+                    name.as_deref(),
+                    handle.as_deref(),
+                );
+                let payload = match res {
+                    Ok(()) => json!({
+                        "type": "profileUpdated",
+                        "ok": true,
+                        "name": name,
+                        "handle": handle,
+                    }),
+                    Err(e) => json!({
+                        "type": "profileUpdated",
+                        "ok": false,
+                        "error": e,
+                    }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
+        "unfriend" => {
+            let Some(session) = st.auth.snapshot().session else {
+                toast(st, "Сначала войдите в аккаунт Rave.", "err");
+                return;
+            };
+            let user_id = msg.get("userId").and_then(|x| x.as_u64()).unwrap_or(0);
+            if user_id == 0 {
+                return;
+            }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.action_rx.push(rx);
+            thread::spawn(move || {
+                let out = match RaveApi::new(auth_client).unfriend_user(&session, user_id) {
+                    Ok(()) => ActionToastResult {
+                        text: "Пользователь удалён из друзей".into(),
+                        kind: "ok",
+                        refresh_friends: true,
+                    },
+                    Err(e) => ActionToastResult {
+                        text: format!("Не удалось удалить из друзей: {e}"),
+                        kind: "err",
+                        refresh_friends: false,
+                    },
+                };
+                let _ = tx.send(out);
+            });
+        }
+        "transfer_leadership" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let Some(mesh_id) = st.room_meta.as_ref().map(|m| m.mesh_id.clone()) else { return };
+            let user_id = msg.get("userId").and_then(|x| x.as_u64()).unwrap_or(0);
+            if user_id == 0 { return }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.action_rx.push(rx);
+            thread::spawn(move || {
+                let out = match RaveApi::new(auth_client).transfer_leadership(&session, &mesh_id, user_id) {
+                    Ok(()) => ActionToastResult {
+                        text: "Права лидера переданы".into(),
+                        kind: "ok",
+                        refresh_friends: false,
+                    },
+                    Err(e) => ActionToastResult {
+                        text: format!("Не удалось передать лидерство: {e}"),
+                        kind: "err",
+                        refresh_friends: false,
+                    },
+                };
+                let _ = tx.send(out);
+            });
+        }
+        "kick_user" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let Some(mesh_id) = st.room_meta.as_ref().map(|m| m.mesh_id.clone()) else { return };
+            let user_id = msg.get("userId").and_then(|x| x.as_u64()).unwrap_or(0);
+            if user_id == 0 { return }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.action_rx.push(rx);
+            thread::spawn(move || {
+                let out = match RaveApi::new(auth_client).kick_from_mesh(&session, &mesh_id, user_id) {
+                    Ok(()) => ActionToastResult {
+                        text: "Участник исключён".into(),
+                        kind: "ok",
+                        refresh_friends: false,
+                    },
+                    Err(e) => ActionToastResult {
+                        text: format!("Не удалось исключить: {e}"),
+                        kind: "err",
+                        refresh_friends: false,
+                    },
+                };
+                let _ = tx.send(out);
+            });
+        }
+        "update_room_settings" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let Some(mesh_id) = st.room_meta.as_ref().map(|m| m.mesh_id.clone()) else { return };
+            let is_public = msg.get("isPublic").and_then(|x| x.as_bool()).unwrap_or(true);
+            let is_friend = msg.get("isFriend").and_then(|x| x.as_bool()).unwrap_or(true);
+            let is_local = msg.get("isLocal").and_then(|x| x.as_bool()).unwrap_or(false);
+            let play_mode = msg
+                .get("playMode")
+                .and_then(|x| x.as_str())
+                .filter(|s| matches!(*s, "LEADER" | "VOTE" | "AUTOPLAY" | "QUICKPLAY"))
+                .unwrap_or("LEADER")
+                .to_owned();
+            let voip_mode = msg
+                .get("voipMode")
+                .and_then(|x| x.as_str())
+                .filter(|s| matches!(*s, "ALL" | "LEADER"))
+                .unwrap_or("ALL")
+                .to_owned();
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.action_rx.push(rx);
+            thread::spawn(move || {
+                let out = match RaveApi::new(auth_client).update_mesh_settings(
+                    &session,
+                    &mesh_id,
+                    is_public,
+                    is_friend,
+                    is_local,
+                    &play_mode,
+                    &voip_mode,
+                ) {
+                    Ok(()) => ActionToastResult {
+                        text: "Настройки комнаты сохранены".into(),
+                        kind: "ok",
+                        refresh_friends: false,
+                    },
+                    Err(e) => ActionToastResult {
+                        text: format!("Не удалось сохранить настройки: {e}"),
+                        kind: "err",
+                        refresh_friends: false,
+                    },
+                };
+                let _ = tx.send(out);
+            });
+        }
+        "list_dm_threads" => {
+            let Some(session) = st.auth.snapshot().session else {
+                if let Some(wv) = &st.webview {
+                    push_event(wv, &json!({ "type": "dmThreads", "items": [], "error": "Сначала войдите в аккаунт." }));
+                }
+                return;
+            };
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                let payload = match RaveApi::new(auth_client).list_dm_threads(&session) {
+                    Ok(items) => json!({ "type": "dmThreads", "items": items, "error": null }),
+                    Err(e) => json!({ "type": "dmThreads", "items": [], "error": e }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
+        "open_dm" => {
+            let Some(session) = st.auth.snapshot().session else {
+                toast(st, "Сначала войдите в аккаунт Rave.", "err");
+                return;
+            };
+            let user_id = msg.get("userId").and_then(|x| x.as_u64()).unwrap_or(0);
+            if user_id == 0 { return }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                let api = RaveApi::new(auth_client);
+                let payload = match api.open_dm_thread(&session, user_id) {
+                    Ok(thr) => {
+                        let msgs: Vec<DmMessage> = api.get_dm_messages(&session, &thr.thread_id).unwrap_or_default();
+                        json!({ "type": "dmOpened", "thread": thr, "messages": msgs, "error": null })
+                    }
+                    Err(e) => json!({ "type": "dmOpened", "thread": null, "messages": [], "error": e }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
+        "load_dm_messages" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let tid = msg.get("threadId").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+            if tid.is_empty() { return }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                let payload = match RaveApi::new(auth_client).get_dm_messages(&session, &tid) {
+                    Ok(msgs) => json!({ "type": "dmMessages", "threadId": tid, "messages": msgs, "error": null }),
+                    Err(e) => json!({ "type": "dmMessages", "threadId": tid, "messages": [], "error": e }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
+        "send_dm" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let tid = msg.get("threadId").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+            let text = msg.get("text").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+            if tid.is_empty() || text.is_empty() { return }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                let payload = match RaveApi::new(auth_client).send_dm_message(&session, &tid, &text) {
+                    Ok(m) => json!({ "type": "dmSent", "threadId": tid, "message": m, "error": null }),
+                    Err(e) => json!({ "type": "dmSent", "threadId": tid, "message": null, "error": e }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
         "invite_friend" => {
             let Some(session) = st.auth.snapshot().session else {
                 toast(st, "Сначала войдите в аккаунт Rave.", "err");
@@ -940,6 +1235,68 @@ fn sync_user_search(st: &mut ShellState) {
         Err(TryRecvError::Empty) => {}
         Err(TryRecvError::Disconnected) => {
             st.user_search_rx = None;
+        }
+    }
+}
+
+fn sync_yt_search(st: &mut ShellState) {
+    let Some(rx) = &st.yt_search_rx else {
+        return;
+    };
+    match rx.try_recv() {
+        Ok(res) => {
+            st.yt_search_rx = None;
+            if res.req_id != st.yt_search_req_id {
+                return;
+            }
+            if let Some(wv) = &st.webview {
+                push_event(
+                    wv,
+                    &json!({
+                        "type": "ytSearch",
+                        "reqId": res.req_id,
+                        "items": res.items,
+                        "error": res.error,
+                    }),
+                );
+            }
+        }
+        Err(TryRecvError::Empty) => {}
+        Err(TryRecvError::Disconnected) => {
+            st.yt_search_rx = None;
+        }
+    }
+}
+
+fn sync_dm_events(st: &mut ShellState) {
+    if st.dm_rx.is_empty() {
+        return;
+    }
+    let mut ready = Vec::new();
+    st.dm_rx.retain(|rx| match rx.try_recv() {
+        Ok(res) => {
+            ready.push(res.payload);
+            false
+        }
+        Err(TryRecvError::Empty) => true,
+        Err(TryRecvError::Disconnected) => false,
+    });
+    for payload in ready {
+        if payload.get("type").and_then(|x| x.as_str()) == Some("profileUpdated") {
+            if payload.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+                let name = payload.get("name").and_then(|x| x.as_str());
+                let handle = payload.get("handle").and_then(|x| x.as_str());
+                st.auth.apply_profile_update(name, handle);
+                sync_auth(st, true);
+                toast(st, "Профиль обновлён", "ok");
+            } else {
+                let e = payload.get("error").and_then(|x| x.as_str()).unwrap_or("Ошибка обновления профиля");
+                toast(st, e, "err");
+            }
+            continue;
+        }
+        if let Some(wv) = &st.webview {
+            push_event(wv, &payload);
         }
     }
 }
@@ -1205,6 +1562,8 @@ fn tick_shell() {
             sync_meshes(st);
             sync_friends(st);
             sync_user_search(st);
+            sync_yt_search(st);
+            sync_dm_events(st);
             sync_create_room(st);
             sync_actions(st);
             sync_room(st, false);
@@ -1420,7 +1779,10 @@ pub fn run() -> Result<(), String> {
             friends_rx: None,
             user_search_rx: None,
             user_search_req_id: 0,
+            yt_search_rx: None,
+            yt_search_req_id: 0,
             create_room_rx: None,
+            dm_rx: Vec::new(),
             action_rx: Vec::new(),
             mesh_req_id: 0,
             acrylic_enabled,
