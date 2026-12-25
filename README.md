@@ -1,7 +1,11 @@
-# Rave-Rust · v0.21.0 (Windows x64)
+# Rave-Rust · v0.22.0 (Windows x64)
 
-Лёгкий клиент Rave для Windows на **Rust + системном WebView2 / Win32** (без Electron и Chromium): нативная авторизация Rave 1.19.1, живое лобби с акриловым интерфейсом 1 в 1, серверный поиск, друзья и заявки, приглашения в комнату, комнаты `mercury` / `protoo` с чатом и синхронизацией YouTube.
+Лёгкий клиент Rave для Windows на **Rust + системном WebView2 / Win32** (без Electron и Chromium): нативная авторизация Rave 1.19.1, живое лобби с акриловым интерфейсом 1 в 1, создание YouTube-комнат, серверный поиск, друзья и заявки, приглашения в комнату, комнаты `mercury` / `protoo` с чатом и синхронизацией YouTube.
 
+- **Создание YouTube-комнат и поиск пользователей (`v0.22`)**:
+  - Кнопка **`+`** рядом с поиском в лобби: создание официальной комнаты Rave с YouTube-видео (`oEmbed` метаданные → `POST videos/youtube` → `POST meshes` → автоматический вход в созданную комнату).
+  - Поиск людей в Rave (`GET users/search?all=true`) прямо во вкладке **Друзья** с отправкой заявки (`POST friendships`).
+  - Векторные бейджи провайдеров дополнены **SoundCloud** и **Rutube**.
 - **Вкладка друзей и приглашения (`v0.21`)**:
   - Нативный экран **Друзья** (`GET friendships?limit=100` + `GET friendships/requests?state=pendingactionable` параллельно), поиск по имени/хэндлу/стране, счётчик онлайн-друзей и статусы (`В комнате`, `Онлайн`, `Оффлайн`).
   - **Входящие заявки в друзья**: принятие (`PUT friendships` `{ state: "friends" }`) и отклонение (`PUT friendships` `{ state: "notfriends" }`) прямо в UI.
@@ -48,7 +52,7 @@ Rave-Rust.exe --chat-smoke
 |---|---|
 | `rave_ui.rs` + `ui/` | Win32 + WebView2 оболочка, IPC-мост (`PostWebMessageAsJson`), HTML/CSS/JS интерфейс Rave 1.19.1 |
 | `rave_auth.rs` | Клиент нативного входа Rave 1.19.1 (MojoAuth, Google/FB, Gatekeeper HMAC, хранение сессии) |
-| `rave_api.rs` | REST-клиент комнат и друзей (`meshes/self`, `meshes/search`, `meshes/{id}`, `state`, `leave`, `invites`, `friendships`, `friendships/requests`) |
+| `rave_api.rs` | REST-клиент комнат и друзей (`meshes/self`, `meshes/search`, `POST meshes`, `videos/youtube`, `meshes/{id}`, `state`, `leave`, `invites`, `users/search`, `friendships`, `friendships/requests`) |
 | `rave_ws.rs` | RFC 6455 WebSocket + `protoo` клиент для `mercury` (`stateMessage`, `chatMessage` с `reply`/`media`, `typing`) |
 | `rave_backend.rs` | Адаптер `RaveRoomBackend: RoomBackend` с `clientPing`/RTT, backoff и неблокирующим выходом |
 | `http_win.cpp` | WinHTTP HTTPS-транспорт с поддержкой прокси и чтением `MachineGuid` |

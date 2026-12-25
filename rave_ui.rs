@@ -107,6 +107,16 @@ struct ActionToastResult {
     refresh_friends: bool,
 }
 
+struct CreateRoomResult {
+    mesh: Result<MeshSummary, String>,
+}
+
+struct UserSearchResult {
+    req_id: u64,
+    items: Vec<FriendSummary>,
+    error: Option<String>,
+}
+
 struct ShellState {
     hwnd: HWND,
     controller: Option<ICoreWebView2Controller>,
@@ -121,6 +131,9 @@ struct ShellState {
     last_time_push: Instant,
     mesh_rx: Option<Receiver<AllMeshesResult>>,
     friends_rx: Option<Receiver<FriendsResult>>,
+    user_search_rx: Option<Receiver<UserSearchResult>>,
+    user_search_req_id: u64,
+    create_room_rx: Option<Receiver<CreateRoomResult>>,
     action_rx: Vec<Receiver<ActionToastResult>>,
     mesh_req_id: u64,
     acrylic_enabled: bool,
@@ -305,6 +318,8 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
             st.room_meta = None;
             st.mesh_rx = None;
             st.friends_rx = None;
+            st.user_search_rx = None;
+            st.create_room_rx = None;
             st.action_rx.clear();
             st.mesh_req_id = st.mesh_req_id.wrapping_add(1);
             st.auth.logout();
@@ -588,6 +603,99 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                 let _ = tx.send(out);
             });
         }
+        "search_users" => {
+            let req_id = msg.get("reqId").and_then(|x| x.as_u64()).unwrap_or(0);
+            let query = msg
+                .get("query")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            st.user_search_req_id = req_id;
+            if query.chars().count() < 2 {
+                st.user_search_rx = None;
+                if let Some(wv) = &st.webview {
+                    push_event(
+                        wv,
+                        &json!({ "type": "userSearch", "reqId": req_id, "items": [], "error": null }),
+                    );
+                }
+                return;
+            }
+            let Some(session) = st.auth.snapshot().session else {
+                return;
+            };
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.user_search_rx = Some(rx);
+            thread::spawn(move || {
+                let res = match RaveApi::new(auth_client).search_users(&session, &query) {
+                    Ok(items) => UserSearchResult {
+                        req_id,
+                        items,
+                        error: None,
+                    },
+                    Err(e) => UserSearchResult {
+                        req_id,
+                        items: vec![],
+                        error: Some(e),
+                    },
+                };
+                let _ = tx.send(res);
+            });
+        }
+        "request_friend" => {
+            let Some(session) = st.auth.snapshot().session else {
+                toast(st, "Сначала войдите в аккаунт Rave.", "err");
+                return;
+            };
+            let user_id = msg.get("userId").and_then(|x| x.as_u64()).unwrap_or(0);
+            if user_id == 0 {
+                return;
+            }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.action_rx.push(rx);
+            thread::spawn(move || {
+                let res = RaveApi::new(auth_client).request_friendship(&session, user_id);
+                let out = match res {
+                    Ok(()) => ActionToastResult {
+                        text: "Заявка в друзья отправлена".into(),
+                        kind: "ok",
+                        refresh_friends: false,
+                    },
+                    Err(e) => ActionToastResult {
+                        text: format!("Не удалось отправить заявку: {e}"),
+                        kind: "err",
+                        refresh_friends: false,
+                    },
+                };
+                let _ = tx.send(out);
+            });
+        }
+        "create_youtube_room" => {
+            let Some(session) = st.auth.snapshot().session else {
+                toast(st, "Сначала войдите в аккаунт Rave.", "err");
+                return;
+            };
+            let raw_url = msg
+                .get("url")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            if raw_url.is_empty() {
+                toast(st, "Вставьте ссылку на видео YouTube.", "err");
+                return;
+            }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.create_room_rx = Some(rx);
+            thread::spawn(move || {
+                let mesh = RaveApi::new(auth_client).create_youtube_mesh(&session, &raw_url);
+                let _ = tx.send(CreateRoomResult { mesh });
+            });
+        }
         "invite_friend" => {
             let Some(session) = st.auth.snapshot().session else {
                 toast(st, "Сначала войдите в аккаунт Rave.", "err");
@@ -807,6 +915,94 @@ fn sync_actions(st: &mut ShellState) {
     }
 }
 
+fn sync_user_search(st: &mut ShellState) {
+    let Some(rx) = &st.user_search_rx else {
+        return;
+    };
+    match rx.try_recv() {
+        Ok(res) => {
+            st.user_search_rx = None;
+            if res.req_id != st.user_search_req_id {
+                return;
+            }
+            if let Some(wv) = &st.webview {
+                push_event(
+                    wv,
+                    &json!({
+                        "type": "userSearch",
+                        "reqId": res.req_id,
+                        "items": res.items,
+                        "error": res.error,
+                    }),
+                );
+            }
+        }
+        Err(TryRecvError::Empty) => {}
+        Err(TryRecvError::Disconnected) => {
+            st.user_search_rx = None;
+        }
+    }
+}
+
+fn sync_create_room(st: &mut ShellState) {
+    let Some(rx) = &st.create_room_rx else {
+        return;
+    };
+    match rx.try_recv() {
+        Ok(res) => {
+            st.create_room_rx = None;
+            match res.mesh {
+                Ok(mesh) => {
+                    if let Some(wv) = &st.webview {
+                        push_event(wv, &json!({ "type": "createRoomDone", "ok": true }));
+                    }
+                    let Some(session) = st.auth.snapshot().session else {
+                        return;
+                    };
+                    let mut avatars = HashMap::new();
+                    for u in &mesh.users {
+                        if let Some(av) = &u.avatar {
+                            avatars.insert(u.user_id, av.clone());
+                        }
+                    }
+                    let meta = RoomMeta {
+                        mesh_id: mesh.id.clone(),
+                        video_title: mesh.video_title.clone(),
+                        video_url: mesh.video_url.clone(),
+                        video_provider: mesh.video_provider.clone(),
+                        video_thumbnail: mesh.video_thumbnail.clone(),
+                        video_duration_ms: (mesh.video_duration_s.max(0.0) * 1000.0).round() as u64,
+                        avatars,
+                    };
+                    match RaveRoomBackend::connect(st.auth.client(), session, mesh.id) {
+                        Ok(backend) => {
+                            st.room = Some(backend);
+                            st.room_meta = Some(meta);
+                            st.last_room_ver = 0;
+                            toast(st, "Комната создана", "ok");
+                            sync_room(st, true);
+                        }
+                        Err(e) => toast(st, &e, "err"),
+                    }
+                }
+                Err(e) => {
+                    if let Some(wv) = &st.webview {
+                        push_event(
+                            wv,
+                            &json!({ "type": "createRoomDone", "ok": false, "error": e }),
+                        );
+                    }
+                    toast(st, &e, "err");
+                }
+            }
+        }
+        Err(TryRecvError::Empty) => {}
+        Err(TryRecvError::Disconnected) => {
+            st.create_room_rx = None;
+        }
+    }
+}
+
 fn sync_meshes(st: &mut ShellState) {
     let Some(rx) = &st.mesh_rx else {
         return;
@@ -1008,6 +1204,8 @@ fn tick_shell() {
             sync_auth(st, false);
             sync_meshes(st);
             sync_friends(st);
+            sync_user_search(st);
+            sync_create_room(st);
             sync_actions(st);
             sync_room(st, false);
         }
@@ -1220,6 +1418,9 @@ pub fn run() -> Result<(), String> {
             last_time_push: Instant::now(),
             mesh_rx: None,
             friends_rx: None,
+            user_search_rx: None,
+            user_search_req_id: 0,
+            create_room_rx: None,
             action_rx: Vec::new(),
             mesh_req_id: 0,
             acrylic_enabled,

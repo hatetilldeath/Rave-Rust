@@ -433,6 +433,23 @@ impl RaveAuthClient {
         *self.clock_offset_ms.lock().unwrap() as f64 / 1000.0
     }
 
+    pub(crate) fn http_get_json(&self, url: &str, timeout_ms: i32) -> Option<serde_json::Value> {
+        let resp = self
+            .http
+            .request(
+                "GET",
+                url,
+                &[("Accept", "application/json")],
+                &[],
+                timeout_ms,
+            )
+            .ok()?;
+        if !(200..300).contains(&resp.status) {
+            return None;
+        }
+        serde_json::from_slice(&resp.body).ok()
+    }
+
     pub fn installation_id(&self) -> &str {
         self.device_id
             .get(12..)

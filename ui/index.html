@@ -168,6 +168,9 @@
             <svg viewBox="0 0 20 20"><path d="M15.8 10a5.8 5.8 0 1 1-1.7-4.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M15.8 3.8v3.4h-3.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
         </form>
+        <button id="btn-create-room" type="button" class="create-room-btn" title="Создать комнату с YouTube" aria-label="Создать комнату с YouTube" aria-expanded="false">
+          <svg viewBox="0 0 20 20"><path d="M10 4.5v11M4.5 10h11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
       </div>
 
       <div id="lobby-error" class="lobby-error hidden" role="alert"></div>
@@ -200,6 +203,14 @@
             <span id="friends-requests-count" class="friends-count">0</span>
           </div>
           <div id="friends-requests-list" class="friends-grid"></div>
+        </div>
+        <div id="friends-search-section" class="friends-block hidden">
+          <div class="lobby-section-header friends-section-title">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+            <span>Найдено в Rave</span>
+            <span id="friends-search-count" class="friends-count">0</span>
+          </div>
+          <div id="friends-search-list" class="friends-grid"></div>
         </div>
         <div id="friends-header" class="lobby-section-header friends-section-title">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.4"/><circle cx="16.5" cy="9.2" r="2.6"/><path d="M2.8 19.2c.7-3.4 3.1-5.2 6.2-5.2s5.5 1.8 6.2 5.2"/><path d="M15.2 14.2c2.5.1 4.4 1.5 5 4.2"/></svg>
@@ -304,6 +315,20 @@
         <span id="tt-age"></span>
       </div>
     </div>
+  </div>
+
+  <!-- CREATE OFFICIAL YOUTUBE ROOM POPOVER -->
+  <div id="create-room-popover" class="popover create-room-popover hidden" role="dialog" aria-label="Создать комнату с YouTube">
+    <div class="invite-head">
+      <span>Новая комната YouTube</span>
+    </div>
+    <form id="create-room-form" class="create-room-form">
+      <input id="create-room-url" type="url" placeholder="https://youtube.com/watch?v=…" aria-label="Ссылка на YouTube видео" autocomplete="off" required />
+      <div class="create-room-actions">
+        <button id="btn-create-room-cancel" type="button" class="pill-btn">Отмена</button>
+        <button id="btn-create-room-submit" type="submit" class="pill-btn pill-primary">Создать</button>
+      </div>
+    </form>
   </div>
 
   <!-- IN-ROOM INVITE FRIEND POPOVER -->

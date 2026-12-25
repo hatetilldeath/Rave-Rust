@@ -274,30 +274,59 @@ body.room-fullscreen .video-frame {
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
   padding: 0 0 28px;
 }
-.lobby-main::-webkit-scrollbar, .chat-scroll::-webkit-scrollbar, .room-members-panel::-webkit-scrollbar {
+.lobby-main::-webkit-scrollbar, .chat-scroll::-webkit-scrollbar, .room-members-panel::-webkit-scrollbar, .invite-list::-webkit-scrollbar {
   width: var(--root-scrollbar-width);
 }
-.lobby-main::-webkit-scrollbar-thumb, .chat-scroll::-webkit-scrollbar-thumb, .room-members-panel::-webkit-scrollbar-thumb {
+.lobby-main::-webkit-scrollbar-thumb, .chat-scroll::-webkit-scrollbar-thumb, .room-members-panel::-webkit-scrollbar-thumb, .invite-list::-webkit-scrollbar-thumb {
   background: hsla(0, 0%, 100%, 0.18); border-radius: 2em;
 }
-.lobby-main:hover::-webkit-scrollbar-thumb, .chat-scroll:hover::-webkit-scrollbar-thumb {
+.lobby-main:hover::-webkit-scrollbar-thumb, .chat-scroll:hover::-webkit-scrollbar-thumb, .invite-list:hover::-webkit-scrollbar-thumb {
   background: hsla(0, 0%, 100%, 0.32);
 }
-.lobby-main::-webkit-scrollbar-thumb:hover, .chat-scroll::-webkit-scrollbar-thumb:hover {
+.lobby-main::-webkit-scrollbar-thumb:hover, .chat-scroll::-webkit-scrollbar-thumb:hover, .invite-list::-webkit-scrollbar-thumb:hover {
   background: hsla(0, 0%, 100%, 0.6);
 }
 
 .lobby-search-wrap {
   position: sticky; top: 0; z-index: 10;
   padding: 2px 12px 10px 20px;
+  display: flex; align-items: center; gap: 8px;
 }
 .lobby-search {
+  flex: 1; min-width: 0;
   display: flex; align-items: center; gap: 10px;
   height: 35px; padding: 0 10px 0 14px;
   border-radius: var(--pill-radius);
   background: rgba(0, 0, 0, 0.24);
   backdrop-filter: blur(16px) saturate(1.2);
 }
+.create-room-btn {
+  width: 35px; height: 35px; flex-shrink: 0;
+  border-radius: 50%;
+  border: none;
+  background: rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(16px) saturate(1.2);
+  color: hsla(0, 0%, 100%, 0.88); cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+.create-room-btn svg { width: 17px; height: 17px; }
+.create-room-btn:hover { background: hsla(0, 0%, 100%, 0.18); color: #fff; }
+.create-room-btn:active { transform: var(--click-transform); }
+.create-room-popover {
+  top: 120px; left: auto; right: 20px; width: min(390px, calc(100vw - 40px));
+  display: flex; flex-direction: column; gap: 10px; padding: 14px;
+}
+.create-room-form { display: flex; flex-direction: column; gap: 10px; }
+.create-room-form input {
+  width: 100%; height: 38px; border-radius: 12px;
+  border: 1px solid hsla(0, 0%, 100%, 0.18);
+  background: rgba(0, 0, 0, 0.28);
+  padding: 0 12px; outline: none; font-size: 13.5px; color: #fff;
+}
+.create-room-form input:focus { border-color: hsla(0, 0%, 100%, 0.55); }
+.create-room-form input::placeholder { color: hsla(0, 0%, 100%, 0.55); }
+.create-room-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .search-ico { width: 15px; height: 15px; color: hsla(0, 0%, 100%, 0.72); flex-shrink: 0; }
 .lobby-search input {
   flex: 1; border: none; background: transparent; outline: none;
@@ -368,7 +397,7 @@ section.collapsed .lobby-grid { display: none; }
   flex-shrink: 0;
   overflow: hidden;
   border-radius: var(--meshthumb-border-radius) 0 0 var(--meshthumb-border-radius);
-  background: rgba(0, 0, 0, 0.28);
+  background: radial-gradient(circle at 50% 45%, rgba(92, 92, 118, 0.42), rgba(14, 14, 20, 0.92));
 }
 .card-thumb {
   width: 100%; height: 100%; object-fit: cover; display: block;

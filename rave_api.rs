@@ -103,6 +103,41 @@ pub fn parse_mesh_id(raw: &str) -> Option<String> {
     is_uuid_v4_shape(candidate).then(|| candidate.to_ascii_lowercase())
 }
 
+/// Extract a canonical YouTube video ID from common YouTube URLs.
+pub fn parse_youtube_video_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "https" && parsed.scheme() != "http" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let candidate = if host == "youtu.be" {
+        parsed.path().trim_start_matches('/').split('/').next()?
+    } else if host == "youtube.com" || host.ends_with(".youtube.com") {
+        if let Some((_, v)) = parsed.query_pairs().find(|(k, _)| k == "v") {
+            return valid_yt_id(v.as_ref()).then(|| v.into_owned());
+        }
+        let segs: Vec<&str> = parsed.path().trim_start_matches('/').split('/').collect();
+        if segs.len() >= 2 && matches!(segs[0], "embed" | "shorts" | "live") {
+            segs[1]
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+    valid_yt_id(candidate).then(|| candidate.to_owned())
+}
+
+fn valid_yt_id(s: &str) -> bool {
+    (6..=20).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 fn non_empty_str(v: &Value, keys: &[&str]) -> Option<String> {
     for k in keys {
         if let Some(s) = v.get(*k).and_then(|x| x.as_str()) {
@@ -567,6 +602,162 @@ impl RaveApi {
             .map(|_| ())
             .map_err(ApiError::into_message)
     }
+
+    pub fn search_users(
+        &self,
+        session: &RaveSession,
+        query: &str,
+    ) -> Result<Vec<FriendSummary>, String> {
+        let q = query.trim();
+        if q.chars().count() < 2 {
+            return Ok(vec![]);
+        }
+        let enc: String = url::form_urlencoded::byte_serialize(q.as_bytes()).collect();
+        let path = format!("users/search?q={enc}&friends=false&recents=false&all=true");
+        let resp = self
+            .auth
+            .gatekeeper_request("GET", &path, Some(session.bearer_token()), None, 10_000)
+            .map_err(ApiError::into_message)?;
+        let json: Value = serde_json::from_slice(&resp.body)
+            .map_err(|e| format!("users/search JSON error: {e}"))?;
+        let items = json
+            .get("data")
+            .and_then(|x| x.as_array())
+            .map(|arr| arr.iter().filter_map(parse_friend_user).collect())
+            .unwrap_or_default();
+        Ok(items)
+    }
+
+    pub fn request_friendship(
+        &self,
+        session: &RaveSession,
+        target_user_id: u64,
+    ) -> Result<(), String> {
+        let body = serde_json::json!({ "id": target_user_id });
+        self.auth
+            .gatekeeper_request(
+                "POST",
+                "friendships",
+                Some(session.bearer_token()),
+                Some(&body),
+                10_000,
+            )
+            .map(|_| ())
+            .map_err(ApiError::into_message)
+    }
+
+    pub fn create_youtube_mesh(
+        &self,
+        session: &RaveSession,
+        raw_url: &str,
+    ) -> Result<MeshSummary, String> {
+        let yt_id = parse_youtube_video_id(raw_url)
+            .ok_or_else(|| "Вставьте корректную ссылку YouTube.".to_string())?;
+        let canonical_url = format!("https://www.youtube.com/watch?v={yt_id}");
+        let oembed_url = format!(
+            "https://www.youtube.com/oembed?url={}&format=json",
+            url::form_urlencoded::byte_serialize(canonical_url.as_bytes()).collect::<String>()
+        );
+        let oembed = self.auth.http_get_json(&oembed_url, 4_000);
+        let title = oembed
+            .as_ref()
+            .and_then(|j| j.get("title").and_then(|x| x.as_str()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("YouTube Video")
+            .to_owned();
+        let author = oembed
+            .as_ref()
+            .and_then(|j| j.get("author_name").and_then(|x| x.as_str()))
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
+        let thumb_hq = format!("https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg");
+        let thumb_mq = format!("https://i.ytimg.com/vi/{yt_id}/mqdefault.jpg");
+        let thumb_def = format!("https://i.ytimg.com/vi/{yt_id}/default.jpg");
+        let thumb_sd = format!("https://i.ytimg.com/vi/{yt_id}/sddefault.jpg");
+        let thumb_max = format!("https://i.ytimg.com/vi/{yt_id}/maxresdefault.jpg");
+
+        let res_body = serde_json::json!({
+            "author": author,
+            "duration": "PT0M0S",
+            "isLive": false,
+            "providerId": yt_id,
+            "title": title,
+            "url": canonical_url,
+            "thumbnail": thumb_hq,
+            "thumbnails": {
+                "animated": "",
+                "channel": "",
+                "default": thumb_def,
+                "high": thumb_hq,
+                "maxres": thumb_max,
+                "medium": thumb_mq,
+                "standard": thumb_sd,
+            }
+        });
+        let res_resp = self
+            .auth
+            .gatekeeper_request(
+                "POST",
+                "videos/youtube",
+                Some(session.bearer_token()),
+                Some(&res_body),
+                12_000,
+            )
+            .map_err(ApiError::into_message)?;
+        let res_json: Value = serde_json::from_slice(&res_resp.body)
+            .map_err(|e| format!("videos/youtube JSON error: {e}"))?;
+        let resource_id = res_json
+            .pointer("/data/id")
+            .or_else(|| res_json.get("id"))
+            .and_then(|x| {
+                x.as_str()
+                    .map(ToOwned::to_owned)
+                    .or_else(|| x.as_u64().map(|n| n.to_string()))
+            })
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Сервер Rave не вернул ID ресурса YouTube.".to_string())?;
+
+        let resource_url = format!("https://api.red.wemesh.ca/videos/youtube/{resource_id}");
+        let time_s = (now_ms() as f64 / 1000.0) + self.auth.clock_offset_secs();
+        let mesh_body = serde_json::json!({
+            "url": resource_url,
+            "time": (time_s * 100.0).round() / 100.0,
+            "deviceId": session.device_id,
+        });
+        let mesh_resp = self
+            .auth
+            .gatekeeper_request(
+                "POST",
+                "meshes",
+                Some(session.bearer_token()),
+                Some(&mesh_body),
+                15_000,
+            )
+            .map_err(ApiError::into_message)?;
+        let mesh_json: Value = serde_json::from_slice(&mesh_resp.body)
+            .map_err(|e| format!("POST meshes JSON error: {e}"))?;
+        let data = mesh_json.get("data").unwrap_or(&mesh_json);
+        let mut summary = parse_mesh_summary(data).or_else(|| {
+            data.get("id")
+                .and_then(|x| x.as_str())
+                .and_then(|id| self.get_mesh(session, id).ok())
+        }).ok_or_else(|| "Сервер Rave не вернул данные новой комнаты.".to_string())?;
+        if summary.video_title.is_none() {
+            summary.video_title = Some(title);
+        }
+        if summary.video_url.is_none() {
+            summary.video_url = Some(canonical_url);
+        }
+        if summary.video_thumbnail.is_none() {
+            summary.video_thumbnail = Some(thumb_hq);
+        }
+        if summary.video_provider.is_none() {
+            summary.video_provider = Some("youtube".into());
+        }
+        Ok(summary)
+    }
 }
 
 #[cfg(test)]
@@ -648,5 +839,23 @@ mod tests {
         assert!(parsed.is_online);
         assert!(parsed.in_rave);
         assert_eq!(parsed.state.as_deref(), Some("WATCHING"));
+    }
+
+    #[test]
+    fn parses_youtube_video_ids_from_supported_urls() {
+        assert_eq!(
+            parse_youtube_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42").as_deref(),
+            Some("dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            parse_youtube_video_id("https://youtu.be/dQw4w9WgXcQ?si=abc").as_deref(),
+            Some("dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            parse_youtube_video_id("https://youtube.com/shorts/abcDEF12345").as_deref(),
+            Some("abcDEF12345")
+        );
+        assert_eq!(parse_youtube_video_id("https://example.com/watch?v=abc"), None);
+        assert_eq!(parse_youtube_video_id("not-a-url"), None);
     }
 }

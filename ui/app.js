@@ -13,10 +13,13 @@
     homeTab: 'rooms',
     friends: [],
     friendRequests: [],
+    userSearchResults: [],
+    userSearchReqId: 0,
     friendsError: null,
     friendsLoading: false,
     friendsFilter: '',
     inviteOpen: false,
+    creatingRoom: false,
     meshReqId: 0,
     sections: { invited: [], friends: [], local: [], public: [] },
     publicCursor: null,
@@ -93,6 +96,12 @@
     }
     if (p === 'vk' || p.includes('vkvideo') || p.includes('vk.')) {
       return '<span class="card-provider icon-only" title="VK Видео"><svg viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#0077ff"/><path fill="#fff" d="M12.8 16.2c-4.7 0-7.4-3.2-7.5-8.5h2.4c.1 3.9 1.8 5.5 3.1 5.9V7.7h2.2v3.3c1.3-.1 2.7-1.7 3.2-3.3h2.2c-.4 2-1.9 3.6-3 4.2 1.1.5 2.8 1.9 3.4 4.3h-2.5c-.5-1.7-1.8-3-3.5-3.2v3.2h-.2z"/></svg></span>';
+    }
+    if (p.includes('soundcloud')) {
+      return '<span class="card-provider icon-only" title="SoundCloud"><svg viewBox="0 0 24 24"><path fill="#ff5500" d="M17.5 10.5c-.4 0-.8.1-1.1.2-.5-2.6-2.7-4.5-5.4-4.5-1.4 0-2.7.5-3.7 1.4v9.4h10.2c1.9 0 3.5-1.5 3.5-3.3s-1.6-3.2-3.5-3.2zM5.6 9.3c-.4 0-.7.3-.7.7v6.3c0 .4.3.7.7.7s.7-.3.7-.7V10c0-.4-.3-.7-.7-.7zm-2.1 1.6c-.4 0-.7.3-.7.7v4.7c0 .4.3.7.7.7s.7-.3.7-.7v-4.7c0-.4-.3-.7-.7-.7z"/></svg></span>';
+    }
+    if (p.includes('rutube')) {
+      return '<span class="card-provider icon-only" title="Rutube"><svg viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#0d1126"/><path fill="#fff" d="M6.5 7h7.3c2.4 0 3.8 1.2 3.8 3.2 0 1.6-.9 2.7-2.4 3l2.7 3.8h-3l-2.4-3.5H9.2V17H6.5V7zm2.7 4.4h4.2c1 0 1.6-.4 1.6-1.2s-.6-1.2-1.6-1.2H9.2v2.4z"/><circle cx="18.3" cy="6.4" r="1.8" fill="#ff2e4c"/></svg></span>';
     }
     if (!p) return '';
     return `<span class="card-provider">${esc(p.toUpperCase())}</span>`;
@@ -611,6 +620,33 @@
       `;
     }).join('');
 
+    // Global user search results
+    const searchSec = $('friends-search-section');
+    const qTrim = state.friendsFilter.trim();
+    const myId = state.auth?.session?.userId;
+    const friendIds = new Set(state.friends.map((x) => Number(x.id)));
+    const reqIds = new Set((state.friendRequests || []).map((x) => Number(x.id)));
+    const hits = qTrim.length >= 2
+      ? (state.userSearchResults || []).filter((u) => Number(u.id) !== Number(myId) && !friendIds.has(Number(u.id)) && !reqIds.has(Number(u.id)))
+      : [];
+    searchSec.classList.toggle('hidden', hits.length === 0);
+    $('friends-search-count').textContent = String(hits.length);
+    $('friends-search-list').innerHTML = hits.map((f) => {
+      const sub = f.handle ? `@${f.handle.replace(/^@/, '')}` : (f.country ? f.country.toUpperCase() : 'Пользователь Rave');
+      return `
+        <div class="friend-card">
+          <div class="friend-av-wrap">
+            ${avatarHtml(f.name, f.avatar, 'avatar-md', false)}
+          </div>
+          <div class="friend-meta">
+            <div class="friend-name">${esc(f.name)}</div>
+            <div class="friend-sub">${esc(sub)}</div>
+          </div>
+          <button type="button" class="friend-act-btn accept" data-add-uid="${esc(f.id)}">Добавить</button>
+        </div>
+      `;
+    }).join('');
+
     const q = state.friendsFilter.trim().toLowerCase();
     const list = state.friends.filter((f) => {
       if (!q) return true;
@@ -681,6 +717,8 @@
       $('emoji-popover').classList.add('hidden');
       $('room-invite-panel').classList.add('hidden');
       $('btn-room-invite').setAttribute('aria-expanded', 'false');
+      $('create-room-popover').classList.add('hidden');
+      $('btn-create-room').setAttribute('aria-expanded', 'false');
       state.inviteOpen = false;
       $('btn-chat-unseen').classList.add('hidden');
       $('video-stage').innerHTML = '';
@@ -880,6 +918,19 @@
       renderFriends();
     } else if (evt.type === 'friendsRefresh') {
       requestFriends();
+    } else if (evt.type === 'userSearch') {
+      if (evt.reqId && evt.reqId !== state.userSearchReqId) return;
+      state.userSearchResults = evt.items || [];
+      renderFriends();
+    } else if (evt.type === 'createRoomDone') {
+      state.creatingRoom = false;
+      $('btn-create-room-submit').disabled = false;
+      $('btn-create-room-submit').textContent = 'Создать';
+      if (evt.ok) {
+        $('create-room-popover').classList.add('hidden');
+        $('btn-create-room').setAttribute('aria-expanded', 'false');
+        $('create-room-url').value = '';
+      }
     } else if (evt.type === 'room') {
       renderRoom(evt);
     } else if (evt.type === 'roomTime') {
@@ -1014,6 +1065,8 @@
       $('btn-profile').setAttribute('aria-expanded', 'false');
       $('room-invite-panel').classList.add('hidden');
       $('btn-room-invite').setAttribute('aria-expanded', 'false');
+      $('create-room-popover').classList.add('hidden');
+      $('btn-create-room').setAttribute('aria-expanded', 'false');
       state.inviteOpen = false;
     } else if (e.key === 'F11' && state.room?.active) {
       e.preventDefault();
@@ -1102,9 +1155,59 @@
     setHomeTab('friends');
   });
   $('btn-friends-refresh').addEventListener('click', requestFriends);
+  let userSearchTimer = null;
   $('friends-search-input').addEventListener('input', (e) => {
     state.friendsFilter = e.target.value;
     renderFriends();
+    clearTimeout(userSearchTimer);
+    const trimmed = e.target.value.trim();
+    if (trimmed.length >= 2) {
+      userSearchTimer = setTimeout(() => {
+        state.userSearchReqId += 1;
+        send({ cmd: 'search_users', query: trimmed, reqId: state.userSearchReqId });
+      }, 300);
+    } else {
+      state.userSearchReqId += 1;
+      state.userSearchResults = [];
+      renderFriends();
+    }
+  });
+  $('friends-search-list').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-add-uid]');
+    if (!btn || btn.disabled) return;
+    const uid = Number(btn.dataset.addUid);
+    if (!uid) return;
+    btn.disabled = true;
+    btn.textContent = 'Отправлено';
+    send({ cmd: 'request_friend', userId: uid });
+  });
+  // Create official YouTube room popover
+  $('btn-create-room').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const pop = $('create-room-popover');
+    const hidden = pop.classList.toggle('hidden');
+    $('btn-create-room').setAttribute('aria-expanded', hidden ? 'false' : 'true');
+    if (!hidden) $('create-room-url').focus();
+  });
+  $('btn-create-room-cancel').addEventListener('click', () => {
+    $('create-room-popover').classList.add('hidden');
+    $('btn-create-room').setAttribute('aria-expanded', 'false');
+  });
+  $('create-room-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (state.creatingRoom) return;
+    const url = $('create-room-url').value.trim();
+    if (!url) return;
+    state.creatingRoom = true;
+    $('btn-create-room-submit').disabled = true;
+    $('btn-create-room-submit').textContent = 'Создание…';
+    send({ cmd: 'create_youtube_room', url });
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#create-room-popover, #btn-create-room')) {
+      $('create-room-popover').classList.add('hidden');
+      $('btn-create-room').setAttribute('aria-expanded', 'false');
+    }
   });
   $('friends-requests-list').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-friend-act]');
@@ -1156,6 +1259,8 @@
     if (!e.target.closest('#room-invite-panel, #btn-room-invite')) {
       $('room-invite-panel').classList.add('hidden');
       $('btn-room-invite').setAttribute('aria-expanded', 'false');
+      $('create-room-popover').classList.add('hidden');
+      $('btn-create-room').setAttribute('aria-expanded', 'false');
       state.inviteOpen = false;
     }
   });
