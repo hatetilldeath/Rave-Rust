@@ -799,6 +799,92 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                 let _ = tx.send(DmEventResult { payload });
             });
         }
+        "set_hide_mature" => {
+            let Some(session) = st.auth.snapshot().session else {
+                toast(st, "Сначала войдите в аккаунт Rave.", "err");
+                return;
+            };
+            let hide_mature = msg
+                .get("hideMature")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(true);
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                let res = RaveApi::new(auth_client).set_hide_mature(&session, hide_mature);
+                let payload = match res {
+                    Ok(()) => json!({
+                        "type": "maturityUpdated",
+                        "ok": true,
+                        "hideMature": hide_mature,
+                    }),
+                    Err(e) => json!({
+                        "type": "maturityUpdated",
+                        "ok": false,
+                        "hideMature": hide_mature,
+                        "error": e,
+                    }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
+        "set_hide_location" => {
+            let Some(session) = st.auth.snapshot().session else {
+                toast(st, "Сначала войдите в аккаунт Rave.", "err");
+                return;
+            };
+            let hide_location = msg
+                .get("hideLocation")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.action_rx.push(rx);
+            thread::spawn(move || {
+                let out = match RaveApi::new(auth_client).set_hide_location(&session, hide_location) {
+                    Ok(()) => ActionToastResult {
+                        text: if hide_location {
+                            "Местоположение скрыто".into()
+                        } else {
+                            "Местоположение отображается".into()
+                        },
+                        kind: "ok",
+                        refresh_friends: false,
+                    },
+                    Err(e) => ActionToastResult {
+                        text: format!("Не удалось изменить настройку: {e}"),
+                        kind: "err",
+                        refresh_friends: false,
+                    },
+                };
+                let _ = tx.send(out);
+            });
+        }
+        "check_age_verification" => {
+            let Some(session) = st.auth.snapshot().session else {
+                return;
+            };
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                let payload = match RaveApi::new(auth_client).get_age_verification_status(&session) {
+                    Ok((verified, status)) => json!({
+                        "type": "ageVerification",
+                        "verified": verified,
+                        "status": status,
+                    }),
+                    Err(e) => json!({
+                        "type": "ageVerification",
+                        "verified": false,
+                        "status": "",
+                        "error": e,
+                    }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
         "unfriend" => {
             let Some(session) = st.auth.snapshot().session else {
                 toast(st, "Сначала войдите в аккаунт Rave.", "err");

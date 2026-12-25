@@ -125,7 +125,7 @@
           </svg>
         </div>
         <div class="nav-spacer"></div>
-        <button id="btn-nav-settings" class="nav-icon no-drag" title="Настройки и аккаунт" aria-label="Настройки и аккаунт">
+        <button id="btn-nav-settings" class="nav-icon no-drag" title="Настройки" aria-label="Настройки" aria-pressed="false">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"/>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
@@ -260,6 +260,100 @@
             </form>
           </div>
         </div>
+      </div>
+    </main>
+
+    <!-- SETTINGS VIEW (dedicated Rave Desktop SettingsView + 18+ maturity toggle) -->
+    <main id="stage-settings" class="lobby-main hidden">
+      <div class="settings-wrap">
+        <div class="settings-page-title">Настройки</div>
+
+        <section class="settings-card">
+          <div class="settings-card-title">Аккаунт</div>
+          <div class="settings-account-row">
+            <div id="set-avatar" class="avatar avatar-lg"><span class="avatar-fallback">R</span></div>
+            <div class="pop-meta">
+              <div id="set-name" class="pop-name">—</div>
+              <div id="set-handle" class="pop-sub">—</div>
+              <div id="set-id" class="pop-sub"></div>
+            </div>
+          </div>
+          <form id="set-profile-form" class="settings-profile-form">
+            <label class="settings-field">
+              <span>Имя отображения</span>
+              <input id="set-edit-name" type="text" maxlength="40" placeholder="Ваше имя" autocomplete="off" />
+            </label>
+            <label class="settings-field">
+              <span>Хэндл</span>
+              <input id="set-edit-handle" type="text" maxlength="32" placeholder="@handle" autocomplete="off" />
+            </label>
+            <div class="settings-btn-row">
+              <button type="submit" class="pill-btn pill-primary">Сохранить профиль</button>
+              <button id="btn-set-verify" type="button" class="pill-btn">Проверить сессию</button>
+              <button id="btn-set-logout" type="button" class="pill-btn pill-danger">Выйти из аккаунта</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="settings-card">
+          <div class="settings-card-title">Контент и приватность</div>
+          <label class="settings-row">
+            <div class="settings-row-meta">
+              <span class="settings-row-label">Контент 18+ (NSFW)</span>
+              <span id="set-mature-hint" class="settings-row-sub">Показывать комнаты с отметкой 18+ (POST users/self/maturity)</span>
+            </div>
+            <span class="switch">
+              <input id="chk-allow-mature" type="checkbox" />
+              <span class="switch-track"></span>
+            </span>
+          </label>
+          <label class="settings-row">
+            <div class="settings-row-meta">
+              <span class="settings-row-label">Скрывать местоположение</span>
+              <span class="settings-row-sub">Не показывать вашу локацию в профиле и разделе «Рядом»</span>
+            </div>
+            <span class="switch">
+              <input id="chk-hide-location" type="checkbox" />
+              <span class="switch-track"></span>
+            </span>
+          </label>
+        </section>
+
+        <section class="settings-card">
+          <div class="settings-card-title">Внешний вид</div>
+          <label class="settings-row">
+            <div class="settings-row-meta">
+              <span class="settings-row-label">Плотный тёмный фон</span>
+              <span class="settings-row-sub">Максимальный контраст вместо прозрачного акрила</span>
+            </div>
+            <span class="switch">
+              <input id="chk-dim-backdrop" type="checkbox" />
+              <span class="switch-track"></span>
+            </span>
+          </label>
+          <label class="settings-row">
+            <div class="settings-row-meta">
+              <span class="settings-row-label">Подсветка фона в лобби</span>
+              <span class="settings-row-sub">Мягкое размытие обложки верхней комнаты на фоне</span>
+            </div>
+            <span class="switch">
+              <input id="chk-lobby-ambient" type="checkbox" checked />
+              <span class="switch-track"></span>
+            </span>
+          </label>
+          <label class="settings-row">
+            <div class="settings-row-meta">
+              <span class="settings-row-label">Компактные карточки</span>
+              <span class="settings-row-sub">Меньше отступов — больше комнат на экране</span>
+            </div>
+            <span class="switch">
+              <input id="chk-compact-cards" type="checkbox" />
+              <span class="switch-track"></span>
+            </span>
+          </label>
+        </section>
+
+        <div class="settings-footer">Rave-Rust v0.25.0 · нативный протокол Rave 1.19.1</div>
       </div>
     </main>
 
@@ -411,8 +505,8 @@
     <div id="room-invite-empty" class="invite-empty hidden">Нет друзей для приглашения</div>
   </div>
 
-  <!-- PROFILE / SETTINGS POPOVER -->
-  <div id="popover-profile" class="popover hidden" role="dialog" aria-label="Профиль и настройки">
+  <!-- COMPACT PROFILE QUICK POPOVER (opened by Avatar button) -->
+  <div id="popover-profile" class="popover hidden" role="dialog" aria-label="Профиль">
     <div class="pop-head">
       <div id="pop-avatar" class="avatar avatar-lg"><span class="avatar-fallback">R</span></div>
       <div class="pop-meta">
@@ -422,19 +516,8 @@
       </div>
     </div>
     <div id="pop-notice" class="pop-notice"></div>
-    <form id="pop-profile-form" class="pop-profile-form">
-      <input id="pop-edit-name" type="text" maxlength="40" placeholder="Имя отображения" aria-label="Имя отображения" autocomplete="off" />
-      <input id="pop-edit-handle" type="text" maxlength="32" placeholder="@handle" aria-label="Хэндл" autocomplete="off" />
-      <button id="btn-pop-save" type="submit" class="pill-btn">Сохранить профиль</button>
-    </form>
-    <div class="pop-settings">
-      <label class="pop-toggle">
-        <span>Плотный тёмный фон</span>
-        <input id="chk-dim-backdrop" type="checkbox" />
-      </label>
-      <div class="pop-ver">Rave-Rust · протокол Rave 1.19.1</div>
-    </div>
     <div class="pop-actions">
+      <button id="btn-pop-settings" class="pill-btn pill-primary">Настройки и 18+</button>
       <button id="btn-pop-verify" class="pill-btn">Проверить сессию</button>
       <button id="btn-pop-logout" class="pill-btn pill-danger">Выйти из аккаунта</button>
     </div>

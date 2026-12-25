@@ -1006,6 +1006,76 @@ impl RaveApi {
             .map_err(ApiError::into_message)
     }
 
+    pub fn set_hide_mature(
+        &self,
+        session: &RaveSession,
+        hide_mature: bool,
+    ) -> Result<(), String> {
+        let body = serde_json::json!({ "hideMature": hide_mature });
+        let resp = self
+            .auth
+            .gatekeeper_request(
+                "POST",
+                "users/self/maturity",
+                Some(session.bearer_token()),
+                Some(&body),
+                10_000,
+            )
+            .map_err(ApiError::into_message)?;
+        if let Ok(json) = serde_json::from_slice::<Value>(&resp.body) {
+            if json.get("success").and_then(|x| x.as_bool()) == Some(false) {
+                let msg = non_empty_str(&json, &["message", "error"])
+                    .or_else(|| json.pointer("/error/message").and_then(|x| x.as_str()).map(ToOwned::to_owned))
+                    .unwrap_or_else(|| "Сервер Rave отклонил изменение настройки 18+.".into());
+                return Err(msg);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_hide_location(
+        &self,
+        session: &RaveSession,
+        hide_location: bool,
+    ) -> Result<(), String> {
+        let body = serde_json::json!({ "hideLocation": hide_location });
+        self.auth
+            .gatekeeper_request(
+                "POST",
+                "users/self/location",
+                Some(session.bearer_token()),
+                Some(&body),
+                10_000,
+            )
+            .map(|_| ())
+            .map_err(ApiError::into_message)
+    }
+
+    pub fn get_age_verification_status(
+        &self,
+        session: &RaveSession,
+    ) -> Result<(bool, String), String> {
+        let resp = self
+            .auth
+            .gatekeeper_request(
+                "GET",
+                "users/self/ageVerification",
+                Some(session.bearer_token()),
+                None,
+                10_000,
+            )
+            .map_err(ApiError::into_message)?;
+        let json: Value = serde_json::from_slice(&resp.body)
+            .map_err(|e| format!("ageVerification JSON error: {e}"))?;
+        let data = json.get("data").unwrap_or(&json);
+        let verified = data
+            .get("isAgeVerified")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false);
+        let status = non_empty_str(data, &["status"]).unwrap_or_default();
+        Ok((verified, status))
+    }
+
     // ---- #1: Leader room controls ----
 
     pub fn transfer_leadership(

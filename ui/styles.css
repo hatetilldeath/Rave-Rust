@@ -110,7 +110,7 @@ body.room-fullscreen .video-frame {
 .win-btn:hover { opacity: 1; background: hsla(0, 0%, 100%, 0.09); }
 .win-btn.win-close:hover { background: #c42b1c; opacity: 1; }
 
-.rave-wordmark { height: 30px; width: auto; display: block; filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.35)); }
+.rave-wordmark { height: 34px; width: auto; display: block; filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.38)); }
 .rave-wordmark-lg { height: 74px; width: auto; filter: drop-shadow(0 8px 28px rgba(0, 0, 0, 0.48)); }
 
 /* ---------------- LOGIN VIEW (exact Rave 1.19.1) ---------------- */
@@ -291,8 +291,77 @@ body.room-fullscreen .video-frame {
 /* ---------------- LOBBY (centered obsidian glass + floating frosted search) ---------------- */
 .lobby-main {
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
-  padding: 0 0 36px;
+  padding: 0 0 40px;
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 calc(100% - 24px), transparent 100%);
 }
+body.compact-cards .lobby-grid { gap: 11px; }
+body.compact-cards .room-card { aspect-ratio: 4.65; }
+body.compact-cards .card-right { padding: 7px 12px 8px; }
+body.compact-cards .card-avatar-slot { width: 24px; height: 24px; }
+body.compact-cards .card-avatars-row { height: 26px; }
+
+/* ---------------- DEDICATED SETTINGS VIEW ---------------- */
+.settings-wrap {
+  max-width: 760px; margin: 0 auto; width: 100%;
+  padding: 8px 28px 36px;
+  display: flex; flex-direction: column; gap: 16px;
+}
+.settings-page-title {
+  font-size: 24px; font-weight: 700; letter-spacing: -0.02em; color: #fff;
+  padding: 2px 2px 4px;
+}
+.settings-card {
+  border-radius: 18px;
+  background: var(--card-bg);
+  border: 1px solid hsla(0, 0%, 100%, 0.08);
+  box-shadow: var(--card-sheen), 0 8px 24px rgba(0, 0, 0, 0.22);
+  padding: 18px 20px;
+  display: flex; flex-direction: column; gap: 14px;
+}
+.settings-card-title {
+  font-size: 12.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+  color: hsla(0, 0%, 100%, 0.56);
+}
+.settings-account-row { display: flex; align-items: center; gap: 14px; }
+.settings-profile-form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 640px) { .settings-profile-form { grid-template-columns: 1fr; } }
+.settings-field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--muted); }
+.settings-field input {
+  height: 38px; border-radius: 11px;
+  border: 1px solid hsla(0, 0%, 100%, 0.16);
+  background: rgba(0, 0, 0, 0.28);
+  padding: 0 12px; color: #fff; font-size: 13.5px; outline: none;
+}
+.settings-field input:focus { border-color: hsla(0, 0%, 100%, 0.5); }
+.settings-btn-row { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
+.settings-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  cursor: pointer; padding: 4px 0;
+}
+.settings-row-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.settings-row-label { font-size: 14px; font-weight: 600; color: #fff; }
+.settings-row-sub { font-size: 12px; color: hsla(0, 0%, 100%, 0.62); line-height: 1.35; }
+.settings-footer { text-align: center; font-size: 12px; color: hsla(0, 0%, 100%, 0.52); padding-top: 4px; }
+
+/* Sleek iOS/Win11 toggle switch */
+.switch { position: relative; display: inline-flex; flex-shrink: 0; cursor: pointer; }
+.switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+.switch-track {
+  width: 44px; height: 24px; border-radius: 999px;
+  background: hsla(0, 0%, 100%, 0.16);
+  border: 1px solid hsla(0, 0%, 100%, 0.14);
+  transition: background 0.2s ease, border-color 0.2s ease;
+  position: relative;
+}
+.switch-track::after {
+  content: ""; position: absolute; top: 2px; left: 2px;
+  width: 18px; height: 18px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  transition: transform 0.2s cubic-bezier(.22, 1, .36, 1);
+}
+.switch input:checked + .switch-track { background: #34c77b; border-color: #34c77b; }
+.switch input:checked + .switch-track::after { transform: translateX(20px); }
+.switch input:focus-visible + .switch-track { outline: 2px solid #fff; outline-offset: 2px; }
 .lobby-main::-webkit-scrollbar, .chat-scroll::-webkit-scrollbar, .room-members-panel::-webkit-scrollbar, .invite-list::-webkit-scrollbar, .dm-threads-list::-webkit-scrollbar, .dm-messages-scroll::-webkit-scrollbar, .yt-search-results::-webkit-scrollbar {
   width: var(--root-scrollbar-width);
 }
@@ -312,12 +381,11 @@ body.room-fullscreen .video-frame {
 .lobby-search-wrap {
   position: sticky; top: 0; z-index: 10;
   max-width: 1480px; margin: 0 auto; width: 100%;
-  padding: 6px 28px 14px;
+  padding: 6px 28px 16px;
   display: flex; align-items: center; gap: 10px;
+  background: linear-gradient(180deg, rgba(16, 15, 25, 0.90) 0%, rgba(16, 15, 25, 0.56) 66%, transparent 100%);
 }
-.lobby-search-wrap::before {
-  content: ""; position: fixed; top: 0; left: 0; right: 0; height: 10px; pointer-events: none;
-}
+.lobby-search-wrap::before { display: none; }
 .lobby-search {
   flex: 1; min-width: 0;
   display: flex; align-items: center; gap: 10px;

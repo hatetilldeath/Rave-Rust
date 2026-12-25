@@ -26,6 +26,9 @@
     friendsFilter: '',
     inviteOpen: false,
     creatingRoom: false,
+    lobbyAmbientEnabled: true,
+    hideMature: true,
+    hideLocation: false,
     meshReqId: 0,
     sections: { invited: [], friends: [], local: [], public: [] },
     publicCursor: null,
@@ -291,8 +294,12 @@
     $('pop-handle').textContent = label;
     $('pop-id').textContent = s.userId ? `ID ${s.userId}` : '';
     $('pop-notice').textContent = a.notice || '';
-    if (document.activeElement !== $('pop-edit-name')) $('pop-edit-name').value = s.name || '';
-    if (document.activeElement !== $('pop-edit-handle')) $('pop-edit-handle').value = s.handle || '';
+    setSingleAvatar($('set-avatar'), label, s.avatar);
+    $('set-name').textContent = s.name || label;
+    $('set-handle').textContent = label;
+    $('set-id').textContent = s.userId ? `ID ${s.userId}` : '';
+    if (document.activeElement !== $('set-edit-name')) $('set-edit-name').value = s.name || '';
+    if (document.activeElement !== $('set-edit-handle')) $('set-edit-handle').value = s.handle || '';
   }
 
   function matchFilter(m, q) {
@@ -549,15 +556,23 @@
   function setHomeTab(tab) {
     state.homeTab = tab;
     const isFriends = tab === 'friends';
+    const isSettings = tab === 'settings';
+    const isRooms = !isFriends && !isSettings;
     const inRoom = !!state.room?.active;
-    $('stage-lobby').classList.toggle('hidden', inRoom || isFriends);
+    $('stage-lobby').classList.toggle('hidden', inRoom || !isRooms);
     $('stage-friends').classList.toggle('hidden', inRoom || !isFriends);
-    $('btn-nav-rooms').classList.toggle('selected', !isFriends);
-    $('btn-nav-rooms').setAttribute('aria-pressed', !isFriends ? 'true' : 'false');
+    $('stage-settings').classList.toggle('hidden', inRoom || !isSettings);
+    $('btn-nav-rooms').classList.toggle('selected', isRooms);
+    $('btn-nav-rooms').setAttribute('aria-pressed', isRooms ? 'true' : 'false');
     $('btn-nav-friends').classList.toggle('selected', isFriends);
     $('btn-nav-friends').setAttribute('aria-pressed', isFriends ? 'true' : 'false');
+    $('btn-nav-settings').classList.toggle('selected', isSettings);
+    $('btn-nav-settings').setAttribute('aria-pressed', isSettings ? 'true' : 'false');
     if (isFriends && !state.friendsLoading) {
       requestFriends();
+    }
+    if (isSettings) {
+      send({ cmd: 'check_age_verification' });
     }
   }
 
@@ -731,8 +746,9 @@
     state.room = r;
     const active = !!r && !!r.active;
     hideTooltip();
-    $('stage-lobby').classList.toggle('hidden', active || state.homeTab === 'friends');
+    $('stage-lobby').classList.toggle('hidden', active || state.homeTab !== 'rooms');
     $('stage-friends').classList.toggle('hidden', active || state.homeTab !== 'friends');
+    $('stage-settings').classList.toggle('hidden', active || state.homeTab !== 'settings');
     $('stage-room').classList.toggle('hidden', !active);
     $('nav-home-row').classList.toggle('hidden', active);
     $('nav-room-row').classList.toggle('hidden', !active);
@@ -759,7 +775,9 @@
       $('btn-chat-unseen').classList.add('hidden');
       $('video-stage').innerHTML = '';
       $('room-chat-list').innerHTML = '';
-      const firstThumb = (state.sections.friends[0] || state.sections.public[0] || {}).video_thumbnail || '';
+      const firstThumb = state.lobbyAmbientEnabled
+        ? ((state.sections.friends[0] || state.sections.public[0] || {}).video_thumbnail || '')
+        : '';
       setAmbient(firstThumb, true);
       return;
     }
@@ -958,7 +976,9 @@
       updateFriendsBadge();
       renderLobby();
       if (!state.room?.active) {
-        const firstThumb = (state.sections.friends[0] || state.sections.public[0] || {}).video_thumbnail || '';
+        const firstThumb = state.lobbyAmbientEnabled
+          ? ((state.sections.friends[0] || state.sections.public[0] || {}).video_thumbnail || '')
+          : '';
         setAmbient(firstThumb, true);
       }
       if (state.homeTab === 'friends') renderFriends();
@@ -1013,6 +1033,24 @@
       if (evt.message && evt.threadId === state.activeDmThreadId) {
         state.dmMessages.push(evt.message);
         renderDmChat();
+      }
+    } else if (evt.type === 'maturityUpdated') {
+      if (evt.ok) {
+        state.hideMature = !!evt.hideMature;
+        try { localStorage.setItem('rave_hide_mature', state.hideMature ? '1' : '0'); } catch {}
+        $('chk-allow-mature').checked = !state.hideMature;
+        showToast(state.hideMature ? 'Контент 18+ скрыт' : 'Контент 18+ включён', 'ok');
+        requestAllMeshes(true);
+      } else {
+        $('chk-allow-mature').checked = !state.hideMature;
+        showToast(evt.error || 'Не удалось обновить настройку 18+', 'err');
+      }
+    } else if (evt.type === 'ageVerification') {
+      const hint = $('set-mature-hint');
+      if (hint) {
+        hint.textContent = evt.verified
+          ? 'Возраст подтверждён — можно свободно включать 18+'
+          : (evt.error ? 'Статус проверки возраста недоступен' : 'Требуется подтверждение возраста в официальном Rave для 18+');
       }
     } else if (evt.type === 'room') {
       renderRoom(evt);
@@ -1169,16 +1207,53 @@
     }
   });
 
-  // Settings: dim backdrop toggle
+  // Settings toggles (appearance + 18+ maturity + hide location)
   const dimChk = $('chk-dim-backdrop');
+  const ambChk = $('chk-lobby-ambient');
+  const cmpChk = $('chk-compact-cards');
+  const matureChk = $('chk-allow-mature');
+  const locChk = $('chk-hide-location');
   try {
     const savedDim = localStorage.getItem('rave_dim_backdrop') === '1';
     dimChk.checked = savedDim;
     document.body.classList.toggle('dim-backdrop', savedDim);
+    const savedAmb = localStorage.getItem('rave_lobby_ambient');
+    state.lobbyAmbientEnabled = savedAmb !== '0';
+    ambChk.checked = state.lobbyAmbientEnabled;
+    const savedCmp = localStorage.getItem('rave_compact_cards') === '1';
+    cmpChk.checked = savedCmp;
+    document.body.classList.toggle('compact-cards', savedCmp);
+    const savedMat = localStorage.getItem('rave_hide_mature');
+    state.hideMature = savedMat !== '0';
+    matureChk.checked = !state.hideMature;
+    locChk.checked = localStorage.getItem('rave_hide_location') === '1';
   } catch {}
   dimChk.addEventListener('change', () => {
     document.body.classList.toggle('dim-backdrop', dimChk.checked);
     try { localStorage.setItem('rave_dim_backdrop', dimChk.checked ? '1' : '0'); } catch {}
+  });
+  ambChk.addEventListener('change', () => {
+    state.lobbyAmbientEnabled = ambChk.checked;
+    try { localStorage.setItem('rave_lobby_ambient', ambChk.checked ? '1' : '0'); } catch {}
+    if (!state.room?.active) {
+      const firstThumb = state.lobbyAmbientEnabled
+        ? ((state.sections.friends[0] || state.sections.public[0] || {}).video_thumbnail || '')
+        : '';
+      setAmbient(firstThumb, true);
+    }
+  });
+  cmpChk.addEventListener('change', () => {
+    document.body.classList.toggle('compact-cards', cmpChk.checked);
+    try { localStorage.setItem('rave_compact_cards', cmpChk.checked ? '1' : '0'); } catch {}
+  });
+  matureChk.addEventListener('change', () => {
+    const wantHide = !matureChk.checked;
+    send({ cmd: 'set_hide_mature', hideMature: wantHide });
+  });
+  locChk.addEventListener('change', () => {
+    const hide = locChk.checked;
+    try { localStorage.setItem('rave_hide_location', hide ? '1' : '0'); } catch {}
+    send({ cmd: 'set_hide_location', hideLocation: hide });
   });
 
   // Smooth client-side lobby progress tick + active room clock tick + 45s auto-refresh
@@ -1266,11 +1341,11 @@
     btn.textContent = 'Отправлено';
     send({ cmd: 'request_friend', userId: uid });
   });
-  // Profile inline edit (#4)
-  $('pop-profile-form').addEventListener('submit', (e) => {
+  // Profile inline edit inside dedicated Settings view
+  $('set-profile-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const name = $('pop-edit-name').value.trim();
-    const handle = $('pop-edit-handle').value.trim();
+    const name = $('set-edit-name').value.trim();
+    const handle = $('set-edit-handle').value.trim();
     if (!name && !handle) return;
     send({ cmd: 'update_profile', name, handle });
   });
@@ -1520,16 +1595,29 @@
     $('btn-profile').setAttribute('aria-expanded', hidden ? 'false' : 'true');
   };
   $('btn-profile').addEventListener('click', toggleProfile);
-  $('btn-nav-settings').addEventListener('click', toggleProfile);
+  $('btn-nav-settings').addEventListener('click', () => {
+    $('popover-profile').classList.add('hidden');
+    $('btn-profile').setAttribute('aria-expanded', 'false');
+    setHomeTab('settings');
+  });
+  $('btn-pop-settings').addEventListener('click', () => {
+    $('popover-profile').classList.add('hidden');
+    $('btn-profile').setAttribute('aria-expanded', 'false');
+    setHomeTab('settings');
+  });
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('#popover-profile, #btn-profile, #btn-nav-settings')) {
+    if (!e.target.closest('#popover-profile, #btn-profile')) {
       $('popover-profile').classList.add('hidden');
       $('btn-profile').setAttribute('aria-expanded', 'false');
     }
   });
   $('btn-pop-verify').addEventListener('click', () => send({ cmd: 'auth_check' }));
+  $('btn-set-verify').addEventListener('click', () => send({ cmd: 'auth_check' }));
   $('btn-pop-logout').addEventListener('click', () => {
     $('popover-profile').classList.add('hidden');
+    send({ cmd: 'auth_logout' });
+  });
+  $('btn-set-logout').addEventListener('click', () => {
     send({ cmd: 'auth_logout' });
   });
 
