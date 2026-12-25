@@ -427,7 +427,7 @@ impl App {
         Ok(())
     }
     fn activate(&mut self, action: Action) -> Result<(), String> {
-        let Some((_, media, dur)) = &self.loaded else {
+        let Some((source, media, dur)) = &self.loaded else {
             return Err("Choose a video first".into());
         };
         let media = media.clone();
@@ -459,6 +459,7 @@ impl App {
         self.session = Some(Box::new(session));
         self.sync = Syncer::new();
         self.controls = HostControls::default();
+        gui::ambient_source(source);
         self.gui.screen(3);
         gui::fit();
         self.status("Подключаемся…");
@@ -1142,6 +1143,9 @@ fn run() -> Result<(), String> {
             };
             return review(Path::new(&args[2]), Path::new(&args[3]), size);
         }
+        Some("--ambient-smoke") if args.len() == 4 => {
+            return ambient_smoke(Path::new(&args[2]), Path::new(&args[3]));
+        }
         Some("--review-guest") if args.len() == 6 => {
             let size = (
                 args[4].to_string_lossy().parse().map_err(err)?,
@@ -1817,7 +1821,7 @@ fn review(file: &Path, folder: &Path, size: (i32, i32)) -> Result<(), String> {
         }
         let members = app.last_members.len();
         let chat = app.gui.read(CHAT).to_string_lossy().into_owned();
-        if members == 2 && !sent {
+        if members == 2 && !sent && gui::scene_metric(0) > 0 {
             if ![130, 131, 132]
                 .iter()
                 .all(|id| gui::shown(*id) && app.gui.enabled(*id))
@@ -1826,6 +1830,7 @@ fn review(file: &Path, folder: &Path, size: (i32, i32)) -> Result<(), String> {
             }
             verify_aspect()?;
             app.gui.capture(&folder.join("watch-room-empty.png"))?;
+            println!("PASS actual local scene: samples={} avg=#{:06x} top=#{:06x} bottom=#{:06x} sample_ms={} source_timestamp_ms={}",gui::scene_metric(0),gui::scene_metric(1),gui::scene_metric(4),gui::scene_metric(5),gui::scene_metric(2),gui::scene_metric(3));
             app.gui.write(MESSAGE, "Начинаем?");
             gui::click(SEND);
             sent = true;
@@ -1919,6 +1924,7 @@ fn review_guest(file: &Path, folder: &Path, size: (i32, i32)) -> Result<(), Stri
         if sent
             && !captured
             && chat.contains("Да, давай")
+            && gui::scene_metric(0) > 0
             && gui::pos().abs_diff(2000) < 180
             && !gui::seeking()
             && !gui::playing()
@@ -1937,6 +1943,74 @@ fn review_guest(file: &Path, folder: &Path, size: (i32, i32)) -> Result<(), Stri
     }
 }
 
+// The two licensed photo clips are concatenated into one silent local test
+// file. Confirm a real post-seek second sample changes the same room's field.
+fn ambient_smoke(file: &Path, folder: &Path) -> Result<(), String> {
+    let mut app = App::new(false)?;
+    gui::resize(1120, 650);
+    app.gui.screen(1);
+    app.gui.write(PATH, file.as_os_str());
+    app.gui.write(NAME, "Тест");
+    app.gui.write(ADDRESS, "127.0.0.1:0");
+    app.begin(Action::Create)?;
+    let started = Instant::now();
+    let mut first: Option<(u64, Instant)> = None;
+    let mut sought = false;
+    loop {
+        let e = app.gui.pump();
+        if e < 0 {
+            return Err("Ambient test closed".into());
+        }
+        if e > 0 {
+            app.command(e)?;
+        }
+        app.tick()?;
+        if started.elapsed() > Duration::from_secs(25) {
+            return Err(format!(
+                "Ambient test timeout: samples={}, position={}, worker_ms={}, failures={}, target={}",
+                gui::scene_metric(0),
+                gui::pos(),gui::scene_metric(2),gui::scene_metric(6),gui::scene_metric(7)
+            ));
+        }
+        if first.is_none()
+            && app.session.as_ref().is_some_and(|r| r.is_connected())
+            && gui::scene_metric(0) > 0
+            && !gui::motion_active()
+        {
+            let top = gui::scene_metric(4);
+            app.gui.capture(&folder.join("scene-before.png"))?;
+            first = Some((top, Instant::now()));
+        }
+        if let Some((top, at)) = first {
+            if !sought && at.elapsed() >= Duration::from_millis(5700) {
+                let per = (8000 * 1000 / gui::dur().max(1)).min(1000) as i32;
+                app.gui.test_seek_queue(per);
+                sought = true;
+            }
+            if sought
+                && gui::scene_metric(0) >= 2
+                && !gui::motion_active()
+                && !gui::seeking()
+                && gui::pos().abs_diff(8000) < 200
+            {
+                let next = gui::scene_metric(4);
+                let ts = gui::scene_metric(3);
+                let distance = (0..3)
+                    .map(|n| {
+                        (((top >> (8 * n)) & 255) as i32 - ((next >> (8 * n)) & 255) as i32).abs()
+                    })
+                    .sum::<i32>();
+                if distance < 24 || ts < 5700 {
+                    return Err(format!("Scene sample stale or not distinctly lit: #{top:06x} -> #{next:06x}, timestamp={ts}"));
+                }
+                app.gui.capture(&folder.join("scene-after.png"))?;
+                println!("PASS same local media scene change: top #{top:06x} -> #{next:06x}, sampled timestamp {ts} ms, samples={}, last worker {} ms, settled finite motion",gui::scene_metric(0),gui::scene_metric(2));
+                return Ok(());
+            }
+        }
+        app.gui.wait(35);
+    }
+}
 // Deterministic UI admission test without networking or clipboard mutation.
 fn chat_gui_smoke() -> Result<(), String> {
     use crate::room::{RoomCommandError, RoomView, UnconfirmedChat};

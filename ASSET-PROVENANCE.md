@@ -1,0 +1,10 @@
+# v0.17 QA and demonstration material provenance
+
+The runtime proof deliberately uses real licensed photographs encoded as silent still-photo clips, not generated concept imagery, not a copied feature film, and not a recording of the original Rave app. The app supports actual user-selected authorized media. The original user's screenshot was considered visually only and is not included.
+
+1. **Dantes View Sunset** – U.S. National Park Service, NPGallery asset record a1eb3832-eecc-4b6e-83c9-c1480ead8276: https://npgallery.nps.gov/AssetDetail/a1eb3832-eecc-4b6e-83c9-c1480ead8276 (record explicitly Public domain: Full Granting Rights). Actual photo resized/cropped to 16:9 and encoded as 12.000-second H.264 1280x720, 15 FPS, one video stream, no audio. Local fixture Dantes View Sunset.mp4, credited to NPS.
+2. **Reflection (52716260949)** – Forest Service Alaska Region, USDA, 2023-02-27, https://commons.wikimedia.org/wiki/File:Reflection_(52716260949).jpg. Source record explicitly CC0 1.0 / federal work public domain; original SHA-1 1ef3a7a1ae7f89dba62a83a9d4c0d28941776a79. Cropped 16:9 to exclude outreach banner/marks, encoded 12.000s silent H.264 1280x720 24 FPS, one video stream, no audio. Local fixture USDA Reflection.mp4.
+3. **Scene Transition.mp4** – test-only sequential composition of the first 6s of the NPS still-video and first 6s of the USDA still-video, H.264 1280x720 24fps, 12.000s, video stream only. Used for real in-room scene change after seek, not presented as new footage.
+4. Earlier watch-demo.mp4, watch-demo.png, test-pattern.mp4, and sync-counter technical video remain self-authored silent assets from earlier versions. The moon illustration is not rendered on first run or the v0.17 photographic room proof. No copyrighted music or soundtrack.
+
+Actual app screenshots show synthetic local test participant names/messages exchanged by two real TLS loopback clients, not external users. No original Rave logo, user invite/link, account, video or UI asset copied into project.

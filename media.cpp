@@ -4,6 +4,8 @@
 #include <windows.h>
 #include <mfapi.h>
 #include <mfmediaengine.h>
+#include <mfreadwrite.h>
+#include <cstdint>
 #include <wrl/client.h>
 #include <shlwapi.h>
 #include <atomic>
@@ -74,4 +76,91 @@ extern "C" int media_set_volume(int percent){
 extern "C" int media_muted_value(){return engine&&engine->GetMuted()?1:0;}
 extern "C" int media_volume_value(){
  return (int)std::lround((engine?engine->GetVolume():localVolume)*100.0);
+}
+
+
+// One bounded, video-only source sample, called on an MTA worker for an
+// explicitly chosen, already prepared, ordinary local file. Never a URL,
+// desktop capture, audio stream, permanent second decoder, or DRM bypass.
+extern "C" int media_sample_local_scene(const wchar_t* file,uint64_t ms,uint32_t* rgb,int ow,int oh,uint64_t* sampledMs){
+ if(!file||wcslen(file)<4||!rgb||!sampledMs||ow!=48||oh!=27)return 0;
+ DWORD attrs=GetFileAttributesW(file);
+ if(attrs==INVALID_FILE_ATTRIBUTES||(attrs&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_OFFLINE|0x00040000|0x00400000)))return 0;
+ wchar_t drive[4]={file[0],L':',L'\\',0};if(file[1]!=L':'||GetDriveTypeW(drive)!=DRIVE_FIXED)return 0;
+ HRESULT co=CoInitializeEx(nullptr,COINIT_MULTITHREADED);if(FAILED(co))return 0;
+ HRESULT start=MFStartup(MF_VERSION);if(FAILED(start)){CoUninitialize();return 0;}
+ bool success=[&]()->bool{
+  wchar_t url[4096]{};DWORD n=4096;if(FAILED(UrlCreateFromPathW(file,url,&n,0)))return false;
+  ComPtr<IMFAttributes> a;if(FAILED(MFCreateAttributes(&a,2)))return false;
+  // Use video-only CPU RGB32 conversion. Request small output first.
+  if(FAILED(a->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING,TRUE)))return false;
+  ComPtr<IMFSourceReader> reader;
+  if(FAILED(MFCreateSourceReaderFromURL(url,a.Get(),&reader)))return false;
+  if(FAILED(reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS,FALSE))||
+     FAILED(reader->SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM,TRUE)))return false;
+  ComPtr<IMFMediaType> req;if(FAILED(MFCreateMediaType(&req)))return false;
+  if(FAILED(req->SetGUID(MF_MT_MAJOR_TYPE,MFMediaType_Video))||FAILED(req->SetGUID(MF_MT_SUBTYPE,MFVideoFormat_RGB32)))return false;
+  MFSetAttributeSize(req.Get(),MF_MT_FRAME_SIZE,96,54);
+  if(FAILED(reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM,nullptr,req.Get()))){
+   req->DeleteItem(MF_MT_FRAME_SIZE);
+   if(FAILED(reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM,nullptr,req.Get())))return false;
+  }
+  ComPtr<IMFMediaType> mt;if(FAILED(reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM,&mt)))return false;
+  UINT32 w=0,h=0;if(FAILED(MFGetAttributeSize(mt.Get(),MF_MT_FRAME_SIZE,&w,&h))||!w||!h||w>1920||h>1080)return false;
+  GUID subtype{};if(FAILED(mt->GetGUID(MF_MT_SUBTYPE,&subtype))||subtype!=MFVideoFormat_RGB32)return false;
+  if(ms){
+   PROPVARIANT pos{};pos.vt=VT_I8;pos.hVal.QuadPart=(LONGLONG)std::min<uint64_t>(ms,86400000)*10000;
+   if(FAILED(reader->SetCurrentPosition(GUID_NULL,pos)))return false;
+  }
+  const ULONGLONG begun=GetTickCount64();ComPtr<IMFSample> sample;LONGLONG timestamp=0;
+  for(int attempt=0;attempt<8&&GetTickCount64()-begun<1000;attempt++){
+   DWORD flags=0;if(FAILED(reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM,0,nullptr,&flags,&timestamp,sample.ReleaseAndGetAddressOf())))return false;
+   if(flags&(MF_SOURCE_READERF_ERROR|MF_SOURCE_READERF_ENDOFSTREAM))return false;
+   if(sample&&ms>0&&timestamp>=0&&((uint64_t)timestamp/10000+2000<ms)){sample.Reset();continue;}
+   if(sample)break;
+  }
+  if(!sample)return false;
+  // A decoder may signal a type change; validate size/format again.
+  mt.Reset();if(FAILED(reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM,&mt))||
+   FAILED(MFGetAttributeSize(mt.Get(),MF_MT_FRAME_SIZE,&w,&h))||!w||!h||w>1920||h>1080||
+   FAILED(mt->GetGUID(MF_MT_SUBTYPE,&subtype))||subtype!=MFVideoFormat_RGB32)return false;
+  ComPtr<IMFMediaBuffer> buffer;if(FAILED(sample->ConvertToContiguousBuffer(&buffer)))return false;
+  auto samplePixels=[&](const BYTE* top,LONG stride){
+   if(!top||std::abs((int64_t)stride)<((int64_t)w*4))return false;
+   for(int y=0;y<oh;y++)for(int x=0;x<ow;x++){
+    UINT32 y0=(UINT32)((uint64_t)y*h/oh),y1=std::min(h,std::max(y0+1,(UINT32)((uint64_t)(y+1)*h/oh)));
+    UINT32 x0=(UINT32)((uint64_t)x*w/ow),x1=std::min(w,std::max(x0+1,(UINT32)((uint64_t)(x+1)*w/ow)));
+    uint64_t rr=0,gg=0,bb=0,count=0;
+    for(UINT32 yy=y0;yy<y1;yy++){
+     const BYTE* row=top+(int64_t)yy*stride;
+     for(UINT32 xx=x0;xx<x1;xx++){const BYTE* v=row+xx*4;bb+=v[0];gg+=v[1];rr+=v[2];++count;}
+    }
+    rgb[y*ow+x]=count?(uint32_t)((rr/count)<<16|(gg/count)<<8|(bb/count)):0;
+   }return true;
+  };
+  bool valid=false;
+  ComPtr<IMF2DBuffer> two;
+  if(SUCCEEDED(buffer.As(&two))){
+   BYTE* top=nullptr;LONG pitch=0;
+   if(SUCCEEDED(two->Lock2D(&top,&pitch))){
+    // Lock2D explicitly returns the first visual scanline (including bottom-up layouts).
+    valid=samplePixels(top,pitch);two->Unlock2D();
+   }
+  }
+  if(!valid){
+   BYTE* bits=nullptr;DWORD maxLen=0,len=0;
+   if(FAILED(buffer->Lock(&bits,&maxLen,&len))||!bits)return false;
+   UINT32 rawStride=0;LONG stride=-(LONG)w*4;
+   if(SUCCEEDED(mt->GetUINT32(MF_MT_DEFAULT_STRIDE,&rawStride)))stride=(LONG)rawStride;
+   const int64_t pitch=std::abs((int64_t)stride);
+   if(pitch>=((int64_t)w*4)&&pitch<=((int64_t)w*4+4096)&&pitch*(h-1)+(int64_t)w*4<=len){
+    const BYTE* top=stride<0?bits+pitch*(h-1):bits;
+    valid=samplePixels(top,stride);
+   }
+   buffer->Unlock();
+  }
+  *sampledMs=timestamp<0?0:(uint64_t)timestamp/10000;
+  return valid;
+ }();
+ MFShutdown();CoUninitialize();return success?1:0;
 }

@@ -43,6 +43,8 @@ extern "C" {
     fn gui_screen(page: i32);
     fn gui_page() -> i32;
     fn gui_focus(id: i32);
+    fn gui_ambient_source(path: *const u16, local: i32);
+    fn gui_scene_metric(which: i32) -> u64;
     fn gui_confirm_leave() -> i32;
     fn gui_cancel_close();
     fn gui_take_send_draft(out: *mut u16, count: i32, revision: *mut u64) -> i32;
@@ -302,6 +304,18 @@ pub fn confirm_leave() -> bool {
 }
 pub fn cancel_close() {
     unsafe { gui_cancel_close() }
+}
+pub fn ambient_source(source: &crate::source::Source) {
+    match source {
+        crate::source::Source::Local(p) => {
+            let path = wide(p.as_os_str());
+            unsafe { gui_ambient_source(path.as_ptr(), 1) };
+        }
+        crate::source::Source::Direct(_) => unsafe { gui_ambient_source(std::ptr::null(), 0) },
+    }
+}
+pub fn scene_metric(which: i32) -> u64 {
+    unsafe { gui_scene_metric(which) }
 }
 pub fn focus(id: i32) {
     unsafe { gui_focus(id) }
