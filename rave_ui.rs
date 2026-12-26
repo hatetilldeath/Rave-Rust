@@ -2262,34 +2262,47 @@ fn sync_room(st: &mut ShellState, force: bool) {
     );
 }
 
+thread_local! {
+    static PENDING_RESIZE: std::cell::Cell<Option<HWND>> = const { std::cell::Cell::new(None) };
+}
+
 fn tick_shell() {
     SHELL.with(|cell| {
-        if let Some(st) = cell.borrow_mut().as_mut() {
-            let mut cmds = std::mem::take(&mut st.cmd_buf);
-            cmds.clear();
-            while let Ok(raw) = st.ipc_rx.try_recv() {
-                cmds.push(raw);
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            if let Some(st) = guard.as_mut() {
+                let mut cmds = std::mem::take(&mut st.cmd_buf);
+                cmds.clear();
+                while let Ok(raw) = st.ipc_rx.try_recv() {
+                    cmds.push(raw);
+                }
+                for raw in cmds.drain(..) {
+                    handle_ipc(st, &raw);
+                }
+                st.cmd_buf = cmds;
+                sync_auth(st, false);
+                sync_meshes(st);
+                sync_friends(st);
+                sync_user_search(st);
+                sync_yt_search(st);
+                sync_dm_events(st);
+                sync_create_room(st);
+                sync_actions(st);
+                sync_room(st, false);
             }
-            for raw in cmds.drain(..) {
-                handle_ipc(st, &raw);
-            }
-            st.cmd_buf = cmds;
-            sync_auth(st, false);
-            sync_meshes(st);
-            sync_friends(st);
-            sync_user_search(st);
-            sync_yt_search(st);
-            sync_dm_events(st);
-            sync_create_room(st);
-            sync_actions(st);
-            sync_room(st, false);
         }
     });
+    if let Some(hwnd) = PENDING_RESIZE.with(|c| c.take()) {
+        resize_webview(hwnd);
+    }
 }
 
 fn resize_webview(hwnd: HWND) {
     SHELL.with(|cell| {
-        if let Some(st) = cell.borrow().as_ref() {
+        let Ok(guard) = cell.try_borrow() else {
+            PENDING_RESIZE.with(|c| c.set(Some(hwnd)));
+            return;
+        };
+        if let Some(st) = guard.as_ref() {
             if let Some(ctrl) = &st.controller {
                 let mut rc = RECT::default();
                 unsafe {
