@@ -906,7 +906,25 @@
             <span id="upm-joined" class="pv-joined hidden"></span>
           </div>
         </div>
-        <div id="upm-bio" class="upm-bio"></div>
+        <div class="pv-bio-wrap">
+          <div id="upm-bio" class="upm-bio"></div>
+          <button id="btn-upm-edit-bio" type="button" class="pv-mini-btn hidden">Изменить</button>
+        </div>
+        <div id="upm-bio-editor" class="pv-bio-editor hidden">
+          <textarea id="upm-bio-input" rows="2" maxlength="300" placeholder="О себе…"></textarea>
+          <div class="pv-bio-editor-actions">
+            <button id="btn-upm-bio-cancel" type="button" class="pill-btn">Отмена</button>
+            <button id="btn-upm-bio-save" type="button" class="pill-btn pill-primary">Сохранить</button>
+          </div>
+        </div>
+        <div id="upm-now-sec" class="pv-sec hidden">
+          <div class="pv-sec-title">Сейчас смотрит</div>
+          <div id="upm-now-card" class="pv-now-card"></div>
+        </div>
+        <details id="upm-privacy-sec" class="pv-privacy-sec hidden">
+          <summary class="pv-sec-title pv-priv-summary">Приватность разделов</summary>
+          <div id="upm-privacy-grid" class="pv-privacy-grid"></div>
+        </details>
         <div id="upm-stats" class="pv-stats-grid">
           <div class="pv-stat-tile">
             <div id="upm-stat-friends" class="pv-stat-val">—</div>

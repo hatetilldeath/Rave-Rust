@@ -803,15 +803,18 @@
       if ($(id)) $(id).textContent = '—';
     }
     for (const id of [
-      'upm-heatmap-sec', 'upm-providers-sec', 'upm-genres-sec', 'upm-channels-sec',
+      'upm-now-sec', 'upm-heatmap-sec', 'upm-providers-sec', 'upm-genres-sec', 'upm-channels-sec',
       'upm-keywords-sec', 'upm-friends-sec', 'upm-videos-sec', 'upm-gallery-sec', 'upm-links-sec',
     ]) $(id)?.classList.add('hidden');
     for (const id of [
-      'upm-heatmap', 'upm-providers', 'upm-genres', 'upm-channels',
-      'upm-keywords', 'upm-friends', 'upm-video-tabs', 'upm-videos', 'upm-gallery', 'upm-links',
+      'upm-now-card', 'upm-heatmap', 'upm-providers', 'upm-genres', 'upm-channels',
+      'upm-keywords', 'upm-friends', 'upm-video-tabs', 'upm-videos', 'upm-gallery', 'upm-links', 'upm-privacy-grid',
     ]) { if ($(id)) $(id).innerHTML = ''; }
+    $('upm-bio-editor')?.classList.add('hidden');
     $('upm-bio').textContent = 'Загрузка…';
     const isSelf = Number(uid) === Number(state.auth?.session?.userId);
+    $('btn-upm-edit-bio')?.classList.toggle('hidden', !isSelf);
+    $('upm-privacy-sec')?.classList.toggle('hidden', !isSelf);
     const isFriend = state.friends.some((f) => Number(f.id) === Number(uid));
     const friendBtn = $('btn-upm-friend');
     if (friendBtn) {
@@ -2008,6 +2011,50 @@
           ? (typeof rawBio.bio === 'string' ? rawBio.bio : (typeof rawBio.text === 'string' ? rawBio.text : (typeof rawBio.value === 'string' ? rawBio.value : (typeof rawBio.content === 'string' ? rawBio.content : ''))))
           : (typeof root.about === 'string' ? root.about : ''));
       $('upm-bio').textContent = bioStr.trim() || 'Нет описания профиля';
+      if ($('upm-bio-input')) $('upm-bio-input').value = bioStr.trim();
+
+      // Current active room ("Сейчас смотрит")
+      const cms = Array.isArray(root.currentMeshes) ? root.currentMeshes : [];
+      const liveMesh = cms[0]?.mesh;
+      if (liveMesh?.id && $('upm-now-card') && $('upm-now-sec')) {
+        const lt = liveMesh.videoTitle || liveMesh.title || 'Активная комната';
+        const lth = safeHttpUrl(liveMesh.videoThumbnail || liveMesh.thumbnail || '');
+        const lcnt = Array.isArray(cms[0]?.users) ? cms[0].users.length : 0;
+        const lprov = String(liveMesh.videoProvider || '').toUpperCase();
+        $('upm-now-card').innerHTML = `${lth ? `<img class="pv-now-thumb" src="${esc(lth)}" alt="" />` : ''}
+          <div class="pv-now-meta">
+            <div class="pv-now-title">${esc(lt)}</div>
+            <div class="pv-now-sub">${esc(lprov)}${lcnt > 0 ? ` · ${lcnt} в комнате` : ''}</div>
+          </div>
+          <button type="button" class="pill-btn pill-primary" data-join-mesh="${esc(liveMesh.id)}">Войти</button>`;
+        $('upm-now-sec').classList.remove('hidden');
+      }
+
+      // Privacy section controls (self only)
+      const isSelfProf = Number(evt.userId) === Number(state.auth?.session?.userId);
+      if (isSelfProf && $('upm-privacy-grid') && $('upm-privacy-sec')) {
+        const PRIV_SECS = [
+          ['bio', 'О себе'],
+          ['statistics', 'Статистика'],
+          ['friends', 'Друзья'],
+          ['activity', 'Видео / История'],
+          ['topChannels', 'Топ-каналы'],
+          ['categoriesAndProviders', 'Платформы и жанры'],
+          ['keywords', 'Интересы'],
+          ['gallery', 'Галерея'],
+          ['connections', 'Ссылки'],
+        ];
+        $('upm-privacy-grid').innerHTML = PRIV_SECS.map(([sec, lbl]) => {
+          const cur = root[sec]?.metadata?.privacy || 'public';
+          return `<label class="pv-priv-row"><span>${esc(lbl)}</span>
+            <select class="pv-priv-select" data-priv-sec="${esc(sec)}">
+              <option value="public"${cur === 'public' ? ' selected' : ''}>Все</option>
+              <option value="friends"${cur === 'friends' ? ' selected' : ''}>Друзья</option>
+              <option value="private"${cur === 'private' ? ' selected' : ''}>Только я</option>
+            </select></label>`;
+        }).join('');
+        $('upm-privacy-sec').classList.remove('hidden');
+      }
 
       // Activity heatmap (last 18*7 = 126 days)
       const days = Array.isArray(stats.raveTimeCharts?.days) ? stats.raveTimeCharts.days : [];
@@ -4677,6 +4724,31 @@
   $('upm-video-tabs')?.addEventListener('click', (e) => {
     const tab = e.target.closest('[data-pv-tab]');
     if (tab) pvRenderVideosTab(tab.dataset.pvTab);
+  });
+  $('upm-now-card')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-join-mesh]');
+    if (!btn) return;
+    const id = btn.dataset.joinMesh;
+    closeUserProfile();
+    if (id) send({ cmd: 'join_mesh', id });
+  });
+  $('btn-upm-edit-bio')?.addEventListener('click', () => {
+    $('upm-bio-editor')?.classList.toggle('hidden');
+    $('upm-bio-input')?.focus();
+  });
+  $('btn-upm-bio-cancel')?.addEventListener('click', () => {
+    $('upm-bio-editor')?.classList.add('hidden');
+  });
+  $('btn-upm-bio-save')?.addEventListener('click', () => {
+    const bio = $('upm-bio-input')?.value.trim() || '';
+    send({ cmd: 'update_bio', bio });
+    $('upm-bio').textContent = bio || 'Нет описания профиля';
+    $('upm-bio-editor')?.classList.add('hidden');
+  });
+  $('upm-privacy-grid')?.addEventListener('change', (e) => {
+    const sel = e.target.closest('[data-priv-sec]');
+    if (!sel) return;
+    send({ cmd: 'update_profile_privacy', section: sel.dataset.privSec, privacy: sel.value });
   });
   $('upm-gallery')?.addEventListener('click', (e) => {
     const img = e.target.closest('[data-lightbox-url]');

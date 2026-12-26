@@ -2146,6 +2146,30 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                 let _ = tx.send(out);
             });
         }
+        "update_profile_privacy" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let section = msg.get("section").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+            let privacy = msg.get("privacy").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+            if section.is_empty() || privacy.is_empty() { return }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.action_rx.push(rx);
+            thread::spawn(move || {
+                let out = match RaveApi::new(auth_client).update_profile_privacy(&session, &section, &privacy) {
+                    Ok(()) => ActionToastResult {
+                        text: "Приватность профиля обновлена".into(),
+                        kind: "ok",
+                        refresh_friends: false,
+                    },
+                    Err(e) => ActionToastResult {
+                        text: format!("Ошибка приватности: {e}"),
+                        kind: "err",
+                        refresh_friends: false,
+                    },
+                };
+                let _ = tx.send(out);
+            });
+        }
         "send_dm" => {
             let Some(session) = st.auth.snapshot().session else { return };
             let tid = msg.get("threadId").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();

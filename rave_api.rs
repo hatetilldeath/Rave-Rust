@@ -2554,6 +2554,53 @@ impl RaveApi {
         Ok(())
     }
 
+    pub fn update_profile_privacy(
+        &self,
+        session: &RaveSession,
+        section: &str,
+        privacy: &str,
+    ) -> Result<(), String> {
+        let clean_section = match section.trim() {
+            "bio"
+            | "gallery"
+            | "statistics"
+            | "friends"
+            | "connections"
+            | "activity"
+            | "keywords"
+            | "categoriesAndProviders"
+            | "topChannels"
+            | "achievements" => section.trim(),
+            _ => return Err("Неизвестная секция профиля.".into()),
+        };
+        let clean_privacy = match privacy.trim().to_ascii_lowercase().as_str() {
+            "public" | "friends" | "private" => privacy.trim().to_ascii_lowercase(),
+            _ => return Err("Некорректный уровень приватности.".into()),
+        };
+        let mut body = serde_json::Map::new();
+        body.insert(
+            clean_section.to_owned(),
+            serde_json::json!({ "privacy": clean_privacy }),
+        );
+        body.insert("clientVersion".to_owned(), serde_json::json!(1));
+        let resp = self
+            .auth
+            .gatekeeper_request(
+                "PUT",
+                "profiles",
+                Some(session.bearer_token()),
+                Some(&Value::Object(body)),
+                10_000,
+            )
+            .map_err(ApiError::into_message)?;
+        if let Ok(json) = serde_json::from_slice::<Value>(&resp.body) {
+            if json.get("success").and_then(|x| x.as_bool()) == Some(false) {
+                return Err("Не удалось изменить приватность.".into());
+            }
+        }
+        Ok(())
+    }
+
     // ---- #2: YouTube search (InnerTube WEB client, no API key) ----
 
     pub fn search_youtube(&self, query: &str, limit: usize) -> Result<Vec<YouTubeSearchItem>, String> {
