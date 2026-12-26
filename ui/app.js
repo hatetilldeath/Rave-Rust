@@ -34,6 +34,9 @@
     historyItems: [],
     historyLoading: false,
     historyError: null,
+    resumeMap: {},
+    pendingResumeSeek: null,
+    lastResumeSaveAt: 0,
     blockedUsers: [],
     soundNotify: true,
     viewingProfileUid: null,
@@ -870,6 +873,48 @@
     `;
   }
 
+  function canonicalResumeKey(raw) {
+    const safe = safeHttpUrl(raw);
+    if (!safe) return '';
+    const yt = parseYouTubeId(safe);
+    if (yt) return 'yt:' + yt;
+    const vk = safe.match(/video(-?\d+_\d+)/i);
+    if (vk) return 'vk:' + vk[1];
+    const rt = parseRutubeId(safe);
+    if (rt) return 'rt:' + rt;
+    try {
+      const u = new URL(safe);
+      return (u.hostname.replace(/^www\./, '') + u.pathname).toLowerCase().replace(/\/+$/, '');
+    } catch { return safe.toLowerCase(); }
+  }
+  function loadResumeMap() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('rave_resume_map') || '{}');
+      if (parsed && typeof parsed === 'object') state.resumeMap = parsed;
+    } catch { state.resumeMap = {}; }
+  }
+  loadResumeMap();
+  function getSavedResume(url) {
+    const k = canonicalResumeKey(url);
+    return (k && state.resumeMap[k]) ? state.resumeMap[k] : null;
+  }
+  function saveResumePos(url, posMs, durMs) {
+    const k = canonicalResumeKey(url);
+    const posS = Math.floor((posMs || 0) / 1000);
+    const durS = Math.floor((durMs || 0) / 1000);
+    if (!k || posS < 5) return;
+    const now = Date.now();
+    if (now - state.lastResumeSaveAt < 5000) return;
+    state.lastResumeSaveAt = now;
+    state.resumeMap[k] = { posS, durS: durS > 0 ? durS : 0, ts: now };
+    const keys = Object.keys(state.resumeMap);
+    if (keys.length > 200) {
+      keys.sort((a, b) => (state.resumeMap[a].ts || 0) - (state.resumeMap[b].ts || 0));
+      for (const old of keys.slice(0, keys.length - 200)) delete state.resumeMap[old];
+    }
+    try { localStorage.setItem('rave_resume_map', JSON.stringify(state.resumeMap)); } catch {}
+  }
+
   function renderHistoryLobby() {
     const errEl = $('lobby-error');
     const sectionsEl = $('lobby-sections');
@@ -906,16 +951,23 @@
     }
     emptyEl.classList.add('hidden');
     const cards = items.map((h) => {
-      const safeThumb = safeHttpUrl(h.thumbnail);
+      const ytFallback = parseYouTubeId(h.url);
+      const safeThumb = safeHttpUrl(h.thumbnail) || (ytFallback ? `https://i.ytimg.com/vi/${encodeURIComponent(ytFallback)}/hqdefault.jpg` : null);
       const thumbHtml = safeThumb
         ? `<img class="card-thumb" src="${esc(safeThumb)}" alt="" loading="lazy" decoding="async" />`
         : `<div class="card-thumb-fallback">${PLAY_SVG_SM}</div>`;
-      const ratio = h.duration_s > 0 ? Math.max(0, Math.min(1, (h.resume_s || 0) / h.duration_s)) : 0;
-      const timePill = h.duration_s > 0
-        ? `<span class="card-thumb-time">${h.resume_s > 0 ? `${fmtTime(h.resume_s)} / ${fmtTime(h.duration_s)}` : fmtTime(h.duration_s)}</span>`
-        : '';
+      const saved = getSavedResume(h.url);
+      const resumeS = Math.max(Number(h.resume_s || 0), Number(saved?.posS || 0));
+      const durS = Math.max(Number(h.duration_s || 0), Number(saved?.durS || 0));
+      const ratio = durS > 0 ? Math.max(0, Math.min(1, resumeS / durS)) : (resumeS > 0 ? 0.12 : 0);
+      const timePill = durS > 0
+        ? `<span class="card-thumb-time">${resumeS >= 5 ? `${fmtTime(resumeS)} / ${fmtTime(durS)}` : fmtTime(durS)}</span>`
+        : (resumeS >= 5 ? `<span class="card-thumb-time">${fmtTime(resumeS)}</span>` : '');
       const sub = [h.author, h.provider ? h.provider.toUpperCase() : ''].filter(Boolean).join(' · ') || 'Недавнее видео';
-      return `<div class="room-card history-card" role="button" tabindex="0" data-history-url="${esc(h.url)}" data-history-provider="${esc(h.provider || '')}">
+      const resumeLine = resumeS >= 5
+        ? `<div class="history-resume-pill">▶ Остановились на ${fmtTime(resumeS)}${durS > 0 ? ` / ${fmtTime(durS)}` : ''}</div>`
+        : `<div class="card-meta-line">Нажмите, чтобы продолжить в комнате</div>`;
+      return `<div class="room-card history-card" role="button" tabindex="0" data-history-url="${esc(h.url)}" data-history-provider="${esc(h.provider || '')}" data-history-resume="${Math.floor(resumeS)}">
         <div class="card-left">
           ${thumbHtml}
           <button type="button" class="history-del-btn" data-del-history-id="${esc(h.id)}" title="Удалить из истории" aria-label="Удалить из истории">${ICO_CLOSE}</button>
@@ -928,8 +980,8 @@
             <div class="card-title">${esc(h.title)}</div>
             <div class="card-meta-line">${esc(sub)}</div>
           </div>
-          <div class="card-meta-line">${parseYouTubeId(h.url) ? 'Нажмите, чтобы создать комнату' : 'Открыть в браузере'}</div>
-          <div class="card-progress-wrap${ratio < 0.015 ? ' empty' : ''}">
+          ${resumeLine}
+          <div class="card-progress-wrap${ratio < 0.01 ? ' empty' : ''}">
             <div class="card-progress-fill" style="--progress:${ratio.toFixed(3)}"></div>
           </div>
         </div>
@@ -1208,6 +1260,9 @@
       ico.innerHTML = wanted;
     }
     $('player-overlay').classList.toggle('pinned', !play);
+    if (state.room?.active && state.room?.videoUrl && posMs >= 5000) {
+      saveResumePos(state.room.videoUrl, posMs, durMs);
+    }
   }
 
   function setHomeTab(tab) {
@@ -1526,6 +1581,16 @@
       }
     }
 
+    if (state.pendingResumeSeek && r.statusKind === 'connected' && r.role === 'host') {
+      const pr = state.pendingResumeSeek;
+      const curKey = canonicalResumeKey(r.videoUrl || '');
+      if (Date.now() - pr.setAt > 30_000) {
+        state.pendingResumeSeek = null;
+      } else if (!curKey || curKey === pr.key) {
+        state.pendingResumeSeek = null;
+        send({ cmd: 'set_playback', posMs: pr.posMs, play: true });
+      }
+    }
     state.lastRoomClockAt = Date.now();
     updateRoomClock(r.posMs, r.durMs, r.play, r.rtt || 0);
     syncActivePlayer(r.play, r.posMs || 0);
@@ -2142,14 +2207,14 @@
     const hCard = e.target.closest('.history-card');
     if (hCard) {
       const url = hCard.dataset.historyUrl;
-      if (url && parseYouTubeId(url)) {
-        if (!state.creatingRoom) {
-          state.creatingRoom = true;
-          showToast('Создаём комнату из истории…', 'info');
-          send({ cmd: 'create_youtube_room', url });
-        }
-      } else if (url) {
-        send({ cmd: 'open_external', url });
+      const prov = hCard.dataset.historyProvider || 'web';
+      const resumeS = Math.max(0, Number(hCard.dataset.historyResume || 0));
+      if (url && !state.creatingRoom) {
+        state.creatingRoom = true;
+        state.pendingResumeSeek = resumeS >= 5 ? { key: canonicalResumeKey(url), posMs: resumeS * 1000, setAt: Date.now() } : null;
+        showToast(resumeS >= 5 ? `Продолжаем с ${fmtTime(resumeS)}…` : 'Создаём комнату из истории…', 'info');
+        if (parseYouTubeId(url)) send({ cmd: 'create_youtube_room', url });
+        else send({ cmd: 'create_provider_room', provider: prov, url });
       }
       return;
     }

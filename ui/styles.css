@@ -1793,6 +1793,17 @@ body.eco-mode .login-bokeh { display: none !important; }
   border: 1px solid hsla(0, 0%, 100%, 0.06);
 }
 .pv-stat-val { font-size: 18px; font-weight: 700; color: #fff; font-variant-numeric: tabular-nums; }
+.history-resume-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 9px; border-radius: 999px;
+  background: hsla(0, 0%, 100%, 0.14); color: #fff;
+  font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+  width: fit-content;
+}
+.history-card .card-progress-wrap { height: 4px; background: hsla(0, 0%, 100%, 0.18); border-radius: 999px; overflow: hidden; }
+.history-card .card-progress-fill { background: #fff; }
+.history-card .card-thumb-time { display: inline-flex !important; }
+.lobby-search-wrap { backdrop-filter: blur(18px); }
 .pv-stat-lbl { font-size: 11px; color: hsla(0, 0%, 100%, 0.58); margin-top: 2px; text-transform: uppercase; letter-spacing: 0.04em; }
 .pv-handle { cursor: pointer; }
 .pv-handle:hover { color: #fff; text-decoration: underline; }

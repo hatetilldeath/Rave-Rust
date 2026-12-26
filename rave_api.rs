@@ -410,7 +410,10 @@ pub fn parse_history_item(v: &Value) -> Option<HistoryItem> {
         .unwrap_or(0.0);
     let resume_s = v
         .pointer("/stats/resumePosition")
+        .or_else(|| v.pointer("/stats/position"))
         .or_else(|| v.get("resumePosition"))
+        .or_else(|| v.get("position"))
+        .or_else(|| vid.get("resumePosition"))
         .and_then(|x| x.as_f64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
         .filter(|x| x.is_finite() && *x >= 0.0)
         .unwrap_or(0.0);
@@ -427,12 +430,15 @@ pub fn parse_history_item(v: &Value) -> Option<HistoryItem> {
             None
         }
     });
+    let thumbnail = pick_thumbnail(vid).or_else(|| {
+        parse_youtube_video_id(&url).map(|yid| format!("https://i.ytimg.com/vi/{yid}/hqdefault.jpg"))
+    });
     Some(HistoryItem {
         id,
         url,
         title,
         author: non_empty_str(vid, &["author", "videoAuthor"]),
-        thumbnail: pick_thumbnail(vid),
+        thumbnail,
         provider,
         duration_s,
         resume_s,
