@@ -265,6 +265,7 @@
       </div>
 
       <div id="lobby-error" class="lobby-error hidden" role="alert"></div>
+      <div id="continue-watching-wrap" class="continue-wrap hidden"></div>
       <div id="lobby-sections" class="lobby-sections"></div>
       <div id="lobby-more-wrap" class="lobby-more-wrap hidden">
         <button id="btn-load-more" class="pill-btn">Загрузить ещё</button>
@@ -630,7 +631,7 @@
                     <div class="settings-action-row">
                       <div class="settings-action-text-wrap">
                         <span class="settings-action-text">Обновления (GitHub Releases)</span>
-                        <span id="update-status-text" class="settings-row-sub">Rave-Rust v0.62.0</span>
+                        <span id="update-status-text" class="settings-row-sub">Rave-Rust v0.63.0</span>
                       </div>
                       <div class="settings-button-group">
                         <button id="btn-check-updates" type="button" class="settings-button">Проверить</button>
@@ -639,7 +640,7 @@
                     </div>
                     <div class="settings-action-row">
                       <div class="settings-action-text-wrap">
-                        <span class="settings-action-text settings-version-row">Версия 0.62.0 · протокол Rave 1.19.1</span>
+                        <span class="settings-action-text settings-version-row">Версия 0.63.0 · протокол Rave 1.19.1</span>
                       </div>
                     </div>
                   </section>
@@ -907,6 +908,23 @@
             <div class="pv-stat-lbl">Лайков</div>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Rave-style Startup Update Modal -->
+  <div id="update-modal" class="media-lightbox hidden" role="dialog" aria-label="Доступно обновление">
+    <div class="profile-modal-card update-modal-card">
+      <div class="update-modal-head">
+        <div class="update-modal-title">Доступно обновление</div>
+        <span id="upd-modal-ver" class="update-ver-pill">v0.63.0</span>
+      </div>
+      <div id="upd-modal-notes" class="update-modal-notes">Новая версия Rave-Rust готова к установке.</div>
+      <div id="upd-modal-status" class="update-modal-status hidden"></div>
+      <div class="update-modal-actions">
+        <button id="btn-upd-skip" type="button" class="pill-btn">Пропустить</button>
+        <button id="btn-upd-later" type="button" class="pill-btn">Позже</button>
+        <button id="btn-upd-install" type="button" class="pill-btn pill-primary">Обновить сейчас</button>
       </div>
     </div>
   </div>

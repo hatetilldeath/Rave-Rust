@@ -37,6 +37,8 @@
     resumeMap: {},
     pendingResumeSeek: null,
     lastResumeSaveAt: 0,
+    historyAutoFetched: false,
+    pendingUpdate: null,
     blockedUsers: [],
     soundNotify: true,
     viewingProfileUid: null,
@@ -993,7 +995,44 @@
     </section>`;
   }
 
+  function renderContinueWatching() {
+    const wrap = $('continue-watching-wrap');
+    if (!wrap) return;
+    if (state.activeChip !== 'all' || state.filter.trim() || !state.auth?.signedIn) {
+      wrap.classList.add('hidden');
+      wrap.innerHTML = '';
+      return;
+    }
+    const items = (state.historyItems || []).map((h) => {
+      const saved = getSavedResume(h.url);
+      const resumeS = Math.max(Number(h.resume_s || 0), Number(saved?.posS || 0));
+      const durS = Math.max(Number(h.duration_s || 0), Number(saved?.durS || 0));
+      return { ...h, resumeS, durS };
+    }).filter((h) => h.url && h.resumeS >= 5).slice(0, 4);
+    if (items.length === 0) {
+      wrap.classList.add('hidden');
+      wrap.innerHTML = '';
+      return;
+    }
+    wrap.innerHTML = `<div class="continue-head"><span>Продолжить просмотр</span></div>
+      <div class="continue-grid">${items.map((h) => {
+        const yt = parseYouTubeId(h.url);
+        const thumb = safeHttpUrl(h.thumbnail) || (yt ? `https://i.ytimg.com/vi/${encodeURIComponent(yt)}/hqdefault.jpg` : null);
+        const ratio = h.durS > 0 ? Math.max(0, Math.min(1, h.resumeS / h.durS)) : 0.15;
+        return `<button type="button" class="continue-card" data-cw-url="${esc(h.url)}" data-cw-provider="${esc(h.provider || 'web')}" data-cw-resume="${Math.floor(h.resumeS)}">
+          ${thumb ? `<img class="continue-thumb" src="${esc(thumb)}" alt="" loading="lazy" />` : `<span class="continue-thumb-fallback">${PLAY_SVG_SM}</span>`}
+          <span class="continue-meta">
+            <span class="continue-title">${esc(h.title)}</span>
+            <span class="continue-sub">▶ ${fmtTime(h.resumeS)}${h.durS > 0 ? ` / ${fmtTime(h.durS)}` : ''}</span>
+            <span class="continue-bar"><span class="continue-bar-fill" style="display:block;width:${(ratio * 100).toFixed(1)}%"></span></span>
+          </span>
+        </button>`;
+      }).join('')}</div>`;
+    wrap.classList.remove('hidden');
+  }
+
   function renderLobby() {
+    renderContinueWatching();
     if (state.activeChip === 'fav') {
       send({ cmd: 'list_likes' });
     }
@@ -1754,6 +1793,10 @@
       renderAuth(evt);
       if (evt.signedIn && !wasSignedIn) {
         requestAllMeshes();
+        if (!state.historyAutoFetched) {
+          state.historyAutoFetched = true;
+          send({ cmd: 'list_history' });
+        }
         if (state.pendingMeshLink) {
           const link = state.pendingMeshLink;
           state.pendingMeshLink = null;
@@ -1822,7 +1865,7 @@
       state.historyLoading = false;
       state.historyItems = evt.items || [];
       state.historyError = evt.error || null;
-      if (state.activeChip === 'history') renderLobby();
+      if (state.activeChip === 'history' || state.activeChip === 'all') renderLobby();
     } else if (evt.type === 'blocked') {
       state.blockedUsers = evt.items || [];
       renderBlocked();
@@ -2072,11 +2115,32 @@
         openBtn.dataset.downloadUrl = evt.downloadUrl || '';
         openBtn.textContent = evt.downloadUrl ? 'Скачать и обновить' : 'Открыть';
       }
-      if (evt.status === 'available') showToast(evt.message, 'ok');
-      else if (evt.status === 'upToDate') showToast(evt.message, 'info');
+      if (evt.status === 'available') {
+        const skipped = (() => { try { return localStorage.getItem('rave_skipped_update') || ''; } catch { return ''; } })();
+        if (!evt.silent || skipped !== evt.latestTag) {
+          state.pendingUpdate = evt;
+          const m = $('update-modal');
+          if (m) {
+            $('upd-modal-ver').textContent = evt.currentVersion ? `${evt.currentVersion} → ${evt.latestTag}` : (evt.latestTag || '');
+            $('upd-modal-notes').textContent = (evt.notes || evt.message || 'Новая версия Rave-Rust готова к установке.').trim();
+            const st = $('upd-modal-status');
+            if (st) st.classList.add('hidden');
+            const inst = $('btn-upd-install');
+            if (inst) { inst.disabled = false; inst.textContent = evt.downloadUrl ? 'Обновить сейчас' : 'Открыть релиз'; }
+            m.classList.remove('hidden');
+          }
+        }
+        if (!evt.silent) showToast(evt.message, 'ok');
+      } else if (evt.status === 'upToDate' && !evt.silent) {
+        showToast(evt.message, 'info');
+      }
     } else if (evt.type === 'updateDownloaded') {
       const relBtn = $('btn-open-releases');
       if (relBtn) { relBtn.disabled = false; relBtn.textContent = 'Открыть'; }
+      const inst = $('btn-upd-install');
+      if (inst) { inst.disabled = false; inst.textContent = evt.ok ? 'Запущено' : 'Открыть релиз'; }
+      const st = $('upd-modal-status');
+      if (st) { st.textContent = evt.message || 'Готово'; st.classList.remove('hidden'); }
       showToast(evt.message || 'Готово', evt.ok ? 'ok' : 'info');
       if (!evt.ok && evt.fallbackUrl) send({ cmd: 'open_external', url: evt.fallbackUrl });
     } else if (evt.type === 'maturityUpdated') {
@@ -2696,6 +2760,10 @@
   document.addEventListener('keydown', (e) => {
     const inInput = ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName || '');
     if (e.key === 'Escape') {
+      if ($('update-modal') && !$('update-modal').classList.contains('hidden')) {
+        $('update-modal').classList.add('hidden');
+        return;
+      }
       if (!$('user-profile-modal').classList.contains('hidden')) {
         closeUserProfile();
         return;
@@ -2743,6 +2811,16 @@
     } else if (e.key === ' ' && !inInput && state.room?.active && state.room.role === 'host') {
       e.preventDefault();
       send({ cmd: 'set_playback', posMs: state.room.posMs || 0, play: !state.room.play });
+    } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !inInput && state.room?.active && state.room.role === 'host') {
+      e.preventDefault();
+      const delta = e.key === 'ArrowRight' ? 10_000 : -10_000;
+      const maxMs = state.room.durMs > 0 ? state.room.durMs : Number.MAX_SAFE_INTEGER;
+      const nextMs = Math.max(0, Math.min(maxMs, (state.room.posMs || 0) + delta));
+      send({ cmd: 'set_playback', posMs: nextMs, play: !!state.room.play });
+    } else if (e.key.toLowerCase() === 'm' && !inInput && state.room?.active) {
+      $('btn-player-mute')?.click();
+    } else if (e.key.toLowerCase() === 'f' && !inInput && state.room?.active) {
+      document.body.classList.toggle('room-fullscreen');
     }
   });
 
@@ -4186,4 +4264,43 @@
     const item = [...(e.clipboardData?.items || [])].find((i) => i.type && i.type.startsWith('image/'));
     if (item) { const f = item.getAsFile(); if (f) { e.preventDefault(); uploadDmFile(f); } }
   });
+
+  // v0.63.0: Continue Watching strip click handler
+  $('continue-watching-wrap')?.addEventListener('click', (e) => {
+    const card = e.target.closest('.continue-card');
+    if (!card || state.creatingRoom) return;
+    const url = card.dataset.cwUrl || '';
+    const prov = card.dataset.cwProvider || 'web';
+    const resumeS = Math.max(0, Number(card.dataset.cwResume || 0));
+    if (!url) return;
+    state.creatingRoom = true;
+    state.pendingResumeSeek = resumeS >= 5 ? { key: canonicalResumeKey(url), posMs: resumeS * 1000, setAt: Date.now() } : null;
+    showToast(resumeS >= 5 ? `Продолжаем с ${fmtTime(resumeS)}…` : 'Создаём комнату…', 'info');
+    if (parseYouTubeId(url)) send({ cmd: 'create_youtube_room', url });
+    else send({ cmd: 'create_provider_room', provider: prov, url });
+  });
+
+  // v0.63.0: Rave-style startup update modal (Skip / Later / Install) + auto check on launch
+  $('btn-upd-later')?.addEventListener('click', () => $('update-modal')?.classList.add('hidden'));
+  $('btn-upd-skip')?.addEventListener('click', () => {
+    const tag = state.pendingUpdate?.latestTag || '';
+    if (tag) { try { localStorage.setItem('rave_skipped_update', tag); } catch {} }
+    $('update-modal')?.classList.add('hidden');
+    showToast(`Обновление ${tag} пропущено`, 'info');
+  });
+  $('btn-upd-install')?.addEventListener('click', () => {
+    const upd = state.pendingUpdate;
+    if (!upd) return;
+    if (upd.downloadUrl) {
+      const inst = $('btn-upd-install');
+      inst.disabled = true; inst.textContent = 'Загрузка…';
+      const st = $('upd-modal-status');
+      if (st) { st.textContent = 'Скачиваем установщик…'; st.classList.remove('hidden'); }
+      send({ cmd: 'download_update', url: upd.downloadUrl });
+    } else if (upd.url) {
+      send({ cmd: 'open_external', url: upd.url });
+      $('update-modal')?.classList.add('hidden');
+    }
+  });
+  setTimeout(() => { send({ cmd: 'check_updates', silent: true }); }, 2500);
 })();

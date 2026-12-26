@@ -674,6 +674,7 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
             });
         }
         "check_updates" => {
+            let silent = msg.get("silent").and_then(|x| x.as_bool()).unwrap_or(false);
             let (tx, rx) = mpsc::channel();
             st.dm_rx.push(rx);
             thread::spawn(move || {
@@ -699,6 +700,15 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                             .and_then(|x| x.as_str())
                             .unwrap_or("")
                             .to_owned();
+                        let notes: String = parsed
+                            .as_ref()
+                            .and_then(|v| v.get("body"))
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .chars()
+                            .take(600)
+                            .collect();
                         let html_url = parsed
                             .as_ref()
                             .and_then(|v| v.get("html_url"))
@@ -724,7 +734,10 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                             (Some(latest), Some(cur)) if latest > cur => json!({
                                 "type": "updateCheck",
                                 "status": "available",
+                                "silent": silent,
+                                "currentVersion": format!("v{current}"),
                                 "latestTag": tag,
+                                "notes": notes,
                                 "url": html_url,
                                 "downloadUrl": download_url,
                                 "message": format!("Доступна новая версия {tag}"),
@@ -732,6 +745,8 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                             (Some(_), Some(_)) => json!({
                                 "type": "updateCheck",
                                 "status": "upToDate",
+                                "silent": silent,
+                                "currentVersion": format!("v{current}"),
                                 "latestTag": tag,
                                 "url": html_url,
                                 "message": format!("Установлена актуальная версия v{current}"),
@@ -739,6 +754,7 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                             _ => json!({
                                 "type": "updateCheck",
                                 "status": "error",
+                                "silent": silent,
                                 "latestTag": "",
                                 "url": releases_url,
                                 "message": "Не удалось распознать версию релиза",
@@ -748,6 +764,7 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                     Ok(resp) if resp.status == 404 => json!({
                         "type": "updateCheck",
                         "status": "private",
+                        "silent": silent,
                         "latestTag": "",
                         "url": releases_url,
                         "message": "Репозиторий приватный — откройте GitHub Releases в браузере",
@@ -755,6 +772,7 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                     Ok(resp) => json!({
                         "type": "updateCheck",
                         "status": "error",
+                        "silent": silent,
                         "latestTag": "",
                         "url": releases_url,
                         "message": format!("Ошибка GitHub API (HTTP {})", resp.status),
@@ -762,6 +780,7 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                     Err(e) => json!({
                         "type": "updateCheck",
                         "status": "error",
+                        "silent": silent,
                         "latestTag": "",
                         "url": releases_url,
                         "message": format!("Сеть недоступна: {e}"),

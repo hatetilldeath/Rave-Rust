@@ -197,18 +197,51 @@ fn non_empty_str(v: &Value, keys: &[&str]) -> Option<String> {
 }
 
 fn pick_thumbnail(mesh: &Value) -> Option<String> {
-    if let Some(s) = non_empty_str(mesh, &["videoThumbnail", "video_thumbnail"]) {
+    if let Some(s) = non_empty_str(
+        mesh,
+        &[
+            "videoThumbnail",
+            "video_thumbnail",
+            "thumbnail",
+            "thumb",
+            "poster",
+            "image",
+            "preview",
+            "thumbnailUrl",
+        ],
+    ) {
         return Some(s);
     }
-    if let Some(thumbs) = mesh.get("thumbnails").and_then(|x| x.as_object()) {
-        for key in ["maxres", "high", "medium", "standard", "default", "large", "small"] {
-            if let Some(url) = thumbs.get(key).and_then(|x| {
-                x.as_str()
-                    .or_else(|| x.get("url").and_then(|u| u.as_str()))
-            }) {
-                let t = url.trim();
-                if !t.is_empty() {
-                    return Some(t.to_owned());
+    for field in ["thumbnails", "videoThumbnails", "images"] {
+        if let Some(thumbs) = mesh.get(field).and_then(|x| x.as_object()) {
+            for key in [
+                "maxres",
+                "high",
+                "medium",
+                "standard",
+                "default",
+                "large",
+                "small",
+                "url",
+            ] {
+                if let Some(url) = thumbs.get(key).and_then(|x| {
+                    x.as_str()
+                        .or_else(|| x.get("url").and_then(|u| u.as_str()))
+                }) {
+                    let t = url.trim();
+                    if !t.is_empty() {
+                        return Some(t.to_owned());
+                    }
+                }
+            }
+        }
+        if let Some(arr) = mesh.get(field).and_then(|x| x.as_array()) {
+            for item in arr.iter().rev() {
+                let maybe = item
+                    .as_str()
+                    .or_else(|| item.get("url").and_then(|u| u.as_str()));
+                if let Some(url) = maybe.map(str::trim).filter(|s| !s.is_empty()) {
+                    return Some(url.to_owned());
                 }
             }
         }
