@@ -217,8 +217,9 @@
     state.rtcRecvPromise = null;
     state.rtcConsumers.forEach((el) => { try { el.remove(); } catch {} });
     state.rtcConsumers.clear();
+    state.rtcPendingConsumerIds = [];
   }
-  async function ensureRtcRecvTransport() {
+  async function ensureRtcRecvTransport(consumerParams) {
     if (state.rtcRecvTransportId) return state.rtcRecvTransportId;
     if (state.rtcRecvPromise) return state.rtcRecvPromise;
     state.rtcRecvPromise = (async () => {
@@ -241,7 +242,8 @@
         audio.volume = state.voiceVolume;
         audio.srcObject = new MediaStream([ev.track]);
         bin.appendChild(audio);
-        state.rtcConsumers.set(ev.track.id, audio);
+        const cid = (state.rtcPendingConsumerIds && state.rtcPendingConsumerIds.shift()) || ev.track.id;
+        state.rtcConsumers.set(String(cid), audio);
       };
       pc.addTransceiver('audio', { direction: 'recvonly' });
       const offer = await pc.createOffer({ offerToReceiveAudio: true });
@@ -250,7 +252,10 @@
         transportId: tr.id,
         dtlsParameters: extractDtlsParamsFromSdp(offer.sdp),
       });
-      await pc.setRemoteDescription({ type: 'answer', sdp: buildMediasoupAnswerSdp(tr, offer.sdp) });
+      await pc.setRemoteDescription({
+        type: 'answer',
+        sdp: buildMediasoupAnswerSdp(tr, offer.sdp, 'sendonly', consumerParams),
+      });
       return tr.id;
     })().catch((e) => {
       state.rtcRecvPromise = null;
@@ -261,7 +266,9 @@
   async function handleIncomingRtcConsumer(consumer) {
     if (!consumer || consumer.kind !== 'audio' || !consumer.id) return;
     if (!window.RTCPeerConnection || !state.room?.rtcReady) return;
-    await ensureRtcRecvTransport();
+    if (!state.rtcPendingConsumerIds) state.rtcPendingConsumerIds = [];
+    state.rtcPendingConsumerIds.push(String(consumer.id));
+    await ensureRtcRecvTransport(consumer.rtpParameters || null);
     await rtcRpc('resumeConsumer', { consumerId: consumer.id });
   }
   const ICON_PLAY = '<path d="M6.5 4.5l10 5.5-10 5.5z" fill="currentColor"/>';
@@ -974,32 +981,66 @@
     el.classList.remove('hidden');
   }
 
-  function syncYouTubeIframe(play, posMs) {
-    const iframe = $('video-stage').querySelector('iframe');
-    if (!iframe || !iframe.contentWindow) return;
+  function syncActivePlayer(play, posMs) {
+    const stage = $('video-stage');
+    const direct = stage.querySelector('#direct-video');
     const stateKey = play ? 'play' : 'pause';
-    if (state.lastYtState !== stateKey) {
-      state.lastYtState = stateKey;
-      try {
-        iframe.contentWindow.postMessage(JSON.stringify({
-          event: 'command',
-          func: play ? 'playVideo' : 'pauseVideo',
-          args: [],
-        }), 'https://www.youtube.com');
-      } catch {}
-    }
-    if (Math.abs((posMs || 0) - state.lastYtPosMs) > 6000) {
+    const stateChanged = state.lastYtState !== stateKey;
+    const seekNeeded = Math.abs((posMs || 0) - state.lastYtPosMs) > 6000;
+    const sec = Math.floor((posMs || 0) / 1000);
+
+    if (direct) {
+      if (stateChanged) {
+        state.lastYtState = stateKey;
+        if (play) direct.play().catch(() => {});
+        else direct.pause();
+      }
+      if (seekNeeded && Number.isFinite(direct.duration) && direct.duration > 0) {
+        try { direct.currentTime = Math.min(direct.duration, (posMs || 0) / 1000); } catch {}
+      }
       state.lastYtPosMs = posMs || 0;
-      try {
-        iframe.contentWindow.postMessage(JSON.stringify({
-          event: 'command',
-          func: 'seekTo',
-          args: [Math.floor((posMs || 0) / 1000), true],
-        }), 'https://www.youtube.com');
-      } catch {}
-    } else {
-      state.lastYtPosMs = posMs || 0;
+      return;
     }
+
+    const iframe = stage.querySelector('iframe');
+    if (!iframe || !iframe.contentWindow) return;
+    const src = iframe.getAttribute('src') || '';
+    const cw = iframe.contentWindow;
+
+    if (src.includes('youtube.com/embed/')) {
+      if (stateChanged) {
+        state.lastYtState = stateKey;
+        try { cw.postMessage(JSON.stringify({ event: 'command', func: play ? 'playVideo' : 'pauseVideo', args: [] }), 'https://www.youtube.com'); } catch {}
+      }
+      if (seekNeeded) {
+        try { cw.postMessage(JSON.stringify({ event: 'command', func: 'seekTo', args: [sec, true] }), 'https://www.youtube.com'); } catch {}
+      }
+    } else if (src.includes('vk.com/video_ext.php') || src.includes('vkvideo.ru/video_ext.php')) {
+      if (stateChanged) {
+        state.lastYtState = stateKey;
+        try { cw.postMessage(JSON.stringify({ type: 'vk-video-player', method: play ? 'play' : 'pause' }), '*'); } catch {}
+      }
+      if (seekNeeded) {
+        try { cw.postMessage(JSON.stringify({ type: 'vk-video-player', method: 'seek', time: sec }), '*'); } catch {}
+      }
+    } else if (src.includes('player.vimeo.com/video/')) {
+      if (stateChanged) {
+        state.lastYtState = stateKey;
+        try { cw.postMessage(JSON.stringify({ method: play ? 'play' : 'pause' }), 'https://player.vimeo.com'); } catch {}
+      }
+      if (seekNeeded) {
+        try { cw.postMessage(JSON.stringify({ method: 'setCurrentTime', value: sec }), 'https://player.vimeo.com'); } catch {}
+      }
+    } else if (src.includes('w.soundcloud.com/player/')) {
+      if (stateChanged) {
+        state.lastYtState = stateKey;
+        try { cw.postMessage(JSON.stringify({ method: play ? 'play' : 'pause' }), 'https://w.soundcloud.com'); } catch {}
+      }
+      if (seekNeeded) {
+        try { cw.postMessage(JSON.stringify({ method: 'seekTo', value: Math.max(0, posMs || 0) }), 'https://w.soundcloud.com'); } catch {}
+      }
+    }
+    state.lastYtPosMs = posMs || 0;
   }
 
   function updateRoomClock(posMs, durMs, play, rtt) {
@@ -1297,7 +1338,9 @@
         overlay.classList.add('hidden');
       } else if (parseVkVideoEmbed(safeVideoUrl)) {
         const vkSrc = parseVkVideoEmbed(safeVideoUrl);
-        stage.innerHTML = `<iframe src="${esc(vkSrc)}&autoplay=${r.play ? 1 : 0}" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>`;
+        state.lastYtState = r.play ? 'play' : 'pause';
+        state.lastYtPosMs = r.posMs || 0;
+        stage.innerHTML = `<iframe src="${esc(vkSrc)}&autoplay=${r.play ? 1 : 0}&js_api=1" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>`;
         overlay.classList.add('hidden');
       } else if (parseTwitchEmbed(safeVideoUrl)) {
         const twSrc = parseTwitchEmbed(safeVideoUrl);
@@ -1323,7 +1366,7 @@
 
     state.lastRoomClockAt = Date.now();
     updateRoomClock(r.posMs, r.durMs, r.play, r.rtt || 0);
-    syncYouTubeIframe(r.play, r.posMs || 0);
+    syncActivePlayer(r.play, r.posMs || 0);
     renderTyping(r.typing || []);
     const isHost = r.role === 'host';
     $('btn-play').disabled = !isHost || r.statusKind !== 'connected';
@@ -1471,6 +1514,11 @@
     if (evt.type === 'env') {
       document.body.classList.toggle('acrylic', !!evt.acrylic);
       document.body.classList.toggle('no-acrylic', !evt.acrylic);
+      const autoChk = $('chk-autostart');
+      if (autoChk && typeof evt.autostart === 'boolean') {
+        autoChk.checked = evt.autostart;
+        try { localStorage.setItem('rave_autostart', evt.autostart ? '1' : '0'); } catch {}
+      }
     } else if (evt.type === 'auth') {
       const wasSignedIn = !!state.auth?.signedIn;
       renderAuth(evt);
@@ -1654,9 +1702,16 @@
       handleIncomingRtcConsumer(evt.consumer).catch((err) => console.warn('RTC consumer:', err));
     } else if (evt.type === 'rtcConsumerEvent') {
       const cid = evt.data && evt.data.consumerId;
-      if (evt.method === 'consumerClosed' && cid) {
+      if (cid) {
         const el = state.rtcConsumers.get(String(cid));
-        if (el) { el.remove(); state.rtcConsumers.delete(String(cid)); }
+        if (evt.method === 'consumerClosed' && el) {
+          el.remove();
+          state.rtcConsumers.delete(String(cid));
+        } else if (evt.method === 'consumerPaused' && el) {
+          el.muted = true;
+        } else if (evt.method === 'consumerResumed' && el) {
+          el.muted = false;
+        }
       }
     } else if (evt.type === 'rtcResponse') {
       const p = state.rtcPending.get(Number(evt.reqId));
@@ -1676,10 +1731,14 @@
         const showOpen = evt.status === 'available' || evt.status === 'private';
         openBtn.classList.toggle('hidden', !showOpen);
         openBtn.dataset.url = evt.url || 'https://github.com/hatetilldeath/Rave-Rust/releases';
+        openBtn.dataset.downloadUrl = evt.downloadUrl || '';
+        openBtn.textContent = evt.downloadUrl ? 'Скачать и обновить' : 'Открыть';
       }
       if (evt.status === 'available') showToast(evt.message, 'ok');
       else if (evt.status === 'upToDate') showToast(evt.message, 'info');
     } else if (evt.type === 'updateDownloaded') {
+      const relBtn = $('btn-open-releases');
+      if (relBtn) { relBtn.disabled = false; relBtn.textContent = 'Открыть'; }
       showToast(evt.message || 'Готово', evt.ok ? 'ok' : 'info');
       if (!evt.ok && evt.fallbackUrl) send({ cmd: 'open_external', url: evt.fallbackUrl });
     } else if (evt.type === 'maturityUpdated') {
@@ -2104,11 +2163,16 @@
     }
   }, 1_000);
   setInterval(() => {
-    if (document.hidden) return;
-    if (state.auth?.signedIn && !state.room?.active && state.homeTab === 'friends' && state.friendsSubTab === 'dm' && state.activeDmThreadId) {
+    if (!state.auth?.signedIn) return;
+    if (!document.hidden && !state.room?.active && state.homeTab === 'friends' && state.friendsSubTab === 'dm' && state.activeDmThreadId) {
       send({ cmd: 'load_dm_messages', threadId: state.activeDmThreadId });
     }
   }, 6_000);
+  // Background DM thread polling (every 25s even in lobby/minimized) so unread badge & tray notifications fire.
+  setInterval(() => {
+    if (!state.auth?.signedIn) return;
+    send({ cmd: 'list_dm_threads' });
+  }, 25_000);
   setInterval(() => {
     if (state.auth?.signedIn && !state.room?.active && !document.hidden && !state.loadingMeshes && !state.loadingMore && !state.serverSearchActive && state.activeChip !== 'history' && state.activeChip !== 'fav' && state.sections.public.length <= 24) {
       requestAllMeshes(true);
@@ -2304,7 +2368,13 @@
   const relBtn = $('btn-open-releases');
   if (relBtn) {
     relBtn.addEventListener('click', () => {
-      send({ cmd: 'open_external', url: relBtn.dataset.url || 'https://github.com/hatetilldeath/Rave-Rust/releases' });
+      if (relBtn.dataset.downloadUrl) {
+        relBtn.disabled = true;
+        relBtn.textContent = 'Загрузка…';
+        send({ cmd: 'download_update', url: relBtn.dataset.downloadUrl });
+      } else {
+        send({ cmd: 'open_external', url: relBtn.dataset.url || 'https://github.com/hatetilldeath/Rave-Rust/releases' });
+      }
     });
   }
   try {
@@ -2369,11 +2439,15 @@
       encodings: ssrc ? [{ ssrc }] : [],
     };
   }
-  function buildMediasoupAnswerSdp(tr, offerSdp) {
+  function buildMediasoupAnswerSdp(tr, offerSdp, direction = 'recvonly', consumerParams = null) {
     const ice = tr.iceParameters || {};
     const dtls = tr.dtlsParameters || {};
     const fp = (dtls.fingerprints || []).find((f) => f.algorithm === 'sha-256') || (dtls.fingerprints || [])[0];
-    const pt = extractOpusRtpFromSdp(offerSdp).codecs[0].payloadType;
+    const consumerCodec = consumerParams && Array.isArray(consumerParams.codecs) ? consumerParams.codecs[0] : null;
+    const pt = (consumerCodec && consumerCodec.payloadType) || extractOpusRtpFromSdp(offerSdp).codecs[0].payloadType;
+    const consumerSsrc = consumerParams && Array.isArray(consumerParams.encodings) && consumerParams.encodings[0]
+      ? consumerParams.encodings[0].ssrc
+      : null;
     const cands = (tr.iceCandidates || []).map((c) => {
       const ip = c.ip || c.address || '127.0.0.1';
       const proto = String(c.protocol || 'udp').toLowerCase();
@@ -2389,7 +2463,7 @@
       `m=audio 7 UDP/TLS/RTP/SAVPF ${pt}`,
       'c=IN IP4 127.0.0.1',
       'a=mid:0',
-      'a=recvonly',
+      `a=${direction}`,
       'a=rtcp-mux',
       'a=ice-lite',
       `a=ice-ufrag:${ice.usernameFragment || ''}`,
@@ -2398,6 +2472,7 @@
       'a=setup:passive',
       `a=rtpmap:${pt} opus/48000/2`,
       `a=fmtp:${pt} minptime=10;useinbandfec=1`,
+      consumerSsrc ? `a=ssrc:${consumerSsrc} cname:rave-sfu` : '',
       ...cands,
       '',
     ].filter((x, idx, arr) => x !== '' || idx === arr.length - 1);

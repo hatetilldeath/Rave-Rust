@@ -170,6 +170,16 @@ fn show_tray_balloon(hwnd: HWND, title: &str, body: &str) {
     }
 }
 
+fn is_windows_autostart_enabled() -> bool {
+    use std::process::Command;
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    Command::new("reg")
+        .args(["query", key, "/v", "Rave-Rust"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
 fn set_windows_autostart(enabled: bool) -> Result<(), String> {
     use std::process::Command;
     let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
@@ -469,7 +479,11 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
             if let Some(wv) = &st.webview {
                 push_event(
                     wv,
-                    &json!({ "type": "env", "acrylic": st.acrylic_enabled }),
+                    &json!({
+                        "type": "env",
+                        "acrylic": st.acrylic_enabled,
+                        "autostart": is_windows_autostart_enabled(),
+                    }),
                 );
             }
             sync_auth(st, true);
@@ -610,12 +624,28 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                             .and_then(|x| x.as_str())
                             .unwrap_or(releases_url)
                             .to_owned();
+                        let download_url = parsed
+                            .as_ref()
+                            .and_then(|v| v.get("assets"))
+                            .and_then(|x| x.as_array())
+                            .and_then(|arr| {
+                                arr.iter().find_map(|a| {
+                                    let name = a.get("name")?.as_str()?;
+                                    if name.eq_ignore_ascii_case("Rave-Rust-Setup.exe") {
+                                        a.get("browser_download_url")?.as_str().map(ToOwned::to_owned)
+                                    } else {
+                                        None
+                                    }
+                                })
+                            })
+                            .unwrap_or_default();
                         match (parse_semver_tuple(&tag), parse_semver_tuple(current)) {
                             (Some(latest), Some(cur)) if latest > cur => json!({
                                 "type": "updateCheck",
                                 "status": "available",
                                 "latestTag": tag,
                                 "url": html_url,
+                                "downloadUrl": download_url,
                                 "message": format!("Доступна новая версия {tag}"),
                             }),
                             (Some(_), Some(_)) => json!({
