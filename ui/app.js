@@ -1410,9 +1410,13 @@
         const textHtml = c.text ? `<div class="chat-msg-text">${linkifyEscaped(c.text)}</div>` : '';
         const canReply = !!c.extId && !!c.text;
         const actionsHtml = `<div class="chat-msg-actions">
+          <button type="button" class="chat-act-btn chat-rx-btn" data-rx-msg="${esc(c.extId || c.id)}" data-rx-emoji="👍" title="Нравится">👍</button>
+          <button type="button" class="chat-act-btn chat-rx-btn" data-rx-msg="${esc(c.extId || c.id)}" data-rx-emoji="❤️" title="Люблю">❤️</button>
+          <button type="button" class="chat-act-btn chat-rx-btn" data-rx-msg="${esc(c.extId || c.id)}" data-rx-emoji="😂" title="Смешно">😂</button>
           ${canReply ? `<button type="button" class="chat-act-btn" data-reply-ext="${esc(c.extId)}" data-reply-name="${esc(c.name)}" data-reply-text="${esc(c.text)}" title="Ответить" aria-label="Ответить">${ICO_REPLY}</button>` : ''}
           ${c.text ? `<button type="button" class="chat-act-btn" data-copy-text="${esc(c.text)}" title="Копировать" aria-label="Копировать">${ICO_COPY}</button>` : ''}
         </div>`;
+        div.dataset.msgKey = String(c.extId || c.id);
         div.innerHTML = `
           ${actionsHtml}
           <div class="chat-avatar-lane">${grouped ? '' : avatarHtml(c.name, c.avatar, 'avatar-md', leaderIds.has(c.from))}</div>
@@ -1609,6 +1613,9 @@
         state.dmLastSeenByThread[key] = sig;
       }
       if (newUnread && state.soundNotify) playChime();
+      if (newUnread && document.hidden) {
+        send({ cmd: 'notify_tray', title: 'Rave-Rust', body: 'Новое личное сообщение' });
+      }
       state.dmThreads = incoming;
       if (evt.error) showToast(evt.error, 'err');
       updateDmUnreadBadge();
@@ -1672,6 +1679,9 @@
       }
       if (evt.status === 'available') showToast(evt.message, 'ok');
       else if (evt.status === 'upToDate') showToast(evt.message, 'info');
+    } else if (evt.type === 'updateDownloaded') {
+      showToast(evt.message || 'Готово', evt.ok ? 'ok' : 'info');
+      if (!evt.ok && evt.fallbackUrl) send({ cmd: 'open_external', url: evt.fallbackUrl });
     } else if (evt.type === 'maturityUpdated') {
       if (evt.ok) {
         state.hideMature = !!evt.hideMature;
@@ -2204,6 +2214,39 @@
 
   // Sound notifications + Blocklist (#3)
   const sndChk = $('chk-sound-notify');
+  // Settings left-rail section switching (#2)
+  document.querySelectorAll('.set-rail-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.stabBtn;
+      document.querySelectorAll('.set-rail-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      document.querySelectorAll('[data-stab]').forEach((sec) => {
+        sec.classList.toggle('hidden', sec.dataset.stab !== target);
+      });
+    });
+  });
+  // Windows Autostart toggle (#5)
+  const autoChk = $('chk-autostart');
+  try {
+    if (autoChk) autoChk.checked = localStorage.getItem('rave_autostart') === '1';
+  } catch {}
+  if (autoChk) {
+    autoChk.addEventListener('change', () => {
+      const on = autoChk.checked;
+      try { localStorage.setItem('rave_autostart', on ? '1' : '0'); } catch {}
+      send({ cmd: 'set_autostart', enabled: on });
+    });
+  }
+  // Always-on-Top window pin button (#4)
+  const pinBtn = $('btn-room-pin');
+  if (pinBtn) {
+    pinBtn.addEventListener('click', () => {
+      state.windowPinned = !state.windowPinned;
+      pinBtn.classList.toggle('selected', state.windowPinned);
+      pinBtn.setAttribute('aria-pressed', state.windowPinned ? 'true' : 'false');
+      send({ cmd: 'set_topmost', enabled: state.windowPinned });
+      showToast(state.windowPinned ? 'Окно закреплено поверх всех' : 'Закрепление снято', 'info');
+    });
+  }
   const ecoChk = $('chk-eco-mode');
   try {
     state.ecoMode = localStorage.getItem('rave_eco_mode') === '1';
@@ -3021,6 +3064,31 @@
   };
   $('btn-reply-cancel').addEventListener('click', () => setReplyTarget(null));
   $('room-chat-list').addEventListener('click', async (e) => {
+    const rxBtn = e.target.closest('[data-rx-msg]');
+    if (rxBtn) {
+      const msgDiv = rxBtn.closest('.chat-msg');
+      const emoji = rxBtn.dataset.rxEmoji || '👍';
+      if (msgDiv) {
+        let strip = msgDiv.querySelector('.chat-rx-strip');
+        if (!strip) {
+          strip = document.createElement('div');
+          strip.className = 'chat-rx-strip';
+          msgDiv.querySelector('.chat-msg-body')?.appendChild(strip);
+        }
+        const existing = [...strip.querySelectorAll('.chat-rx-pill')].find((p) => p.dataset.emoji === emoji);
+        if (existing) existing.remove();
+        else {
+          const pill = document.createElement('button');
+          pill.type = 'button';
+          pill.className = 'chat-rx-pill';
+          pill.dataset.emoji = emoji;
+          pill.textContent = emoji;
+          pill.addEventListener('click', () => pill.remove());
+          strip.appendChild(pill);
+        }
+      }
+      return;
+    }
     const rBtn = e.target.closest('[data-reply-ext]');
     if (rBtn) {
       setReplyTarget({

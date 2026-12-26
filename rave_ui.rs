@@ -81,6 +81,7 @@ const WM_COMMAND_MSG: u32 = 0x0111;
 const WM_LBUTTONUP_MSG: usize = 0x0202;
 const WM_LBUTTONDBLCLK_MSG: usize = 0x0203;
 const WM_RBUTTONUP_MSG: usize = 0x0205;
+const NIN_BALLOONUSERCLICK_MSG: usize = 0x0405;
 const TRAY_ICON_ID: u32 = 1;
 const TRAY_CMD_SHOW: usize = 4101;
 const TRAY_CMD_EXIT: usize = 4102;
@@ -124,6 +125,72 @@ extern "system" {
     fn DestroyMenu(hmenu: isize) -> i32;
     fn GetCursorPos(lp_point: *mut PointW) -> i32;
     fn SetForegroundWindow(hwnd: isize) -> i32;
+    fn SetWindowPos(hwnd: isize, hwnd_insert_after: isize, x: i32, y: i32, cx: i32, cy: i32, u_flags: u32) -> i32;
+}
+
+fn set_window_topmost(hwnd: HWND, topmost: bool) {
+    let insert_after: isize = if topmost { -1 } else { -2 }; // HWND_TOPMOST / HWND_NOTOPMOST
+    unsafe {
+        let _ = SetWindowPos(hwnd.0 as isize, insert_after, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010); // NOSIZE|NOMOVE|NOACTIVATE
+    }
+}
+
+fn show_tray_balloon(hwnd: HWND, title: &str, body: &str) {
+    let mut tbuf = [0u16; 64];
+    for (i, u) in title.encode_utf16().enumerate() {
+        if i + 1 < tbuf.len() {
+            tbuf[i] = u;
+        }
+    }
+    let mut bbuf = [0u16; 256];
+    for (i, u) in body.encode_utf16().enumerate() {
+        if i + 1 < bbuf.len() {
+            bbuf[i] = u;
+        }
+    }
+    let nid = NotifyIconDataW {
+        cb_size: std::mem::size_of::<NotifyIconDataW>() as u32,
+        hwnd: hwnd.0 as isize,
+        u_id: TRAY_ICON_ID,
+        u_flags: 0x10, // NIF_INFO
+        u_callback_message: 0,
+        h_icon: 0,
+        sz_tip: [0; 128],
+        dw_state: 0,
+        dw_state_mask: 0,
+        sz_info: bbuf,
+        u_timeout_or_version: 4000,
+        sz_info_title: tbuf,
+        dw_info_flags: 0x01, // NIIF_INFO
+        guid_item: [0; 16],
+        h_balloon_icon: 0,
+    };
+    unsafe {
+        let _ = Shell_NotifyIconW(0x0000_0001, &nid); // NIM_MODIFY
+    }
+}
+
+fn set_windows_autostart(enabled: bool) -> Result<(), String> {
+    use std::process::Command;
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    let status = if enabled {
+        let exe = std::env::current_exe().map_err(|e| format!("exe path: {e}"))?;
+        let quoted = format!("\"{}\"", exe.display());
+        Command::new("reg")
+            .args(["add", key, "/v", "Rave-Rust", "/t", "REG_SZ", "/d", &quoted, "/f"])
+            .status()
+            .map_err(|e| format!("reg add: {e}"))?
+    } else {
+        Command::new("reg")
+            .args(["delete", key, "/v", "Rave-Rust", "/f"])
+            .status()
+            .map_err(|e| format!("reg delete: {e}"))?
+    };
+    if status.success() || !enabled {
+        Ok(())
+    } else {
+        Err("Не удалось обновить автозапуск Windows".into())
+    }
 }
 
 fn add_tray_icon(hwnd: HWND, hicon: isize) {
@@ -460,6 +527,56 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
         },
         "set_minimize_tray" => {
             st.minimize_to_tray = msg.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
+        }
+        "set_topmost" => {
+            let on = msg.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
+            set_window_topmost(st.hwnd, on);
+        }
+        "notify_tray" => {
+            let title = msg.get("title").and_then(|x| x.as_str()).unwrap_or("Rave-Rust");
+            let body = msg.get("body").and_then(|x| x.as_str()).unwrap_or("");
+            if !body.is_empty() {
+                show_tray_balloon(st.hwnd, title, body);
+            }
+        }
+        "set_autostart" => {
+            let enabled = msg.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
+            match set_windows_autostart(enabled) {
+                Ok(()) => toast(st, if enabled { "Автозапуск с Windows включён" } else { "Автозапуск выключен" }, "ok"),
+                Err(e) => toast(st, &e, "err"),
+            }
+        }
+        "download_update" => {
+            let url = msg
+                .get("url")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            if !url.starts_with("https://github.com/hatetilldeath/Rave-Rust/") {
+                toast(st, "Недопустимая ссылка обновления", "err");
+                return;
+            }
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                use crate::rave_auth::{HttpTransport, WinHttpTransport};
+                let ua = format!("Rave-Rust/{}", env!("CARGO_PKG_VERSION"));
+                let payload = match WinHttpTransport.request("GET", &url, &[("User-Agent", ua.as_str())], &[], 30_000) {
+                    Ok(resp) if resp.status >= 200 && resp.status < 300 && resp.body.len() > 100_000 => {
+                        let dst = std::env::temp_dir().join("Rave-Rust-Setup.exe");
+                        match fs::write(&dst, &resp.body) {
+                            Ok(()) => {
+                                let _ = std::process::Command::new(&dst).spawn();
+                                json!({ "type": "updateDownloaded", "ok": true, "message": "Установщик загружен и запущен" })
+                            }
+                            Err(e) => json!({ "type": "updateDownloaded", "ok": false, "message": format!("Ошибка записи: {e}") }),
+                        }
+                    }
+                    _ => json!({ "type": "updateDownloaded", "ok": false, "message": "Откройте релиз в браузере для скачивания", "fallbackUrl": "https://github.com/hatetilldeath/Rave-Rust/releases" }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
         }
         "check_updates" => {
             let (tx, rx) = mpsc::channel();
@@ -2385,7 +2502,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
         }
         WM_TRAY_ICON => {
             let ev = lparam.0 as usize & 0xFFFF;
-            if ev == WM_LBUTTONUP_MSG || ev == WM_LBUTTONDBLCLK_MSG {
+            if ev == WM_LBUTTONUP_MSG || ev == WM_LBUTTONDBLCLK_MSG || ev == NIN_BALLOONUSERCLICK_MSG {
                 unsafe {
                     let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, SW_RESTORE);
                     let _ = SetForegroundWindow(hwnd.0 as isize);
