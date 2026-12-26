@@ -27,11 +27,37 @@ const PING_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_CHAT_LINES: usize = 24;
 const MAX_CHAT_SEEN: usize = 256;
 const MAX_BACKOFF_SECS: u64 = 25;
+const MAX_RTC_EVENTS: usize = 64;
+
+pub fn is_allowed_rtc_method(method: &str) -> bool {
+    matches!(
+        method,
+        "getRouterRtpCapabilities"
+            | "createWebRtcTransport"
+            | "connectWebRtcTransport"
+            | "produce"
+            | "closeProducer"
+            | "pauseProducer"
+            | "resumeProducer"
+            | "resumeConsumer"
+            | "pauseConsumer"
+            | "restartIce"
+    )
+}
+
+fn push_rtc_event(st: &mut SharedState, version: &AtomicU64, event: Value) {
+    if st.rtc_events.len() >= MAX_RTC_EVENTS {
+        st.rtc_events.pop_front();
+    }
+    st.rtc_events.push_back(event);
+    version.fetch_add(1, Ordering::Release);
+}
 
 enum BackendCmd {
     SetPlayback { pos: u64, play: bool },
     SendChat { text: String, reply_id: Option<String> },
     Typing(bool),
+    RtcRequest { req_id: u64, method: String, data: Value },
     Stop,
 }
 
@@ -61,6 +87,7 @@ struct SharedState {
     speed: f64,
     rtt_ms: u64,
     rtc_codec_count: usize,
+    rtc_events: VecDeque<Value>,
     last_video_url: Option<String>,
 }
 
@@ -94,6 +121,7 @@ impl SharedState {
             speed: 1.0,
             rtt_ms: 0,
             rtc_codec_count: 0,
+            rtc_events: VecDeque::new(),
             last_video_url: None,
         }
     }
@@ -396,6 +424,23 @@ impl RaveRoomBackend {
     pub fn rtc_status(&self) -> (bool, usize) {
         let count = self.shared.lock().unwrap().rtc_codec_count;
         (count > 0, count)
+    }
+
+    pub fn send_rtc_request(&self, req_id: u64, method: String, data: Value) -> Result<(), String> {
+        if !is_allowed_rtc_method(&method) {
+            return Err(format!("Метод WebRTC не разрешён: {method}"));
+        }
+        if !self.is_connected() {
+            return Err("Комната не подключена".into());
+        }
+        self.tx
+            .send(BackendCmd::RtcRequest { req_id, method, data })
+            .map_err(|_| "Канал комнаты закрыт".into())
+    }
+
+    pub fn drain_rtc_events(&self) -> Vec<Value> {
+        let mut st = self.shared.lock().unwrap();
+        st.rtc_events.drain(..).collect()
     }
 
     pub fn meta_snapshot(&self) -> (RoomView, Option<String>, Vec<String>, HashMap<u64, ChatLineMeta>) {
@@ -950,6 +995,7 @@ fn run_worker(
 
         let mut last_ping = Instant::now();
         let mut inflight_pings: HashMap<u32, Instant> = HashMap::new();
+        let mut inflight_rtc: HashMap<u32, u64> = HashMap::new();
         let mut missed_pings: u32 = 0;
         let server_changed = Arc::new(AtomicBool::new(false));
         let mut server_check_started = false;
@@ -1021,6 +1067,30 @@ fn run_worker(
                         let method = if active { "typing" } else { "typing_stop" };
                         let _ = ws.send_protoo_notify(method, json!({}));
                     }
+                    BackendCmd::RtcRequest { req_id, method, data } => {
+                        if !is_allowed_rtc_method(&method) {
+                            let mut st = shared.lock().unwrap();
+                            push_rtc_event(
+                                &mut st,
+                                &version,
+                                json!({ "type": "rtcResponse", "reqId": req_id, "ok": false, "data": null, "error": "disallowed method" }),
+                            );
+                        } else {
+                            match ws.send_protoo_request(&method, data) {
+                                Ok(protoo_id) => {
+                                    inflight_rtc.insert(protoo_id, req_id);
+                                }
+                                Err(e) => {
+                                    let mut st = shared.lock().unwrap();
+                                    push_rtc_event(
+                                        &mut st,
+                                        &version,
+                                        json!({ "type": "rtcResponse", "reqId": req_id, "ok": false, "data": null, "error": e }),
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1067,8 +1137,26 @@ fn run_worker(
 
             match ws.poll_protoo() {
                 Ok(None) => {}
-                Ok(Some(ProtooMessage::Response { id, ok, .. })) => {
-                    if let Some(sent_at) = inflight_pings.remove(&(id as u32)) {
+                Ok(Some(ProtooMessage::Response {
+                    id,
+                    ok,
+                    data,
+                    error_reason,
+                })) => {
+                    if let Some(req_id) = inflight_rtc.remove(&(id as u32)) {
+                        let mut st = shared.lock().unwrap();
+                        push_rtc_event(
+                            &mut st,
+                            &version,
+                            json!({
+                                "type": "rtcResponse",
+                                "reqId": req_id,
+                                "ok": ok,
+                                "data": data,
+                                "error": error_reason,
+                            }),
+                        );
+                    } else if let Some(sent_at) = inflight_pings.remove(&(id as u32)) {
                         if ok {
                             let rtt = sent_at.elapsed().as_millis() as u64;
                             inflight_pings.clear();
@@ -1270,5 +1358,25 @@ mod tests {
         };
         assert!(!apply_chat_event(&mut st, &ver, &recent_dup, now));
         assert_eq!(st.chat_seen.len(), MAX_CHAT_SEEN);
+    }
+
+    #[test]
+    fn rtc_allowlist_and_event_queue_cap() {
+        assert!(is_allowed_rtc_method("createWebRtcTransport"));
+        assert!(is_allowed_rtc_method("connectWebRtcTransport"));
+        assert!(is_allowed_rtc_method("produce"));
+        assert!(is_allowed_rtc_method("closeProducer"));
+        assert!(!is_allowed_rtc_method("kick"));
+        assert!(!is_allowed_rtc_method("chatMessage"));
+        assert!(!is_allowed_rtc_method(""));
+
+        let mut st = SharedState::new();
+        let ver = AtomicU64::new(0);
+        for i in 0..(MAX_RTC_EVENTS + 10) {
+            push_rtc_event(&mut st, &ver, json!({ "i": i }));
+        }
+        assert_eq!(st.rtc_events.len(), MAX_RTC_EVENTS);
+        assert_eq!(st.rtc_events.front().unwrap()["i"], 10);
+        assert_eq!(st.rtc_events.back().unwrap()["i"], MAX_RTC_EVENTS + 9);
     }
 }

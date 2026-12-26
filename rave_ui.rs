@@ -1697,6 +1697,30 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                 }
             }
         }
+        "rtc_request" => {
+            let req_id = msg.get("reqId").and_then(|x| x.as_u64()).unwrap_or(0);
+            let method = msg
+                .get("method")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_owned();
+            let data = msg.get("data").cloned().unwrap_or_else(|| json!({}));
+            if let Some(room) = &st.room {
+                if let Err(e) = room.send_rtc_request(req_id, method, data) {
+                    if let Some(wv) = &st.webview {
+                        push_event(
+                            wv,
+                            &json!({ "type": "rtcResponse", "reqId": req_id, "ok": false, "data": null, "error": e }),
+                        );
+                    }
+                }
+            } else if let Some(wv) = &st.webview {
+                push_event(
+                    wv,
+                    &json!({ "type": "rtcResponse", "reqId": req_id, "ok": false, "data": null, "error": "Нет активной комнаты" }),
+                );
+            }
+        }
         "open_external" => {
             if let Some(url) = msg.get("url").and_then(|x| x.as_str()) {
                 if url.starts_with("https://") || url.starts_with("rave://") {
@@ -2035,6 +2059,10 @@ fn sync_room(st: &mut ShellState, force: bool) {
         }
         return;
     };
+
+    for rtc_ev in room.drain_rtc_events() {
+        push_event(wv, &rtc_ev);
+    }
 
     let ver = room.version();
     if !force && ver == st.last_room_ver && st.last_room_active {

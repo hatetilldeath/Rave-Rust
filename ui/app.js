@@ -34,6 +34,10 @@
     soundNotify: true,
     viewingProfileUid: null,
     micStream: null,
+    rtcReqSeq: 0,
+    rtcPending: new Map(),
+    rtcPc: null,
+    rtcProducerId: null,
     friendsError: null,
     friendsLoading: false,
     friendsFilter: '',
@@ -1075,6 +1079,8 @@
       $('emoji-popover').classList.add('hidden');
       setReplyTarget(null);
       stopLocalMic();
+      state.rtcPending.forEach((p) => { clearTimeout(p.timer); p.reject(new Error('room left')); });
+      state.rtcPending.clear();
       $('room-invite-panel').classList.add('hidden');
       $('btn-room-invite').setAttribute('aria-expanded', 'false');
       $('create-room-popover').classList.add('hidden');
@@ -1472,6 +1478,14 @@
         state.dmMessages.push(evt.message);
         state.lastDmSig = state.dmMessages.map((m) => `${m.id}:${m.text.length}`).join('|');
         renderDmChat();
+      }
+    } else if (evt.type === 'rtcResponse') {
+      const p = state.rtcPending.get(Number(evt.reqId));
+      if (p) {
+        state.rtcPending.delete(Number(evt.reqId));
+        clearTimeout(p.timer);
+        if (evt.ok) p.resolve(evt.data);
+        else p.reject(new Error(evt.error || 'Mercury RTC error'));
       }
     } else if (evt.type === 'updateCheck') {
       const btn = $('btn-check-updates');
@@ -2028,7 +2042,94 @@
     send({ cmd: 'unblock_user', userId: Number(btn.dataset.unblockUid) });
   });
 
+  function rtcRpc(method, data = {}) {
+    return new Promise((resolve, reject) => {
+      state.rtcReqSeq += 1;
+      const reqId = state.rtcReqSeq;
+      const timer = setTimeout(() => {
+        state.rtcPending.delete(reqId);
+        reject(new Error(`Timeout: ${method}`));
+      }, 9000);
+      state.rtcPending.set(reqId, { resolve, reject, timer });
+      send({ cmd: 'rtc_request', reqId, method, data });
+    });
+  }
+  function extractDtlsParamsFromSdp(sdp) {
+    const fps = [];
+    const lines = String(sdp || '').split(/\r?\n/);
+    for (const line of lines) {
+      const m = line.match(/^a=fingerprint:(\S+)\s+(\S+)/i);
+      if (m) fps.push({ algorithm: m[1].toLowerCase(), value: m[2].toUpperCase() });
+    }
+    return { role: 'client', fingerprints: fps };
+  }
+  function extractOpusRtpFromSdp(sdp) {
+    const lines = String(sdp || '').split(/\r?\n/);
+    let pt = 111;
+    let ssrc = 0;
+    for (const line of lines) {
+      const pm = line.match(/^a=rtpmap:(\d+)\s+opus\/48000\/2/i);
+      if (pm) pt = Number(pm[1]);
+      const sm = line.match(/^a=ssrc:(\d+)\s+cname:/i);
+      if (sm && !ssrc) ssrc = Number(sm[1]);
+    }
+    return {
+      mid: '0',
+      codecs: [{
+        mimeType: 'audio/opus',
+        payloadType: pt,
+        clockRate: 48000,
+        channels: 2,
+        parameters: { minptime: 10, useinbandfec: 1 },
+        rtcpFeedback: [{ type: 'transport-cc' }],
+      }],
+      encodings: ssrc ? [{ ssrc }] : [],
+    };
+  }
+  function buildMediasoupAnswerSdp(tr, offerSdp) {
+    const ice = tr.iceParameters || {};
+    const dtls = tr.dtlsParameters || {};
+    const fp = (dtls.fingerprints || []).find((f) => f.algorithm === 'sha-256') || (dtls.fingerprints || [])[0];
+    const pt = extractOpusRtpFromSdp(offerSdp).codecs[0].payloadType;
+    const cands = (tr.iceCandidates || []).map((c) => {
+      const ip = c.ip || c.address || '127.0.0.1';
+      const proto = String(c.protocol || 'udp').toLowerCase();
+      return `a=candidate:${c.foundation || '1'} 1 ${proto} ${c.priority || 2122260223} ${ip} ${c.port || 0} typ ${c.type || 'host'}`;
+    });
+    const out = [
+      'v=0',
+      'o=mediasoup 0 0 IN IP4 0.0.0.0',
+      's=-',
+      't=0 0',
+      'a=group:BUNDLE 0',
+      'a=msid-semantic: WMS *',
+      `m=audio 7 UDP/TLS/RTP/SAVPF ${pt}`,
+      'c=IN IP4 127.0.0.1',
+      'a=mid:0',
+      'a=recvonly',
+      'a=rtcp-mux',
+      'a=ice-lite',
+      `a=ice-ufrag:${ice.usernameFragment || ''}`,
+      `a=ice-pwd:${ice.password || ''}`,
+      fp ? `a=fingerprint:${fp.algorithm} ${fp.value}` : '',
+      'a=setup:passive',
+      `a=rtpmap:${pt} opus/48000/2`,
+      `a=fmtp:${pt} minptime=10;useinbandfec=1`,
+      ...cands,
+      '',
+    ].filter((x, idx, arr) => x !== '' || idx === arr.length - 1);
+    return out.join('\r\n');
+  }
   function stopLocalMic() {
+    if (state.rtcProducerId && state.room?.active) {
+      const pid = state.rtcProducerId;
+      state.rtcProducerId = null;
+      rtcRpc('closeProducer', { producerId: pid }).catch(() => {});
+    }
+    if (state.rtcPc) {
+      try { state.rtcPc.close(); } catch {}
+      state.rtcPc = null;
+    }
     if (state.micRaf) {
       cancelAnimationFrame(state.micRaf);
       state.micRaf = 0;
@@ -2102,6 +2203,40 @@
       btn.setAttribute('aria-pressed', 'true');
       startMicMeter(stream, btn);
       const opus = hasWebRtcOpus() ? 'Opus ✓' : 'без Opus';
+      if (state.room?.rtcReady && window.RTCPeerConnection) {
+        try {
+          const tr = await rtcRpc('createWebRtcTransport', {
+            forceTcp: false,
+            producing: true,
+            consuming: false,
+            sctpCapabilities: { numStreams: { OS: 1024, MIS: 1024 } },
+          });
+          if (!tr || !tr.id) throw new Error('Пустой ответ transport');
+          const pc = new RTCPeerConnection({ iceServers: [] });
+          state.rtcPc = pc;
+          const track = stream.getAudioTracks()[0];
+          if (track) pc.addTrack(track, stream);
+          const offer = await pc.createOffer({ offerToReceiveAudio: false });
+          await pc.setLocalDescription(offer);
+          const dtlsParams = extractDtlsParamsFromSdp(offer.sdp);
+          await rtcRpc('connectWebRtcTransport', { transportId: tr.id, dtlsParameters: dtlsParams });
+          const ansSdp = buildMediasoupAnswerSdp(tr, offer.sdp);
+          await pc.setRemoteDescription({ type: 'answer', sdp: ansSdp });
+          const prod = await rtcRpc('produce', {
+            transportId: tr.id,
+            kind: 'audio',
+            rtpParameters: extractOpusRtpFromSdp(offer.sdp),
+          });
+          if (prod && prod.id) state.rtcProducerId = prod.id;
+          showToast(`Голос подключён к Mercury SFU (${opus})`, 'ok');
+          return;
+        } catch (err) {
+          console.warn('Mercury WebRTC bridge fallback:', err);
+          if (state.rtcPc) { try { state.rtcPc.close(); } catch {} state.rtcPc = null; }
+          showToast(`Микрофон локально активен (${opus} · SFU: ${err.message || 'ошибка'})`, 'info');
+          return;
+        }
+      }
       const sfuHint = state.room?.rtcReady
         ? `SFU готов (${Number(state.room.rtcCodecCount || 0)} кодеков), ${opus}`
         : `локальный WebRTC, ${opus}`;
