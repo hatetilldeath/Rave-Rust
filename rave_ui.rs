@@ -407,6 +407,41 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
             }
             sync_auth(st, true);
             sync_room(st, true);
+            // Sync real Rave profile avatar/display fields (replaces initial Google OAuth photo).
+            if let Some(session) = st.auth.snapshot().session {
+                if let Some(my_uid) = session.user_id {
+                    let auth_client = st.auth.client();
+                    let (tx, rx) = mpsc::channel();
+                    st.dm_rx.push(rx);
+                    thread::spawn(move || {
+                        if let Ok(profile) = RaveApi::new(auth_client).get_profile(&session, my_uid) {
+                            let avatar = crate::rave_api::pick_avatar(&profile).unwrap_or_default();
+                            let name = profile
+                                .get("displayName")
+                                .or_else(|| profile.get("name"))
+                                .and_then(|x| x.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("")
+                                .to_owned();
+                            let handle = profile
+                                .get("handle")
+                                .and_then(|x| x.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("")
+                                .to_owned();
+                            let payload = json!({
+                                "type": "selfProfileSynced",
+                                "avatar": avatar,
+                                "name": name,
+                                "handle": handle,
+                            });
+                            let _ = tx.send(DmEventResult { payload });
+                        }
+                    });
+                }
+            }
             if let Some(link) = st.pending_mesh_link.take() {
                 if let Some(wv) = &st.webview {
                     push_event(wv, &json!({ "type": "openMeshLink", "link": link }));
@@ -1889,6 +1924,29 @@ fn sync_dm_events(st: &mut ShellState) {
         Err(TryRecvError::Disconnected) => false,
     });
     for payload in ready {
+        if payload.get("type").and_then(|x| x.as_str()) == Some("selfProfileSynced") {
+            let av = payload.get("avatar").and_then(|x| x.as_str()).unwrap_or("").trim();
+            let nm = payload.get("name").and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty());
+            let hd = payload.get("handle").and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty());
+            let mut changed = false;
+            if !av.is_empty() && st.auth.snapshot().session.as_ref().and_then(|s| s.avatar.as_deref()) != Some(av) {
+                st.auth.apply_avatar_update(av);
+                changed = true;
+            }
+            if nm.is_some() || hd.is_some() {
+                let cur = st.auth.snapshot().session;
+                let cur_name = cur.as_ref().map(|s| s.name.as_str());
+                let cur_handle = cur.as_ref().and_then(|s| s.handle.as_deref());
+                if (nm.is_some() && nm != cur_name) || (hd.is_some() && hd != cur_handle) {
+                    st.auth.apply_profile_update(nm, hd);
+                    changed = true;
+                }
+            }
+            if changed {
+                sync_auth(st, true);
+            }
+            continue;
+        }
         if payload.get("type").and_then(|x| x.as_str()) == Some("avatarUpdated") {
             if payload.get("ok").and_then(|x| x.as_bool()) == Some(true) {
                 if let Some(url) = payload.get("url").and_then(|x| x.as_str()) {

@@ -1150,6 +1150,29 @@ fn apply_login_fields(session: &mut RaveSession, v: &serde_json::Value) {
     if let Some(verified) = root.get("isAgeVerified").and_then(|x| x.as_bool()) {
         session.is_age_verified = verified;
     }
+    if let Some(av) = root
+        .get("displayAvatar")
+        .or_else(|| root.get("display_avatar"))
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        session.avatar = Some(av.to_owned());
+    } else if let Some(avs) = root.get("avatars").and_then(|x| x.as_object()) {
+        for key in ["large", "medium", "small", "original", "default"] {
+            if let Some(url) = avs.get(key).and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                session.avatar = Some(url.to_owned());
+                break;
+            }
+        }
+    } else if let Some(av) = root
+        .get("avatar")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        session.avatar = Some(av.to_owned());
+    }
 }
 
 fn summarize_error_body(text: &str) -> String {

@@ -170,12 +170,12 @@ fn pick_thumbnail(mesh: &Value) -> Option<String> {
     None
 }
 
-fn pick_avatar(u: &Value) -> Option<String> {
-    if let Some(s) = non_empty_str(u, &["avatar"]) {
+pub fn pick_avatar(u: &Value) -> Option<String> {
+    if let Some(s) = non_empty_str(u, &["displayAvatar", "display_avatar"]) {
         return Some(s);
     }
     if let Some(av) = u.get("avatars").and_then(|x| x.as_object()) {
-        for key in ["medium", "small", "large", "original", "default"] {
+        for key in ["large", "medium", "small", "original", "default"] {
             if let Some(url) = av.get(key).and_then(|x| x.as_str()) {
                 let t = url.trim();
                 if !t.is_empty() {
@@ -183,6 +183,9 @@ fn pick_avatar(u: &Value) -> Option<String> {
                 }
             }
         }
+    }
+    if let Some(s) = non_empty_str(u, &["avatar", "photo", "picture"]) {
+        return Some(s);
     }
     None
 }
@@ -1951,5 +1954,35 @@ mod tests {
         assert_eq!(item.provider.as_deref(), Some("youtube"));
         assert!((item.duration_s - 612.0).abs() < 1e-6);
         assert!((item.resume_s - 95.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pick_avatar_prefers_rave_display_avatar_over_oauth_avatar() {
+        let with_display = serde_json::json!({
+            "avatar": "https://lh3.googleusercontent.com/google.jpg",
+            "displayAvatar": "https://cdn.rave.io/rave-avatar.jpg",
+            "avatars": { "large": "https://cdn.rave.io/large.jpg" }
+        });
+        assert_eq!(
+            pick_avatar(&with_display).as_deref(),
+            Some("https://cdn.rave.io/rave-avatar.jpg")
+        );
+
+        let with_avatars_map = serde_json::json!({
+            "avatar": "https://lh3.googleusercontent.com/google.jpg",
+            "avatars": { "large": "https://cdn.rave.io/large.jpg", "small": "https://cdn.rave.io/s.jpg" }
+        });
+        assert_eq!(
+            pick_avatar(&with_avatars_map).as_deref(),
+            Some("https://cdn.rave.io/large.jpg")
+        );
+
+        let fallback_only = serde_json::json!({
+            "avatar": "https://lh3.googleusercontent.com/google.jpg"
+        });
+        assert_eq!(
+            pick_avatar(&fallback_only).as_deref(),
+            Some("https://lh3.googleusercontent.com/google.jpg")
+        );
     }
 }

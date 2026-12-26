@@ -2905,8 +2905,6 @@
       $('btn-profile').setAttribute('aria-expanded', 'false');
     }
   });
-  $('btn-pop-verify').addEventListener('click', () => send({ cmd: 'auth_check' }));
-  $('btn-set-verify').addEventListener('click', () => send({ cmd: 'auth_check' }));
   $('btn-pop-logout').addEventListener('click', () => {
     $('popover-profile').classList.add('hidden');
     send({ cmd: 'auth_logout' });
