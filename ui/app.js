@@ -38,6 +38,13 @@
     rtcPending: new Map(),
     rtcPc: null,
     rtcProducerId: null,
+    rtcRecvPc: null,
+    rtcRecvTransportId: null,
+    rtcRecvPromise: null,
+    rtcConsumers: new Map(),
+    voiceVolume: 1,
+    ecoMode: false,
+    favorites: [],
     friendsError: null,
     friendsLoading: false,
     friendsFilter: '',
@@ -106,6 +113,157 @@
   const ICO_REPLY = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6L4 10l4 4"/><path d="M4.5 10H12a4 4 0 0 1 4 4v1"/></svg>';
   const ICO_COPY = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7.5" y="7.5" width="9" height="9" rx="1.8"/><path d="M4.5 12.5H4a1.5 1.5 0 0 1-1.5-1.5V4A1.5 1.5 0 0 1 4 2.5h7A1.5 1.5 0 0 1 12.5 4v.5"/></svg>';
   const ICO_BAN = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10" cy="10" r="6.8"/><path d="M5.2 14.8l9.6-9.6"/></svg>';
+  const ICO_STAR = '<svg viewBox="0 0 20 20" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><path d="M10 2.6l2.25 4.56 5.03.73-3.64 3.55.86 5.01L10 14.08l-4.5 2.37.86-5.01-3.64-3.55 5.03-.73L10 2.6z"/></svg>';
+
+  function loadFavorites() {
+    try {
+      const arr = JSON.parse(localStorage.getItem('rave_favorites_v1') || '[]');
+      return Array.isArray(arr) ? arr.slice(0, 100) : [];
+    } catch { return []; }
+  }
+  function saveFavorites() {
+    try { localStorage.setItem('rave_favorites_v1', JSON.stringify(state.favorites.slice(0, 100))); } catch {}
+  }
+  state.favorites = loadFavorites();
+  function favKeyForMesh(m) {
+    return String(m.video_url || m.url || m.id || '');
+  }
+  function favEntryFromMesh(m) {
+    return {
+      key: favKeyForMesh(m),
+      meshId: m.id || '',
+      url: m.video_url || m.url || '',
+      title: m.video_title || 'Комната Rave',
+      author: m.video_author || '',
+      provider: m.video_provider || '',
+      thumbnail: m.video_thumbnail || '',
+      duration_s: Number(m.video_duration_s || 0),
+    };
+  }
+  function isFavKey(key) {
+    return !!key && state.favorites.some((x) => x.key === key);
+  }
+  function toggleFavorite(entry) {
+    if (!entry || !entry.key) return;
+    const idx = state.favorites.findIndex((x) => x.key === entry.key);
+    if (idx >= 0) {
+      state.favorites.splice(idx, 1);
+      showToast('Убрано из избранного', 'info');
+    } else {
+      state.favorites.unshift(entry);
+      if (state.favorites.length > 100) state.favorites.length = 100;
+      showToast('Добавлено в избранное', 'ok');
+    }
+    saveFavorites();
+    renderLobby();
+  }
+  function renderFavoritesLobby() {
+    const errEl = $('lobby-error');
+    const sectionsEl = $('lobby-sections');
+    const emptyEl = $('lobby-empty');
+    $('lobby-loading-footer').classList.add('hidden');
+    $('lobby-more-wrap').classList.add('hidden');
+    errEl.classList.add('hidden');
+    const q = state.filter.trim().toLowerCase();
+    const items = state.favorites.filter((h) => !q
+      || (h.title || '').toLowerCase().includes(q)
+      || (h.author || '').toLowerCase().includes(q)
+      || (h.provider || '').toLowerCase().includes(q));
+    if (items.length === 0) {
+      sectionsEl.innerHTML = '';
+      emptyEl.textContent = 'Избранное пусто — нажмите ★ на любой карточке';
+      emptyEl.classList.remove('hidden');
+      return;
+    }
+    emptyEl.classList.add('hidden');
+    const cards = items.map((h) => {
+      const safeThumb = safeHttpUrl(h.thumbnail);
+      const thumbHtml = safeThumb
+        ? `<img class="card-thumb" src="${esc(safeThumb)}" alt="" loading="lazy" decoding="async" />`
+        : `<div class="card-thumb-fallback">${PLAY_SVG_SM}</div>`;
+      const rawA = (h.author || '').trim();
+      const sub = [rawA && !/^-?\d{5,}$/.test(rawA) ? rawA : '', h.provider ? h.provider.toUpperCase() : ''].filter(Boolean).join(' · ') || 'Закладка';
+      const actionHint = (h.meshId && state.meshMap.has(h.meshId))
+        ? 'Активная комната — войти'
+        : (parseYouTubeId(h.url) ? 'Создать комнату' : 'Открыть в браузере');
+      return `<div class="room-card fav-card" role="button" tabindex="0" data-fav-url="${esc(h.url)}" data-fav-mesh-id="${esc(h.meshId || '')}">
+        <div class="card-left">
+          ${thumbHtml}
+          <button type="button" class="history-del-btn" data-del-fav-key="${esc(h.key)}" title="Убрать из избранного" aria-label="Убрать из избранного">${ICO_CLOSE}</button>
+          ${providerBadgeHtml(h.provider, false)}
+          <div class="card-join-cue" aria-hidden="true">${PLAY_SVG_SM}</div>
+        </div>
+        <div class="card-right">
+          <div class="card-title-box">
+            <div class="card-title">${esc(h.title)}</div>
+            <div class="card-meta-line">${esc(sub)}</div>
+          </div>
+          <div class="card-meta-line">${actionHint}</div>
+        </div>
+      </div>`;
+    }).join('');
+    sectionsEl.innerHTML = `<section data-section="favorites">
+      <div class="lobby-section-header"><span>Избранное</span><span class="section-count">${items.length}</span></div>
+      <div class="lobby-grid">${cards}</div>
+    </section>`;
+  }
+
+  function stopRtcRecv() {
+    if (state.rtcRecvPc) {
+      try { state.rtcRecvPc.close(); } catch {}
+      state.rtcRecvPc = null;
+    }
+    state.rtcRecvTransportId = null;
+    state.rtcRecvPromise = null;
+    state.rtcConsumers.forEach((el) => { try { el.remove(); } catch {} });
+    state.rtcConsumers.clear();
+  }
+  async function ensureRtcRecvTransport() {
+    if (state.rtcRecvTransportId) return state.rtcRecvTransportId;
+    if (state.rtcRecvPromise) return state.rtcRecvPromise;
+    state.rtcRecvPromise = (async () => {
+      const tr = await rtcRpc('createWebRtcTransport', {
+        forceTcp: false,
+        producing: false,
+        consuming: true,
+        sctpCapabilities: { numStreams: { OS: 1024, MIS: 1024 } },
+      });
+      if (!tr || !tr.id) throw new Error('Пустой recv transport');
+      state.rtcRecvTransportId = tr.id;
+      const pc = new RTCPeerConnection({ iceServers: [] });
+      state.rtcRecvPc = pc;
+      pc.ontrack = (ev) => {
+        if (!ev.track || ev.track.kind !== 'audio') return;
+        const bin = $('rtc-audio-bin');
+        if (!bin) return;
+        const audio = document.createElement('audio');
+        audio.autoplay = true;
+        audio.volume = state.voiceVolume;
+        audio.srcObject = new MediaStream([ev.track]);
+        bin.appendChild(audio);
+        state.rtcConsumers.set(ev.track.id, audio);
+      };
+      pc.addTransceiver('audio', { direction: 'recvonly' });
+      const offer = await pc.createOffer({ offerToReceiveAudio: true });
+      await pc.setLocalDescription(offer);
+      await rtcRpc('connectWebRtcTransport', {
+        transportId: tr.id,
+        dtlsParameters: extractDtlsParamsFromSdp(offer.sdp),
+      });
+      await pc.setRemoteDescription({ type: 'answer', sdp: buildMediasoupAnswerSdp(tr, offer.sdp) });
+      return tr.id;
+    })().catch((e) => {
+      state.rtcRecvPromise = null;
+      throw e;
+    });
+    return state.rtcRecvPromise;
+  }
+  async function handleIncomingRtcConsumer(consumer) {
+    if (!consumer || consumer.kind !== 'audio' || !consumer.id) return;
+    if (!window.RTCPeerConnection || !state.room?.rtcReady) return;
+    await ensureRtcRecvTransport();
+    await rtcRpc('resumeConsumer', { consumerId: consumer.id });
+  }
   const ICON_PLAY = '<path d="M6.5 4.5l10 5.5-10 5.5z" fill="currentColor"/>';
   const ICON_PAUSE = '<rect x="5.5" y="4.5" width="3.5" height="11" rx="1" fill="currentColor"/><rect x="11" y="4.5" width="3.5" height="11" rx="1" fill="currentColor"/>';
   const PLAY_SVG_SM = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.5l8 4.5-8 4.5z" fill="currentColor"/></svg>';
@@ -563,6 +721,7 @@
       <div class="room-card" role="button" tabindex="0" data-id="${esc(m.id)}">
         <div class="card-left">
           ${thumbHtml}
+          <button type="button" class="fav-btn${isFavKey(favKeyForMesh(m)) ? ' saved' : ''}" data-fav-json="${esc(JSON.stringify(favEntryFromMesh(m)))}" title="${isFavKey(favKeyForMesh(m)) ? 'Убрать из избранного' : 'В избранное'}" aria-label="Избранное">${ICO_STAR}</button>
           ${provHtml}
           ${timePill}
           <div class="card-join-cue" aria-hidden="true">${PLAY_SVG_SM}</div>
@@ -655,6 +814,10 @@
   function renderLobby() {
     if (state.activeChip === 'history') {
       renderHistoryLobby();
+      return;
+    }
+    if (state.activeChip === 'fav') {
+      renderFavoritesLobby();
       return;
     }
     const errEl = $('lobby-error');
@@ -1079,6 +1242,7 @@
       $('emoji-popover').classList.add('hidden');
       setReplyTarget(null);
       stopLocalMic();
+      stopRtcRecv();
       state.rtcPending.forEach((p) => { clearTimeout(p.timer); p.reject(new Error('room left')); });
       state.rtcPending.clear();
       $('room-invite-panel').classList.add('hidden');
@@ -1351,7 +1515,7 @@
 
       // Flicker-free incremental append when Load More returns new public rooms
       const pubGrid = $('lobby-sections').querySelector('section[data-section="public"] .lobby-grid');
-      if (evt.append && state.activeChip !== 'history' && pubGrid) {
+      if (evt.append && state.activeChip !== 'history' && state.activeChip !== 'fav' && pubGrid) {
         const q = state.filter.trim().toLowerCase();
         const filteredNew = appendedPublic.filter((m) => matchFilter(m, q));
         if (filteredNew.length > 0) {
@@ -1479,6 +1643,14 @@
         state.lastDmSig = state.dmMessages.map((m) => `${m.id}:${m.text.length}`).join('|');
         renderDmChat();
       }
+    } else if (evt.type === 'rtcConsumer') {
+      handleIncomingRtcConsumer(evt.consumer).catch((err) => console.warn('RTC consumer:', err));
+    } else if (evt.type === 'rtcConsumerEvent') {
+      const cid = evt.data && evt.data.consumerId;
+      if (evt.method === 'consumerClosed' && cid) {
+        const el = state.rtcConsumers.get(String(cid));
+        if (el) { el.remove(); state.rtcConsumers.delete(String(cid)); }
+      }
     } else if (evt.type === 'rtcResponse') {
       const p = state.rtcPending.get(Number(evt.reqId));
       if (p) {
@@ -1558,6 +1730,38 @@
       else state.collapsedSections.add(key);
       saveCollapsedSections();
       renderLobby();
+      return;
+    }
+    const favBtn = e.target.closest('[data-fav-json]');
+    if (favBtn) {
+      e.stopPropagation();
+      try { toggleFavorite(JSON.parse(favBtn.dataset.favJson)); } catch {}
+      return;
+    }
+    const delFav = e.target.closest('[data-del-fav-key]');
+    if (delFav) {
+      e.stopPropagation();
+      state.favorites = state.favorites.filter((x) => x.key !== delFav.dataset.delFavKey);
+      saveFavorites();
+      renderLobby();
+      showToast('Удалено из избранного', 'info');
+      return;
+    }
+    const favCard = e.target.closest('.fav-card');
+    if (favCard) {
+      const url = favCard.dataset.favUrl || '';
+      const mid = favCard.dataset.favMeshId || '';
+      if (mid && state.meshMap.has(mid)) {
+        send({ cmd: 'join_mesh', id: mid, meta: state.meshMap.get(mid) });
+      } else if (url && parseYouTubeId(url)) {
+        if (!state.creatingRoom) {
+          state.creatingRoom = true;
+          showToast('Создаём комнату из избранного…', 'info');
+          send({ cmd: 'create_youtube_room', url });
+        }
+      } else if (url) {
+        send({ cmd: 'open_external', url });
+      }
       return;
     }
     const clearH = e.target.closest('#btn-clear-history');
@@ -1647,7 +1851,7 @@
     hideTooltip();
     const sc = $('stage-lobby');
     $('btn-scroll-top').classList.toggle('hidden', sc.scrollTop < 420);
-    if (state.activeChip === 'history' || !state.publicCursor || state.loadingMore || state.loadingMeshes || state.filter.trim()) return;
+    if (state.activeChip === 'history' || state.activeChip === 'fav' || !state.publicCursor || state.loadingMore || state.loadingMeshes || state.filter.trim()) return;
     if (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 260) {
       state.loadingMore = true;
       state.meshReqId += 1;
@@ -1874,7 +2078,7 @@
       updateRoomClock(state.room.posMs, state.room.durMs, true, state.room.rtt || 0);
       return;
     }
-    if (!state.auth?.signedIn || state.room?.active || state.homeTab !== 'rooms' || state.activeChip === 'history' || state.loadedAt === 0) return;
+    if (!state.auth?.signedIn || state.room?.active || state.ecoMode || state.homeTab !== 'rooms' || state.activeChip === 'history' || state.activeChip === 'fav' || state.loadedAt === 0) return;
     const elapsed = (Date.now() - state.loadedAt) / 1000;
     const vh = window.innerHeight || 800;
     const cards = sectionsRoot.getElementsByClassName('room-card');
@@ -1896,7 +2100,7 @@
     }
   }, 6_000);
   setInterval(() => {
-    if (state.auth?.signedIn && !state.room?.active && !document.hidden && !state.loadingMeshes && !state.loadingMore && !state.serverSearchActive && state.activeChip !== 'history' && state.sections.public.length <= 24) {
+    if (state.auth?.signedIn && !state.room?.active && !document.hidden && !state.loadingMeshes && !state.loadingMore && !state.serverSearchActive && state.activeChip !== 'history' && state.activeChip !== 'fav' && state.sections.public.length <= 24) {
       requestAllMeshes(true);
     }
   }, 45_000);
@@ -2000,6 +2204,37 @@
 
   // Sound notifications + Blocklist (#3)
   const sndChk = $('chk-sound-notify');
+  const ecoChk = $('chk-eco-mode');
+  try {
+    state.ecoMode = localStorage.getItem('rave_eco_mode') === '1';
+    if (ecoChk) ecoChk.checked = state.ecoMode;
+    document.body.classList.toggle('eco-mode', state.ecoMode);
+  } catch {}
+  if (ecoChk) {
+    ecoChk.addEventListener('change', () => {
+      state.ecoMode = ecoChk.checked;
+      document.body.classList.toggle('eco-mode', state.ecoMode);
+      try { localStorage.setItem('rave_eco_mode', state.ecoMode ? '1' : '0'); } catch {}
+    });
+  }
+  const vVol = $('rng-voice-vol');
+  const vLbl = $('voice-vol-label');
+  try {
+    const savedVol = Number(localStorage.getItem('rave_voice_vol') ?? '100');
+    const clamped = Number.isFinite(savedVol) ? Math.max(0, Math.min(100, savedVol)) : 100;
+    state.voiceVolume = clamped / 100;
+    if (vVol) vVol.value = String(clamped);
+    if (vLbl) vLbl.textContent = `${clamped}%`;
+  } catch {}
+  if (vVol) {
+    vVol.addEventListener('input', () => {
+      const pct = Math.max(0, Math.min(100, Number(vVol.value) || 0));
+      state.voiceVolume = pct / 100;
+      if (vLbl) vLbl.textContent = `${pct}%`;
+      state.rtcConsumers.forEach((el) => { el.volume = state.voiceVolume; });
+      try { localStorage.setItem('rave_voice_vol', String(pct)); } catch {}
+    });
+  }
   const trayChk = $('chk-minimize-tray');
   try {
     const savedTray = localStorage.getItem('rave_minimize_tray') === '1';

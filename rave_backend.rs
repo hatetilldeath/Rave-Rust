@@ -664,6 +664,15 @@ fn handle_notification(
             }
             NotifAction::Continue
         }
+        "consumerClosed" | "consumerPaused" | "consumerResumed" => {
+            let mut st = shared.lock().unwrap();
+            push_rtc_event(
+                &mut st,
+                version,
+                json!({ "type": "rtcConsumerEvent", "method": method, "data": data }),
+            );
+            NotifAction::Continue
+        }
         "kicked" => NotifAction::Stop("Вы были удалены из комнаты Rave.".into()),
         "disconnected" => {
             let reason = data
@@ -1166,8 +1175,18 @@ fn run_worker(
                         }
                     }
                 }
-                Ok(Some(ProtooMessage::Request { id, .. })) => {
-                    let _ = ws.reject_server_request(id, 501, "Not supported in Rave-Rust");
+                Ok(Some(ProtooMessage::Request { id, method, data })) => {
+                    if method == "newConsumer" {
+                        let _ = ws.accept_server_request(id, json!({}));
+                        let mut st = shared.lock().unwrap();
+                        push_rtc_event(
+                            &mut st,
+                            &version,
+                            json!({ "type": "rtcConsumer", "consumer": data }),
+                        );
+                    } else {
+                        let _ = ws.reject_server_request(id, 501, "Not supported in Rave-Rust");
+                    }
                 }
                 Ok(Some(ProtooMessage::Notification { method, data })) => {
                     match handle_notification(

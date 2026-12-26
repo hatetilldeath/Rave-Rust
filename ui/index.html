@@ -203,6 +203,7 @@
         <button type="button" class="chip" data-chip="soundcloud" aria-selected="false">SoundCloud</button>
         <button type="button" class="chip" data-chip="live" aria-selected="false">LIVE</button>
         <button type="button" class="chip" data-chip="history" aria-selected="false">История</button>
+        <button type="button" class="chip" data-chip="fav" aria-selected="false">Избранное</button>
         <div class="chip-spacer"></div>
         <select id="lobby-sort" class="lobby-sort" aria-label="Сортировка комнат">
           <option value="default">По умолчанию</option>
@@ -404,6 +405,23 @@
           </label>
           <label class="settings-row">
             <div class="settings-row-meta">
+              <span class="settings-row-label">Экономный режим (меньше RAM)</span>
+              <span class="settings-row-sub">Отключает фоновое размытие, blur-слои и лишние анимации</span>
+            </div>
+            <span class="switch">
+              <input id="chk-eco-mode" type="checkbox" />
+              <span class="switch-track"></span>
+            </span>
+          </label>
+          <div class="settings-row">
+            <div class="settings-row-meta">
+              <span class="settings-row-label">Громкость голоса в комнате</span>
+              <span id="voice-vol-label" class="settings-row-sub">100%</span>
+            </div>
+            <input id="rng-voice-vol" type="range" min="0" max="100" value="100" class="voice-vol-slider" aria-label="Громкость голоса участников" />
+          </div>
+          <label class="settings-row">
+            <div class="settings-row-meta">
               <span class="settings-row-label">Сворачивать в трей</span>
               <span class="settings-row-sub">Прятать окно в системный трей Windows при сворачивании</span>
             </div>
@@ -428,7 +446,8 @@
           </div>
         </section>
 
-        <div class="settings-footer">Rave-Rust v0.39.0 · нативный протокол Rave 1.19.1</div>
+          <div id="rtc-audio-bin" class="hidden" aria-hidden="true"></div>
+  <div class="settings-footer">Rave-Rust v0.40.0 · нативный протокол Rave 1.19.1</div>
       </div>
     </main>
 

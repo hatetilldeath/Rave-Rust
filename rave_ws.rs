@@ -368,6 +368,16 @@ impl MercurySocket {
         self.send_text(&msg.to_string())
     }
 
+    pub fn accept_server_request(&mut self, id: u64, data: Value) -> Result<(), String> {
+        let msg = json!({
+            "response": true,
+            "id": id,
+            "ok": true,
+            "data": data,
+        });
+        self.send_text(&msg.to_string())
+    }
+
     pub fn reject_server_request(&mut self, id: u64, code: u16, reason: &str) -> Result<(), String> {
         let msg = json!({
             "response": true,
@@ -448,8 +458,8 @@ pub enum ProtooMessage {
     },
     Request {
         id: u64,
-        #[allow(dead_code)]
         method: String,
+        data: Value,
     },
 }
 
@@ -478,7 +488,8 @@ pub fn parse_protoo_message(text: &str) -> Option<ProtooMessage> {
     if v.get("request").and_then(|x| x.as_bool()) == Some(true) {
         let id = v.get("id").and_then(|x| x.as_u64())?;
         let method = v.get("method").and_then(|x| x.as_str())?.to_owned();
-        return Some(ProtooMessage::Request { id, method });
+        let data = v.get("data").cloned().unwrap_or_else(|| json!({}));
+        return Some(ProtooMessage::Request { id, method, data });
     }
     None
 }

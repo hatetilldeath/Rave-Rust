@@ -2493,7 +2493,7 @@ pub fn run_with_link(initial_link: Option<String>) -> Result<(), String> {
     if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
         std::env::set_var(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-            "--disk-cache-size=25165824 --media-cache-size=16777216 --disable-background-networking --disable-component-update --disable-breakpad",
+            "--disk-cache-size=25165824 --media-cache-size=16777216 --renderer-process-limit=1 --disable-background-networking --disable-component-update --disable-breakpad",
         );
     }
     let cache_dir = data_dir.join("EBWebView").join("Default").join("Cache");
