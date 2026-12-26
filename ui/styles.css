@@ -326,6 +326,24 @@ body.compact-cards .card-avatars-row { height: 26px; }
   font-size: 12.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
   color: hsla(0, 0%, 100%, 0.56);
 }
+.settings-card-head-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.blocked-list { display: flex; flex-direction: column; gap: 8px; }
+.blocked-row {
+  display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+  border-radius: 12px; background: rgba(255, 255, 255, 0.04);
+  border: 1px solid hsla(0, 0%, 100%, 0.06);
+}
+.blocked-row .friend-meta { flex: 1; }
+.history-del-btn {
+  position: absolute; top: 8px; left: 8px; z-index: 4;
+  width: 24px; height: 24px; border-radius: 50%; border: none;
+  background: rgba(10, 10, 16, 0.78); color: #fff;
+  display: inline-flex; align-items: center; justify-content: center;
+  opacity: 0; cursor: pointer; transition: opacity 0.14s ease, background 0.14s ease;
+}
+.history-card:hover .history-del-btn { opacity: 1; }
+.history-del-btn:hover { background: #c4182e; }
+.history-del-btn svg { width: 12px; height: 12px; }
 .settings-account-row { display: flex; align-items: center; gap: 14px; }
 .settings-profile-form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 @media (max-width: 640px) { .settings-profile-form { grid-template-columns: 1fr; } }

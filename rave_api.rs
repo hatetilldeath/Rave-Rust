@@ -1222,6 +1222,239 @@ impl RaveApi {
         Ok(items)
     }
 
+    pub fn delete_history_item(
+        &self,
+        session: &RaveSession,
+        history_id: &str,
+    ) -> Result<(), String> {
+        let hid = history_id.trim();
+        if hid.is_empty() || hid.contains('/') || hid.contains('?') {
+            return Err("Некорректный ID записи истории.".into());
+        }
+        self.auth
+            .gatekeeper_request(
+                "DELETE",
+                &format!("users/self/history/{hid}"),
+                Some(session.bearer_token()),
+                None,
+                10_000,
+            )
+            .map(|_| ())
+            .map_err(ApiError::into_message)
+    }
+
+    // ---- #3: Blocklist ----
+
+    pub fn list_blocked(&self, session: &RaveSession) -> Result<Vec<FriendSummary>, String> {
+        let resp = self
+            .auth
+            .gatekeeper_request(
+                "GET",
+                "users/self/blocks?limit=50&cursor=",
+                Some(session.bearer_token()),
+                None,
+                12_000,
+            )
+            .map_err(ApiError::into_message)?;
+        let json: Value = serde_json::from_slice(&resp.body)
+            .map_err(|e| format!("users/self/blocks JSON error: {e}"))?;
+        let items = json
+            .get("data")
+            .and_then(|x| x.as_array())
+            .map(|arr| arr.iter().filter_map(parse_friend_user).collect())
+            .unwrap_or_default();
+        Ok(items)
+    }
+
+    pub fn block_user(&self, session: &RaveSession, target_user_id: u64) -> Result<(), String> {
+        let body = serde_json::json!({ "id": target_user_id });
+        self.auth
+            .gatekeeper_request(
+                "POST",
+                "users/self/blocks",
+                Some(session.bearer_token()),
+                Some(&body),
+                10_000,
+            )
+            .map(|_| ())
+            .map_err(ApiError::into_message)
+    }
+
+    pub fn unblock_user(&self, session: &RaveSession, target_user_id: u64) -> Result<(), String> {
+        self.auth
+            .gatekeeper_request(
+                "DELETE",
+                &format!("users/self/blocks/{target_user_id}"),
+                Some(session.bearer_token()),
+                None,
+                10_000,
+            )
+            .map(|_| ())
+            .map_err(ApiError::into_message)
+    }
+
+    // ---- #2: Like/Skip, Queue & Switch Video ----
+
+    pub fn send_like_skip(
+        &self,
+        session: &RaveSession,
+        mesh_id: &str,
+        video_url: &str,
+        like: bool,
+    ) -> Result<(), String> {
+        let clean =
+            parse_mesh_id(mesh_id).ok_or_else(|| "Некорректный UUID комнаты Rave.".to_string())?;
+        let body = serde_json::json!({
+            "url": video_url,
+            "opinion": if like { "LIKE" } else { "SKIP" },
+            "videoInstanceId": "",
+        });
+        self.auth
+            .gatekeeper_request(
+                "PUT",
+                &format!("meshes/{clean}/likeskip"),
+                Some(session.bearer_token()),
+                Some(&body),
+                10_000,
+            )
+            .map(|_| ())
+            .map_err(ApiError::into_message)
+    }
+
+    pub fn create_youtube_resource_url(
+        &self,
+        session: &RaveSession,
+        raw_url: &str,
+    ) -> Result<(String, String, String, String), String> {
+        let yt_id = parse_youtube_video_id(raw_url)
+            .ok_or_else(|| "Вставьте корректную ссылку YouTube.".to_string())?;
+        let canonical_url = format!("https://www.youtube.com/watch?v={yt_id}");
+        let oembed_url = format!(
+            "https://www.youtube.com/oembed?url={}&format=json",
+            url::form_urlencoded::byte_serialize(canonical_url.as_bytes()).collect::<String>()
+        );
+        let oembed = self.auth.http_get_json(&oembed_url, 4_000);
+        let title = oembed
+            .as_ref()
+            .and_then(|j| j.get("title").and_then(|x| x.as_str()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("YouTube Video")
+            .to_owned();
+        let author = oembed
+            .as_ref()
+            .and_then(|j| j.get("author_name").and_then(|x| x.as_str()))
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
+        let thumb_hq = format!("https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg");
+        let thumb_mq = format!("https://i.ytimg.com/vi/{yt_id}/mqdefault.jpg");
+        let thumb_def = format!("https://i.ytimg.com/vi/{yt_id}/default.jpg");
+        let thumb_sd = format!("https://i.ytimg.com/vi/{yt_id}/sddefault.jpg");
+        let thumb_max = format!("https://i.ytimg.com/vi/{yt_id}/maxresdefault.jpg");
+        let res_body = serde_json::json!({
+            "author": author,
+            "duration": "PT0M0S",
+            "isLive": false,
+            "providerId": yt_id,
+            "title": title,
+            "url": canonical_url,
+            "thumbnail": thumb_hq,
+            "thumbnails": {
+                "animated": "",
+                "channel": "",
+                "default": thumb_def,
+                "high": thumb_hq,
+                "maxres": thumb_max,
+                "medium": thumb_mq,
+                "standard": thumb_sd,
+            }
+        });
+        let res_resp = self
+            .auth
+            .gatekeeper_request(
+                "POST",
+                "videos/youtube",
+                Some(session.bearer_token()),
+                Some(&res_body),
+                12_000,
+            )
+            .map_err(ApiError::into_message)?;
+        let res_json: Value = serde_json::from_slice(&res_resp.body)
+            .map_err(|e| format!("videos/youtube JSON error: {e}"))?;
+        let resource_id = res_json
+            .pointer("/data/id")
+            .or_else(|| res_json.get("id"))
+            .and_then(|x| {
+                x.as_str()
+                    .map(ToOwned::to_owned)
+                    .or_else(|| x.as_u64().map(|n| n.to_string()))
+            })
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Сервер Rave не вернул ID ресурса YouTube.".to_string())?;
+        Ok((
+            format!("https://api.red.wemesh.ca/videos/youtube/{resource_id}"),
+            canonical_url,
+            title,
+            thumb_hq,
+        ))
+    }
+
+    pub fn switch_mesh_youtube(
+        &self,
+        session: &RaveSession,
+        mesh_id: &str,
+        raw_url: &str,
+    ) -> Result<(String, String, String), String> {
+        let clean =
+            parse_mesh_id(mesh_id).ok_or_else(|| "Некорректный UUID комнаты Rave.".to_string())?;
+        let (resource_url, canonical_url, title, thumb) =
+            self.create_youtube_resource_url(session, raw_url)?;
+        let body = serde_json::json!({ "url": resource_url });
+        self.auth
+            .gatekeeper_request(
+                "PUT",
+                &format!("meshes/{clean}/resource"),
+                Some(session.bearer_token()),
+                Some(&body),
+                12_000,
+            )
+            .map_err(ApiError::into_message)?;
+        Ok((canonical_url, title, thumb))
+    }
+
+    pub fn append_youtube_to_queue(
+        &self,
+        session: &RaveSession,
+        mesh_id: &str,
+        raw_url: &str,
+    ) -> Result<String, String> {
+        let clean =
+            parse_mesh_id(mesh_id).ok_or_else(|| "Некорректный UUID комнаты Rave.".to_string())?;
+        let (resource_url, _canonical, title, thumb) =
+            self.create_youtube_resource_url(session, raw_url)?;
+        let body = serde_json::json!({
+            "meshId": clean,
+            "items": [{
+                "url": resource_url,
+                "title": title,
+                "thumbnail": thumb,
+                "duration": "PT0M0S"
+            }],
+            "position": 0
+        });
+        self.auth
+            .gatekeeper_request(
+                "POST",
+                "users/self/queues/append",
+                Some(session.bearer_token()),
+                Some(&body),
+                12_000,
+            )
+            .map(|_| title)
+            .map_err(ApiError::into_message)
+    }
+
     // ---- #1: Leader room controls ----
 
     pub fn transfer_leadership(

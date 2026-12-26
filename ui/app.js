@@ -26,6 +26,8 @@
     historyItems: [],
     historyLoading: false,
     historyError: null,
+    blockedUsers: [],
+    soundNotify: true,
     friendsError: null,
     friendsLoading: false,
     friendsFilter: '',
@@ -346,6 +348,45 @@
     return out;
   }
 
+  function playChime() {
+    if (!state.soundNotify) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(660, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.08);
+      gain.gain.setValueAtTime(0.06, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.24);
+      setTimeout(() => ctx.close().catch(() => {}), 300);
+    } catch {}
+  }
+
+  function renderBlocked() {
+    const list = $('blocked-list');
+    const empty = $('blocked-empty');
+    if (!list || !empty) return;
+    const items = state.blockedUsers || [];
+    empty.classList.toggle('hidden', items.length > 0);
+    list.innerHTML = items.map((u) => `
+      <div class="blocked-row">
+        ${avatarHtml(u.name, u.avatar, 'avatar-sm', false)}
+        <div class="friend-meta">
+          <div class="friend-name">${esc(u.name)}</div>
+          <div class="friend-sub">${u.handle ? `@${esc(u.handle.replace(/^@/, ''))}` : `ID ${esc(u.id)}`}</div>
+        </div>
+        <button type="button" class="pill-btn" data-unblock-uid="${esc(u.id)}">Разблокировать</button>
+      </div>
+    `).join('');
+  }
+
   function openLightbox(rawUrl) {
     const safe = safeHttpUrl(rawUrl);
     if (!safe) return;
@@ -491,6 +532,7 @@
       return `<div class="room-card history-card" role="button" tabindex="0" data-history-url="${esc(h.url)}" data-history-provider="${esc(h.provider || '')}">
         <div class="card-left">
           ${thumbHtml}
+          <button type="button" class="history-del-btn" data-del-history-id="${esc(h.id)}" title="Удалить из истории" aria-label="Удалить из истории">${ICO_CLOSE}</button>
           ${providerBadgeHtml(h.provider, false)}
           ${timePill}
           <div class="card-join-cue" aria-hidden="true">${PLAY_SVG_SM}</div>
@@ -743,6 +785,7 @@
     }
     if (isSettings) {
       send({ cmd: 'check_age_verification' });
+      send({ cmd: 'list_blocked' });
     }
   }
 
@@ -942,6 +985,8 @@
       $('btn-create-room').setAttribute('aria-expanded', 'false');
       $('room-settings-panel').classList.add('hidden');
       $('btn-room-settings').setAttribute('aria-expanded', 'false');
+      $('room-queue-panel').classList.add('hidden');
+      $('btn-room-queue').setAttribute('aria-expanded', 'false');
       state.inviteOpen = false;
       $('btn-chat-unseen').classList.add('hidden');
       $('video-stage').innerHTML = '';
@@ -1184,6 +1229,14 @@
       state.historyItems = evt.items || [];
       state.historyError = evt.error || null;
       if (state.activeChip === 'history') renderLobby();
+    } else if (evt.type === 'blocked') {
+      state.blockedUsers = evt.items || [];
+      renderBlocked();
+    } else if (evt.type === 'unblocked') {
+      if (evt.ok) {
+        state.blockedUsers = state.blockedUsers.filter((u) => Number(u.id) !== Number(evt.userId));
+        renderBlocked();
+      }
     } else if (evt.type === 'friends') {
       state.friendsLoading = false;
       state.friends = evt.items || [];
@@ -1231,8 +1284,12 @@
       const incoming = evt.messages || [];
       const sig = incoming.map((m) => `${m.id}:${m.text.length}`).join('|');
       if (sig === state.lastDmSig) return;
+      const prevLen = state.dmMessages.length;
       state.lastDmSig = sig;
       state.dmMessages = incoming;
+      if (prevLen > 0 && incoming.length > prevLen && Number(incoming[incoming.length - 1].from) !== Number(state.auth?.session?.userId)) {
+        playChime();
+      }
       renderDmChat();
     } else if (evt.type === 'dmSent') {
       if (evt.error) { showToast(evt.error, 'err'); return; }
@@ -1294,6 +1351,15 @@
       else state.collapsedSections.add(key);
       saveCollapsedSections();
       renderLobby();
+      return;
+    }
+    const delH = e.target.closest('[data-del-history-id]');
+    if (delH) {
+      e.stopPropagation();
+      const hid = delH.dataset.delHistoryId;
+      state.historyItems = state.historyItems.filter((x) => String(x.id) !== String(hid));
+      renderLobby();
+      send({ cmd: 'delete_history', id: hid });
       return;
     }
     const hCard = e.target.closest('.history-card');
@@ -1466,6 +1532,8 @@
       $('btn-create-room').setAttribute('aria-expanded', 'false');
       $('room-settings-panel').classList.add('hidden');
       $('btn-room-settings').setAttribute('aria-expanded', 'false');
+      $('room-queue-panel').classList.add('hidden');
+      $('btn-room-queue').setAttribute('aria-expanded', 'false');
       state.inviteOpen = false;
     } else if (e.key === 'F11' && state.room?.active) {
       e.preventDefault();
@@ -1636,6 +1704,66 @@
     const handle = $('set-edit-handle').value.trim();
     if (!name && !handle) return;
     send({ cmd: 'update_profile', name, handle });
+  });
+
+  // Sound notifications + Blocklist (#3)
+  const sndChk = $('chk-sound-notify');
+  try {
+    const savedSnd = localStorage.getItem('rave_sound_notify');
+    state.soundNotify = savedSnd !== '0';
+    sndChk.checked = state.soundNotify;
+  } catch {}
+  sndChk.addEventListener('change', () => {
+    state.soundNotify = sndChk.checked;
+    try { localStorage.setItem('rave_sound_notify', sndChk.checked ? '1' : '0'); } catch {}
+    if (state.soundNotify) playChime();
+  });
+  $('btn-blocked-refresh').addEventListener('click', () => send({ cmd: 'list_blocked' }));
+  $('blocked-list').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-unblock-uid]');
+    if (!btn) return;
+    btn.disabled = true;
+    send({ cmd: 'unblock_user', userId: Number(btn.dataset.unblockUid) });
+  });
+
+  // In-room Like / Skip / Queue / Switch Video (#2)
+  $('btn-room-like').addEventListener('click', () => {
+    if (!state.room?.active) return;
+    send({ cmd: 'like_skip', like: true, url: state.room.videoUrl || '' });
+  });
+  $('btn-room-skip').addEventListener('click', () => {
+    if (!state.room?.active) return;
+    send({ cmd: 'like_skip', like: false, url: state.room.videoUrl || '' });
+  });
+  $('btn-room-queue').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const panel = $('room-queue-panel');
+    const hidden = panel.classList.toggle('hidden');
+    $('btn-room-queue').setAttribute('aria-expanded', hidden ? 'false' : 'true');
+    if (!hidden) $('room-queue-url').focus();
+  });
+  $('btn-queue-append').addEventListener('click', () => {
+    const url = $('room-queue-url').value.trim();
+    if (!url) return;
+    send({ cmd: 'queue_room_video', url });
+    $('room-queue-url').value = '';
+    $('room-queue-panel').classList.add('hidden');
+    $('btn-room-queue').setAttribute('aria-expanded', 'false');
+  });
+  $('room-queue-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const url = $('room-queue-url').value.trim();
+    if (!url) return;
+    send({ cmd: 'switch_room_video', url });
+    $('room-queue-url').value = '';
+    $('room-queue-panel').classList.add('hidden');
+    $('btn-room-queue').setAttribute('aria-expanded', 'false');
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#room-queue-panel, #btn-room-queue')) {
+      $('room-queue-panel').classList.add('hidden');
+      $('btn-room-queue').setAttribute('aria-expanded', 'false');
+    }
   });
 
   // Room leader settings & member moderation (#1)

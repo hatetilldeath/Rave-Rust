@@ -153,6 +153,15 @@
           <span id="room-nav-pill" class="status-pill connecting" role="status">Подключение</span>
         </div>
         <div class="room-nav-actions no-drag">
+          <button id="btn-room-queue" class="nav-icon" title="Очередь / сменить видео" aria-label="Очередь или сменить видео" aria-expanded="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h10M18 14v6M15 17h6"/></svg>
+          </button>
+          <button id="btn-room-like" class="nav-icon" title="Нравится" aria-label="Нравится">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.5s-7.5-4.7-9.2-9C1.5 8 3.6 4.5 7.2 4.5c2 0 3.7 1.1 4.8 2.8 1.1-1.7 2.8-2.8 4.8-2.8 3.6 0 5.7 3.5 4.4 7-1.7 4.3-9.2 9-9.2 9z"/></svg>
+          </button>
+          <button id="btn-room-skip" class="nav-icon" title="Пропустить видео" aria-label="Пропустить видео">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5l9 7-9 7z"/><path d="M18 5v14"/></svg>
+          </button>
           <button id="btn-room-settings" class="nav-icon hidden" title="Настройки комнаты" aria-label="Настройки комнаты" aria-expanded="false">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           </button>
@@ -326,6 +335,25 @@
               <span class="switch-track"></span>
             </span>
           </label>
+          <label class="settings-row">
+            <div class="settings-row-meta">
+              <span class="settings-row-label">Звук уведомлений</span>
+              <span class="settings-row-sub">Тихий сигнал при новом личном сообщении или чате</span>
+            </div>
+            <span class="switch">
+              <input id="chk-sound-notify" type="checkbox" checked />
+              <span class="switch-track"></span>
+            </span>
+          </label>
+        </section>
+
+        <section class="settings-card">
+          <div class="settings-card-head-row">
+            <div class="settings-card-title">Чёрный список</div>
+            <button id="btn-blocked-refresh" type="button" class="pill-btn">Обновить</button>
+          </div>
+          <div id="blocked-list" class="blocked-list"></div>
+          <div id="blocked-empty" class="settings-row-sub">Заблокированных пользователей нет</div>
         </section>
 
         <section class="settings-card">
@@ -362,7 +390,7 @@
           </label>
         </section>
 
-        <div class="settings-footer">Rave-Rust v0.27.0 · нативный протокол Rave 1.19.1</div>
+        <div class="settings-footer">Rave-Rust v0.29.0 · нативный протокол Rave 1.19.1</div>
       </div>
     </main>
 
@@ -481,6 +509,18 @@
       <div class="create-room-actions">
         <button id="btn-create-room-cancel" type="button" class="pill-btn">Отмена</button>
         <button id="btn-create-room-submit" type="submit" class="pill-btn pill-primary">Создать</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- IN-ROOM QUEUE / SWITCH VIDEO POPOVER -->
+  <div id="room-queue-panel" class="popover invite-popover hidden" role="dialog" aria-label="Очередь и смена видео">
+    <div class="invite-head"><span>Видео в комнате</span></div>
+    <form id="room-queue-form" class="create-room-form">
+      <input id="room-queue-url" type="url" placeholder="https://youtube.com/watch?v=…" aria-label="Ссылка YouTube" autocomplete="off" required />
+      <div class="create-room-actions">
+        <button id="btn-queue-append" type="button" class="pill-btn">В очередь</button>
+        <button id="btn-queue-switch" type="submit" class="pill-btn pill-primary">Включить</button>
       </div>
     </form>
   </div>

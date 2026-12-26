@@ -862,6 +862,164 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                 let _ = tx.send(out);
             });
         }
+        "delete_history" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let hid = msg.get("id").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+            if hid.is_empty() { return }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.action_rx.push(rx);
+            thread::spawn(move || {
+                let out = match RaveApi::new(auth_client).delete_history_item(&session, &hid) {
+                    Ok(()) => ActionToastResult {
+                        text: "Запись удалена из истории".into(),
+                        kind: "ok",
+                        refresh_friends: false,
+                    },
+                    Err(e) => ActionToastResult {
+                        text: format!("Не удалось удалить из истории: {e}"),
+                        kind: "err",
+                        refresh_friends: false,
+                    },
+                };
+                let _ = tx.send(out);
+            });
+        }
+        "list_blocked" => {
+            let Some(session) = st.auth.snapshot().session else {
+                if let Some(wv) = &st.webview {
+                    push_event(wv, &json!({ "type": "blocked", "items": [], "error": null }));
+                }
+                return;
+            };
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                let payload = match RaveApi::new(auth_client).list_blocked(&session) {
+                    Ok(items) => json!({ "type": "blocked", "items": items, "error": null }),
+                    Err(e) => json!({ "type": "blocked", "items": [], "error": e }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
+        "block_user" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let uid = msg.get("userId").and_then(|x| x.as_u64()).unwrap_or(0);
+            if uid == 0 { return }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.action_rx.push(rx);
+            thread::spawn(move || {
+                let out = match RaveApi::new(auth_client).block_user(&session, uid) {
+                    Ok(()) => ActionToastResult {
+                        text: "Пользователь заблокирован".into(),
+                        kind: "ok",
+                        refresh_friends: true,
+                    },
+                    Err(e) => ActionToastResult {
+                        text: format!("Не удалось заблокировать: {e}"),
+                        kind: "err",
+                        refresh_friends: false,
+                    },
+                };
+                let _ = tx.send(out);
+            });
+        }
+        "unblock_user" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let uid = msg.get("userId").and_then(|x| x.as_u64()).unwrap_or(0);
+            if uid == 0 { return }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                let payload = match RaveApi::new(auth_client).unblock_user(&session, uid) {
+                    Ok(()) => json!({ "type": "unblocked", "ok": true, "userId": uid }),
+                    Err(e) => json!({ "type": "unblocked", "ok": false, "error": e }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
+        "like_skip" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let Some(meta) = st.room_meta.as_ref() else { return };
+            let mesh_id = meta.mesh_id.clone();
+            let url = msg
+                .get("url")
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .or_else(|| meta.video_url.clone())
+                .unwrap_or_default();
+            if url.is_empty() { return }
+            let like = msg.get("like").and_then(|x| x.as_bool()).unwrap_or(true);
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.action_rx.push(rx);
+            thread::spawn(move || {
+                let out = match RaveApi::new(auth_client).send_like_skip(&session, &mesh_id, &url, like) {
+                    Ok(()) => ActionToastResult {
+                        text: if like { "Видео добавлено в «Нравится»" } else { "Голос за пропуск отправлен" }.into(),
+                        kind: "ok",
+                        refresh_friends: false,
+                    },
+                    Err(e) => ActionToastResult {
+                        text: format!("Не удалось отправить оценку: {e}"),
+                        kind: "err",
+                        refresh_friends: false,
+                    },
+                };
+                let _ = tx.send(out);
+            });
+        }
+        "switch_room_video" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let Some(mesh_id) = st.room_meta.as_ref().map(|m| m.mesh_id.clone()) else { return };
+            let raw_url = msg.get("url").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+            if raw_url.is_empty() { return }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                let payload = match RaveApi::new(auth_client).switch_mesh_youtube(&session, &mesh_id, &raw_url) {
+                    Ok((url, title, thumb)) => json!({
+                        "type": "roomVideoSwitched",
+                        "ok": true,
+                        "url": url,
+                        "title": title,
+                        "thumb": thumb,
+                    }),
+                    Err(e) => json!({ "type": "roomVideoSwitched", "ok": false, "error": e }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
+        "queue_room_video" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let Some(mesh_id) = st.room_meta.as_ref().map(|m| m.mesh_id.clone()) else { return };
+            let raw_url = msg.get("url").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+            if raw_url.is_empty() { return }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.action_rx.push(rx);
+            thread::spawn(move || {
+                let out = match RaveApi::new(auth_client).append_youtube_to_queue(&session, &mesh_id, &raw_url) {
+                    Ok(title) => ActionToastResult {
+                        text: format!("Добавлено в очередь: {title}"),
+                        kind: "ok",
+                        refresh_friends: false,
+                    },
+                    Err(e) => ActionToastResult {
+                        text: format!("Не удалось добавить в очередь: {e}"),
+                        kind: "err",
+                        refresh_friends: false,
+                    },
+                };
+                let _ = tx.send(out);
+            });
+        }
         "list_history" => {
             let Some(session) = st.auth.snapshot().session else {
                 if let Some(wv) = &st.webview {
@@ -1408,6 +1566,36 @@ fn sync_dm_events(st: &mut ShellState) {
                 toast(st, e, "err");
             }
             continue;
+        }
+        if payload.get("type").and_then(|x| x.as_str()) == Some("roomVideoSwitched") {
+            if payload.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+                if let Some(meta) = st.room_meta.as_mut() {
+                    if let Some(u) = payload.get("url").and_then(|x| x.as_str()) {
+                        meta.video_url = Some(u.to_owned());
+                    }
+                    if let Some(t) = payload.get("title").and_then(|x| x.as_str()) {
+                        meta.video_title = Some(t.to_owned());
+                    }
+                    if let Some(th) = payload.get("thumb").and_then(|x| x.as_str()) {
+                        meta.video_thumbnail = Some(th.to_owned());
+                    }
+                    meta.video_provider = Some("youtube".into());
+                }
+                toast(st, "Видео в комнате переключено", "ok");
+                sync_room(st, true);
+            } else {
+                let e = payload.get("error").and_then(|x| x.as_str()).unwrap_or("Не удалось переключить видео");
+                toast(st, e, "err");
+            }
+            continue;
+        }
+        if payload.get("type").and_then(|x| x.as_str()) == Some("unblocked") {
+            if payload.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+                toast(st, "Пользователь разблокирован", "ok");
+            } else {
+                let e = payload.get("error").and_then(|x| x.as_str()).unwrap_or("Ошибка разблокировки");
+                toast(st, e, "err");
+            }
         }
         if let Some(wv) = &st.webview {
             push_event(wv, &payload);
