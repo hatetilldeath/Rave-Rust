@@ -1245,6 +1245,7 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
             };
             match rave_picker::open_inline(st.hwnd, &env, &provider, &url) {
                 Ok(final_url) => {
+                    apply_split_bounds(st);
                     if let Some(wv) = &st.webview {
                         push_event(
                             wv,
@@ -1262,6 +1263,7 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
         }
         "close_provider_picker" => {
             rave_picker::hide_inline();
+            apply_split_bounds(st);
             if let Some(wv) = &st.webview {
                 push_event(wv, &json!({ "type": "pickerClosed" }));
             }
@@ -1296,6 +1298,7 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                 return;
             }
             rave_picker::hide_inline();
+            apply_split_bounds(st);
             if let Some(wv) = &st.webview {
                 push_event(wv, &json!({ "type": "pickerClosed" }));
             }
@@ -2903,6 +2906,7 @@ fn tick_shell() {
                     }
                 }
                 if let Some((prov, url)) = pev.auto_video {
+                    apply_split_bounds(st);
                     if let Some(wv) = &st.webview {
                         push_event(wv, &json!({ "type": "pickerClosed" }));
                     }
@@ -2928,6 +2932,28 @@ fn tick_shell() {
     }
 }
 
+fn apply_split_bounds(st: &ShellState) {
+    if let Some(ctrl) = &st.controller {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(st.hwnd, &mut rc);
+            if rave_picker::is_visible() {
+                let bar_h = rave_picker::bar_height_px(st.hwnd).min(rc.bottom.max(0));
+                let _ = ctrl.SetBounds(RECT {
+                    left: 0,
+                    top: 0,
+                    right: rc.right,
+                    bottom: bar_h,
+                });
+                rave_picker::resize_inline();
+            } else {
+                let _ = ctrl.SetBounds(rc);
+            }
+            let _ = ctrl.NotifyParentWindowPositionChanged();
+        }
+    }
+}
+
 fn resize_webview(hwnd: HWND) {
     SHELL.with(|cell| {
         let Ok(guard) = cell.try_borrow() else {
@@ -2935,16 +2961,7 @@ fn resize_webview(hwnd: HWND) {
             return;
         };
         if let Some(st) = guard.as_ref() {
-            if let Some(ctrl) = &st.controller {
-                let mut rc = RECT::default();
-                unsafe {
-                    let _ = GetClientRect(hwnd, &mut rc);
-                    let _ = ctrl.SetBounds(rc);
-                }
-            }
-            if rave_picker::is_visible() {
-                rave_picker::resize_inline();
-            }
+            apply_split_bounds(st);
         }
     });
 }

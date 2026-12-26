@@ -40,7 +40,7 @@ thread_local! {
     static BROWSER: RefCell<Option<InlineBrowser>> = const { RefCell::new(None) };
 }
 
-fn bar_height_px(hwnd: HWND) -> i32 {
+pub fn bar_height_px(hwnd: HWND) -> i32 {
     let dpi = unsafe { GetDpiForWindow(hwnd).max(96) as f32 / 96.0 };
     (BROWSE_BAR_HEIGHT_DP * dpi).round() as i32
 }
@@ -198,6 +198,7 @@ fn apply_bounds(b: &InlineBrowser) {
             right: rc.right,
             bottom: rc.bottom,
         });
+        let _ = b.controller.NotifyParentWindowPositionChanged();
     }
 }
 

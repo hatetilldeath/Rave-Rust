@@ -103,7 +103,7 @@ body.room-fullscreen .video-frame { border-radius: 0; }
 
 /* Native Rave Windows utility controls: opacity .5 -> .9, zero hover fill box, zero red close */
 .win-controls {
-  position: fixed; top: 0; right: 0; height: 32px; z-index: 40;
+  position: fixed; top: 0; right: 0; height: 32px; z-index: 105;
   display: flex; align-items: stretch;
 }
 .win-btn {
@@ -447,7 +447,7 @@ body.compact-cards .room-card { aspect-ratio: 4.65; }
 .browse-bar {
   position: fixed; top: 0; left: 0; right: 0; height: 56px; z-index: 90;
   display: flex; align-items: center; gap: 8px;
-  padding: 0 144px 0 12px;
+  padding: 0 164px 0 12px;
   background: #121216;
   border-bottom: 1px solid hsla(0, 0%, 100%, 0.08);
 }
