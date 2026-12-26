@@ -112,11 +112,9 @@
         </button>
         <div class="nav-spacer"></div>
         <button id="btn-nav-rooms" class="nav-icon selected no-drag" title="Комнаты" aria-label="Комнаты" aria-pressed="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="4" width="8" height="7" rx="2"/>
-            <rect x="13" y="4" width="8" height="7" rx="2"/>
-            <rect x="3" y="13" width="8" height="7" rx="2"/>
-            <rect x="13" y="13" width="8" height="7" rx="2"/>
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <rect x="4" y="6.5" width="16" height="4" rx="2"/>
+            <rect x="4" y="13.5" width="16" height="4" rx="2"/>
           </svg>
         </button>
         <div class="nav-spacer"></div>
@@ -191,7 +189,7 @@
       <div class="lobby-search-wrap">
         <form id="nav-search-form" class="lobby-search">
           <svg viewBox="0 0 20 20" class="search-ico" aria-hidden="true"><circle cx="9" cy="9" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M13.2 13.2L17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-          <input id="nav-search-input" type="text" placeholder="Поиск комнат…" aria-label="Поиск комнат" autocomplete="off" />
+          <input id="nav-search-input" type="text" placeholder="Поиск видео, сериала или фильма…" aria-label="Поиск комнат" autocomplete="off" />
           <button id="btn-refresh" type="button" class="search-refresh" title="Обновить" aria-label="Обновить комнаты">
             <svg viewBox="0 0 20 20"><path d="M15.8 10a5.8 5.8 0 1 1-1.7-4.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M15.8 3.8v3.4h-3.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
@@ -459,7 +457,7 @@
           <div class="settings-card-title">Обновления</div>
           <div class="settings-row">
             <div class="settings-row-meta">
-              <span class="settings-row-label">Rave-Rust v0.46.0</span>
+              <span class="settings-row-label">Rave-Rust v0.47.0</span>
               <span id="update-status-text" class="settings-row-sub">Проверка новых сборок на GitHub Releases</span>
             </div>
             <div class="update-actions">
@@ -470,7 +468,7 @@
         </section>
 
           <div id="rtc-audio-bin" class="hidden" aria-hidden="true"></div>
-          <div class="settings-footer">Rave-Rust v0.46.0 · нативный протокол Rave 1.19.1</div>
+          <div class="settings-footer">Rave-Rust v0.47.0 · нативный протокол Rave 1.19.1</div>
         </div>
       </div>
     </main>

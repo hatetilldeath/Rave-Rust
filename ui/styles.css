@@ -62,13 +62,16 @@ button, input, select { font-family: inherit; color: inherit; }
   transform: translateZ(0) scale(1.12);
 }
 .ambient.lobby-tint {
-  opacity: 0.56;
-  filter: blur(52px) saturate(1.25) brightness(0.55);
-  transform: translateZ(0) scale(1.16);
+  opacity: 0;
+  filter: blur(52px) saturate(1.2) brightness(0.5);
+  transform: translateZ(0) scale(1.14);
+}
+body.no-acrylic .ambient.lobby-tint {
+  opacity: 0.48;
 }
 .ambient-tint {
   position: fixed; inset: 0; z-index: 1; pointer-events: none;
-  background: rgba(0, 0, 0, 0.30);
+  background: rgba(0, 0, 0, 0.14);
 }
 body.no-acrylic .ambient-tint {
   background: rgba(9, 9, 9, 0.86);
@@ -115,7 +118,7 @@ body.room-fullscreen .video-frame { border-radius: 0; }
 
 .rave-logo-vec {
   display: inline-flex; align-items: center; gap: 3px;
-  height: 28px; color: #fff;
+  height: 35px; color: #fff;
   filter: drop-shadow(1px 2px 2px #00000060);
 }
 .rave-logo-vec svg { height: 100%; width: auto; fill: currentColor; display: block; }
@@ -334,7 +337,7 @@ body.room-fullscreen .video-frame { border-radius: 0; }
   background: #22c55e; border: 1.5px solid #090909;
 }
 .nav-avatar-btn { padding: 0; background: transparent !important; box-shadow: none !important; }
-.nav-avatar-btn .avatar { box-shadow: none; }
+.nav-avatar-btn .avatar { box-shadow: 0 0 0 1.5px hsla(0, 0%, 100%, 0.78); }
 .nav-avatar-btn:hover .avatar { transform: scale(1.06); }
 .nav-badge {
   position: absolute; top: 2px; right: 1px;
@@ -421,12 +424,12 @@ body.compact-cards .room-card { aspect-ratio: 4.65; }
   height: calc(var(--pill-radius) * 2);
   padding: 0 8px 0 14px;
   border-radius: var(--pill-radius);
-  background: var(--transparent-black);
+  background: rgba(0, 0, 0, 0.14);
   border: none; box-shadow: none;
-  backdrop-filter: var(--blur);
+  backdrop-filter: none;
   transition: background 0.16s ease;
 }
-.lobby-search:focus-within { background: rgba(0, 0, 0, 0.34); }
+.lobby-search:focus-within { background: rgba(0, 0, 0, 0.28); }
 .search-ico { width: 15px; height: 15px; color: hsla(0, 0%, 100%, 0.72); flex-shrink: 0; }
 .lobby-search input {
   flex: 1; border: none; background: transparent; outline: none;
@@ -533,7 +536,7 @@ body.compact-cards .room-card { aspect-ratio: 4.65; }
   padding: 0 18px;
   border: none; background: transparent;
   font-size: calc(var(--fixed-unit) * 0.9);
-  font-weight: 500; color: #fff; text-align: left; cursor: pointer;
+  font-weight: 400; color: #fff; text-align: left; cursor: pointer;
 }
 .lobby-section-header svg { width: 22px; height: 22px; opacity: 0.85; flex-shrink: 0; }
 .section-count {
