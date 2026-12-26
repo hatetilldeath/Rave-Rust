@@ -18,10 +18,13 @@
     userSearchReqId: 0,
     ytSearchReqId: 0,
     ytSearchItems: [],
+    ytSearchTarget: 'create',
     dmThreads: [],
     activeDmThreadId: null,
     dmMessages: [],
     lastDmSig: '',
+    dmLastSeenByThread: {},
+    dmUnreadCount: 0,
     activeChip: 'all',
     lobbySort: 'default',
     historyItems: [],
@@ -1417,10 +1420,28 @@
     } else if (evt.type === 'ytSearch') {
       if (evt.reqId && evt.reqId !== state.ytSearchReqId) return;
       state.ytSearchItems = evt.items || [];
-      renderYtSearch();
+      if (state.ytSearchTarget === 'queue') renderQueueYtSearch();
+      else renderYtSearch();
     } else if (evt.type === 'dmThreads') {
-      state.dmThreads = evt.items || [];
+      const incoming = evt.items || [];
+      const hadPrev = Object.keys(state.dmLastSeenByThread).length > 0;
+      let newUnread = false;
+      for (const t of incoming) {
+        const key = String(t.thread_id || '');
+        const sig = String(t.last_text || '');
+        if (hadPrev && state.dmLastSeenByThread[key] !== undefined && state.dmLastSeenByThread[key] !== sig) {
+          const viewing = state.homeTab === 'friends' && state.friendsSubTab === 'dm' && state.activeDmThreadId === key && !state.room?.active;
+          if (!viewing && sig) {
+            state.dmUnreadCount += 1;
+            newUnread = true;
+          }
+        }
+        state.dmLastSeenByThread[key] = sig;
+      }
+      if (newUnread && state.soundNotify) playChime();
+      state.dmThreads = incoming;
       if (evt.error) showToast(evt.error, 'err');
+      updateDmUnreadBadge();
       renderDmThreads();
     } else if (evt.type === 'dmOpened') {
       if (evt.error) { showToast(evt.error, 'err'); return; }
@@ -2087,6 +2108,39 @@
     $('room-queue-panel').classList.add('hidden');
     $('btn-room-queue').setAttribute('aria-expanded', 'false');
   });
+  let queueYtTimer = null;
+  $('room-queue-url').addEventListener('input', (e) => {
+    clearTimeout(queueYtTimer);
+    const val = e.target.value.trim();
+    if (parseYouTubeId(val) || val.length < 2) {
+      state.ytSearchItems = [];
+      renderQueueYtSearch();
+      return;
+    }
+    queueYtTimer = setTimeout(() => {
+      state.ytSearchTarget = 'queue';
+      state.ytSearchReqId += 1;
+      send({ cmd: 'search_youtube', query: val, reqId: state.ytSearchReqId });
+    }, 320);
+  });
+  $('queue-yt-results').addEventListener('click', (e) => {
+    const addBtn = e.target.closest('[data-q-add]');
+    if (addBtn) {
+      send({ cmd: 'queue_room_video', url: addBtn.dataset.qAdd });
+      $('queue-yt-results').classList.add('hidden');
+      $('room-queue-url').value = '';
+      showToast('Добавлено в очередь', 'ok');
+      return;
+    }
+    const playBtn = e.target.closest('[data-q-play]');
+    if (playBtn) {
+      send({ cmd: 'switch_room_video', url: playBtn.dataset.qPlay });
+      $('room-queue-panel').classList.add('hidden');
+      $('btn-room-queue').setAttribute('aria-expanded', 'false');
+      $('queue-yt-results').classList.add('hidden');
+      $('room-queue-url').value = '';
+    }
+  });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#room-queue-panel, #btn-room-queue')) {
       $('room-queue-panel').classList.add('hidden');
@@ -2156,6 +2210,7 @@
       return;
     }
     ytSearchTimer = setTimeout(() => {
+      state.ytSearchTarget = 'create';
       state.ytSearchReqId += 1;
       send({ cmd: 'search_youtube', query: val, reqId: state.ytSearchReqId });
     }, 320);
@@ -2215,7 +2270,50 @@
     $('friends-pane-dm').classList.toggle('hidden', !isDm);
     $('btn-ftab-friends').classList.toggle('pill-primary', !isDm);
     $('btn-ftab-dm').classList.toggle('pill-primary', isDm);
-    if (isDm) send({ cmd: 'list_dm_threads' });
+    if (isDm) {
+      state.dmUnreadCount = 0;
+      updateDmUnreadBadge();
+      send({ cmd: 'list_dm_threads' });
+    }
+  }
+
+  function updateDmUnreadBadge() {
+    const b = $('dm-unread-badge');
+    if (!b) return;
+    const n = Math.min(99, state.dmUnreadCount || 0);
+    b.textContent = n > 0 ? String(n) : '0';
+    b.classList.toggle('hidden', n === 0);
+  }
+
+  function loadDmDraft(tid) {
+    try { return localStorage.getItem(`rave_dm_draft_${tid}`) || ''; } catch { return ''; }
+  }
+  function saveDmDraft(tid, text) {
+    if (!tid) return;
+    try {
+      if (text) localStorage.setItem(`rave_dm_draft_${tid}`, text);
+      else localStorage.removeItem(`rave_dm_draft_${tid}`);
+    } catch {}
+  }
+
+  function renderQueueYtSearch() {
+    const box = $('queue-yt-results');
+    if (!box) return;
+    const items = state.ytSearchItems || [];
+    box.classList.toggle('hidden', items.length === 0);
+    box.innerHTML = items.map((it) => `
+      <div class="yt-res-row queue-yt-row">
+        <img class="yt-res-thumb" src="${esc(safeHttpUrl(it.thumbnail) || '')}" alt="" loading="lazy" />
+        <div class="yt-res-meta">
+          <div class="yt-res-title">${esc(it.title)}</div>
+          <div class="yt-res-sub">${esc([it.author, it.duration].filter(Boolean).join(' · '))}</div>
+        </div>
+        <div class="queue-yt-acts">
+          <button type="button" class="pill-btn queue-mini-btn" data-q-add="${esc(it.url)}" title="В очередь">+</button>
+          <button type="button" class="pill-btn pill-primary queue-mini-btn" data-q-play="${esc(it.url)}" title="Включить">${PLAY_SVG_SM}</button>
+        </div>
+      </div>
+    `).join('');
   }
 
   function renderDmThreads() {
@@ -2237,7 +2335,13 @@
   function renderDmChat() {
     const thr = state.dmThreads.find((t) => t.thread_id === state.activeDmThreadId);
     $('dm-chat-head').textContent = thr ? thr.peer_name : 'Выберите диалог или напишите другу';
+    const invBtn = $('btn-dm-invite');
+    if (invBtn) invBtn.classList.toggle('hidden', !(thr && state.room?.active && thr.peer_id));
     $('dm-send-form').classList.toggle('hidden', !thr);
+    if (thr) {
+      const inp = $('dm-send-input');
+      if (document.activeElement !== inp) inp.value = loadDmDraft(thr.thread_id);
+    }
     const list = $('dm-messages-list');
     const msgs = state.dmMessages || [];
     $('dm-messages-empty').classList.toggle('hidden', !thr || msgs.length > 0);
@@ -2274,9 +2378,18 @@
   $('dm-threads-list').addEventListener('click', (e) => {
     const row = e.target.closest('[data-tid]');
     if (!row) return;
+    if (state.activeDmThreadId) saveDmDraft(state.activeDmThreadId, $('dm-send-input').value);
     state.activeDmThreadId = row.dataset.tid;
+    $('dm-send-input').value = loadDmDraft(state.activeDmThreadId);
     renderDmThreads();
     send({ cmd: 'load_dm_messages', threadId: state.activeDmThreadId });
+  });
+  $('dm-send-input').addEventListener('input', (e) => {
+    if (state.activeDmThreadId) saveDmDraft(state.activeDmThreadId, e.target.value);
+  });
+  $('btn-dm-invite').addEventListener('click', () => {
+    const thr = state.dmThreads.find((t) => t.thread_id === state.activeDmThreadId);
+    if (thr && thr.peer_id) send({ cmd: 'invite_friend', userId: Number(thr.peer_id) });
   });
   $('dm-send-form').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -2284,6 +2397,7 @@
     if (!text || !state.activeDmThreadId) return;
     send({ cmd: 'send_dm', threadId: state.activeDmThreadId, text });
     $('dm-send-input').value = '';
+    saveDmDraft(state.activeDmThreadId, '');
   });
 
   $('friends-list').addEventListener('click', (e) => {
