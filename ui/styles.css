@@ -1441,13 +1441,14 @@ div.settings-action-row { cursor: default; }
 
 .video-frame {
   position: relative; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column;
   border-radius: 10px; overflow: clip; background: #000;
   contain: layout style paint;
 }
-.video-stage { width: 100%; height: 100%; }
+.video-stage { flex: 1; min-height: 0; width: 100%; position: relative; }
 .video-stage iframe, .video-stage video { width: 100%; height: 100%; border: none; display: block; background: #000; }
 .video-overlay {
-  position: absolute; inset: 0; z-index: 4;
+  position: absolute; inset: 0; z-index: 8;
   display: flex; align-items: center; justify-content: center;
   background: rgba(0, 0, 0, 0.65); backdrop-filter: var(--blur);
 }
@@ -1456,21 +1457,16 @@ div.settings-action-row { cursor: default; }
 .vo-title { font-size: 20px; font-weight: 700; }
 .vo-sub { font-size: 13px; color: var(--muted); }
 
-/* Floating VideoPlayerControlsFC overlay */
+/* Docked Rave sync control strip below the iframe (prevents overlapping VK/YouTube/Rutube controls) */
 .player-overlay {
-  position: absolute; left: 0; right: 0; bottom: 0; z-index: 6;
-  padding: 26px 10px 8px;
-  display: flex; flex-direction: column; gap: 5px;
-  opacity: 0; pointer-events: none;
-  transition: opacity 0.2s cubic-bezier(.4, 0, 1, 1);
+  position: relative; flex-shrink: 0; z-index: 6;
+  padding: 6px 12px 8px;
+  display: flex; flex-direction: column; gap: 4px;
+  background: rgba(14, 14, 18, 0.96);
+  border-top: 1px solid hsla(0, 0%, 100%, 0.08);
+  opacity: 1; pointer-events: auto;
 }
-.video-frame:hover .player-overlay,
-.video-frame:focus-within .player-overlay,
-.player-overlay.pinned { opacity: 1; pointer-events: auto; }
-.player-scrim {
-  position: absolute; inset: 0; z-index: -1; pointer-events: none;
-  background: #00000052; filter: blur(18px); transform: scale(1.45);
-}
+.player-scrim { display: none; }
 .player-timeline { position: relative; height: 14px; display: flex; align-items: center; cursor: pointer; }
 .player-track {
   width: 100%; height: 3px; border-radius: 3px;
