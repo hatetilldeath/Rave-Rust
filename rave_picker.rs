@@ -133,11 +133,33 @@ pub fn extract_auto_video_url(raw: &str) -> Option<String> {
         return None;
     }
 
-    // Rutube
+    // Rutube (videos & shorts)
     if host.ends_with("rutube.ru") {
         let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
-        if segs.len() >= 2 && segs[0] == "video" && segs[1].len() >= 10 {
+        if segs.len() >= 2 && matches!(segs[0], "video" | "shorts") && segs[1].len() >= 10 {
             return Some(format!("https://rutube.ru/video/{}/", segs[1]));
+        }
+        return None;
+    }
+
+    // X (Twitter) status with video
+    if host == "x.com" || host.ends_with("twitter.com") {
+        let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+        if segs.len() >= 3
+            && segs[1] == "status"
+            && segs[2].len() >= 8
+            && segs[2].bytes().all(|b| b.is_ascii_digit())
+        {
+            return Some(u.as_str().to_owned());
+        }
+        return None;
+    }
+
+    // rave.dj mix
+    if host.ends_with("rave.dj") {
+        let seg = path.trim_matches('/');
+        if seg.len() >= 6 && !seg.contains('/') && !matches!(seg, "create" | "about" | "privacy") {
+            return Some(u.as_str().to_owned());
         }
         return None;
     }
@@ -494,5 +516,19 @@ mod tests {
             extract_auto_video_url("https://youtu.be/dQw4w9WgXcQ?t=10").as_deref(),
             Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
         );
+        assert_eq!(
+            extract_auto_video_url("https://rutube.ru/shorts/a1b2c3d4e5f6g7h8/").as_deref(),
+            Some("https://rutube.ru/video/a1b2c3d4e5f6g7h8/")
+        );
+        assert_eq!(
+            extract_auto_video_url("https://x.com/user/status/187654321098765").as_deref(),
+            Some("https://x.com/user/status/187654321098765")
+        );
+        assert_eq!(extract_auto_video_url("https://x.com/explore"), None);
+        assert_eq!(
+            extract_auto_video_url("https://rave.dj/abc123XYZ").as_deref(),
+            Some("https://rave.dj/abc123XYZ")
+        );
+        assert_eq!(extract_auto_video_url("https://rave.dj/create"), None);
     }
 }

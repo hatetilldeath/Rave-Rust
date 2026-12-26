@@ -49,6 +49,7 @@
     voiceVolume: 1,
     playerVolume: 1,
     playerMuted: false,
+    localMutedUids: new Set(),
     ecoMode: false,
     favorites: [],
     serverLikes: [],
@@ -288,6 +289,11 @@
         audio.srcObject = new MediaStream([ev.track]);
         bin.appendChild(audio);
         const cid = (state.rtcPendingConsumerIds && state.rtcPendingConsumerIds.shift()) || ev.track.id;
+        const mappedUid = state.rtcConsumerUidMap?.get(String(cid)) || 0;
+        if (mappedUid) {
+          audio.dataset.uid = String(mappedUid);
+          if (state.localMutedUids.has(mappedUid)) audio.muted = true;
+        }
         state.rtcConsumers.set(String(cid), audio);
       };
       pc.addTransceiver('audio', { direction: 'recvonly' });
@@ -312,6 +318,9 @@
     if (!consumer || consumer.kind !== 'audio' || !consumer.id) return;
     if (!window.RTCPeerConnection || !state.room?.rtcReady) return;
     if (!state.rtcPendingConsumerIds) state.rtcPendingConsumerIds = [];
+    if (!state.rtcConsumerUidMap) state.rtcConsumerUidMap = new Map();
+    const cUid = Number(consumer.peerId || consumer.appData?.peerId || (typeof consumer.appData?.userId === 'number' ? consumer.appData.userId : 0)) || 0;
+    if (cUid) state.rtcConsumerUidMap.set(String(consumer.id), cUid);
     state.rtcPendingConsumerIds.push(String(consumer.id));
     await ensureRtcRecvTransport(consumer.rtpParameters || null);
     await rtcRpc('resumeConsumer', { consumerId: consumer.id });
@@ -731,6 +740,13 @@
     if ($('upm-stat-likes')) $('upm-stat-likes').textContent = '—';
     $('upm-bio').textContent = 'Загрузка…';
     const isSelf = Number(uid) === Number(state.auth?.session?.userId);
+    const isFriend = state.friends.some((f) => Number(f.id) === Number(uid));
+    const friendBtn = $('btn-upm-friend');
+    if (friendBtn) {
+      friendBtn.disabled = false;
+      friendBtn.textContent = 'В друзья';
+      friendBtn.classList.toggle('hidden', isSelf || isFriend);
+    }
     $('btn-upm-dm').classList.toggle('hidden', isSelf);
     $('btn-upm-block').classList.toggle('hidden', isSelf);
     $('btn-upm-report')?.classList.toggle('hidden', isSelf);
@@ -1132,13 +1148,23 @@
       if (seekNeeded) {
         try { cw.postMessage(JSON.stringify({ event: 'command', func: 'seekTo', args: [sec, true] }), 'https://www.youtube.com'); } catch {}
       }
-    } else if (src.includes('vk.com/video_ext.php') || src.includes('vkvideo.ru/video_ext.php')) {
+    } else if (src.includes('vk.com/video_ext.php') || src.includes('vkvideo.ru/video_ext.php') || src.includes('vk.ru/video_ext.php')) {
       if (stateChanged) {
         state.lastYtState = stateKey;
+        try { cw.postMessage(JSON.stringify({ method: play ? 'play' : 'pause' }), '*'); } catch {}
         try { cw.postMessage(JSON.stringify({ type: 'vk-video-player', method: play ? 'play' : 'pause' }), '*'); } catch {}
       }
       if (seekNeeded) {
+        try { cw.postMessage(JSON.stringify({ method: 'seek', time: sec }), '*'); } catch {}
         try { cw.postMessage(JSON.stringify({ type: 'vk-video-player', method: 'seek', time: sec }), '*'); } catch {}
+      }
+    } else if (src.includes('rutube.ru/play/embed/')) {
+      if (stateChanged) {
+        state.lastYtState = stateKey;
+        try { cw.postMessage(JSON.stringify({ type: play ? 'player:play' : 'player:pause', data: {} }), 'https://rutube.ru'); } catch {}
+      }
+      if (seekNeeded) {
+        try { cw.postMessage(JSON.stringify({ type: 'player:setCurrentTime', data: { time: sec } }), 'https://rutube.ru'); } catch {}
       }
     } else if (src.includes('player.vimeo.com/video/')) {
       if (stateChanged) {
@@ -1540,6 +1566,8 @@
           actions.push(`<button type="button" class="friend-icon-btn danger" data-kick-uid="${esc(u.id)}" title="Исключить" aria-label="Исключить из комнаты">${ICO_CLOSE}</button>`);
         }
         if (!isSelf) {
+          const lm = state.localMutedUids.has(Number(u.id));
+          actions.push(`<button type="button" class="friend-icon-btn${lm ? ' muted-local' : ''}" data-local-mute-uid="${esc(u.id)}" title="${lm ? 'Включить голос участника (для себя)' : 'Заглушить участника (для себя)'}" aria-label="Локальный мут">${ICO_MUTE}</button>`);
           actions.push(`<button type="button" class="friend-icon-btn danger" data-block-uid="${esc(u.id)}" data-confirm="0" title="Заблокировать" aria-label="Заблокировать пользователя">${ICO_BAN}</button>`);
         }
         return `
@@ -3313,6 +3341,19 @@
     }
   });
   $('room-members-panel').addEventListener('click', (e) => {
+    const lm = e.target.closest('[data-local-mute-uid]');
+    if (lm) {
+      const uid = Number(lm.dataset.localMuteUid);
+      const next = !state.localMutedUids.has(uid);
+      if (next) state.localMutedUids.add(uid); else state.localMutedUids.delete(uid);
+      lm.classList.toggle('muted-local', next);
+      lm.title = next ? 'Включить голос участника (для себя)' : 'Заглушить участника (для себя)';
+      state.rtcConsumers.forEach((el, k) => {
+        if (String(k).startsWith(`${uid}:`) || String(el.dataset?.uid || '') === String(uid)) el.muted = next;
+      });
+      showToast(next ? 'Участник заглушён для вас' : 'Звук участника включён', 'info');
+      return;
+    }
     const pr = e.target.closest('[data-promote-uid]');
     if (pr) { send({ cmd: 'transfer_leadership', userId: Number(pr.dataset.promoteUid) }); return; }
     const mute = e.target.closest('[data-mute-uid]');
@@ -4018,4 +4059,66 @@
     send({ cmd: 'picker_use_current' });
   });
 
+
+  // v0.61.0: ProfileView Add Friend + Copy handle/ID
+  $('btn-upm-friend')?.addEventListener('click', () => {
+    const uid = state.viewingProfileUid;
+    if (!uid) return;
+    send({ cmd: 'request_friend', userId: uid });
+    $('btn-upm-friend').disabled = true;
+    $('btn-upm-friend').textContent = 'Отправлено';
+  });
+  $('upm-handle')?.addEventListener('click', () => {
+    const txt = $('upm-handle')?.textContent?.trim() || '';
+    if (!txt || txt === '—') return;
+    send({ cmd: 'copy_text', text: txt });
+  });
+
+  // v0.61.0: Drag-and-drop & Ctrl+V clipboard paste photo upload in Room Chat & DM
+  function bindImageDrop(paneEl, onFile) {
+    if (!paneEl) return;
+    let depth = 0;
+    paneEl.addEventListener('dragenter', (e) => {
+      if (![...(e.dataTransfer?.types || [])].includes('Files')) return;
+      e.preventDefault(); depth += 1; paneEl.classList.add('drop-active');
+    });
+    paneEl.addEventListener('dragover', (e) => {
+      if (![...(e.dataTransfer?.types || [])].includes('Files')) return;
+      e.preventDefault();
+    });
+    paneEl.addEventListener('dragleave', () => {
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) paneEl.classList.remove('drop-active');
+    });
+    paneEl.addEventListener('drop', (e) => {
+      depth = 0; paneEl.classList.remove('drop-active');
+      const file = [...(e.dataTransfer?.files || [])].find((f) => String(f.type || '').startsWith('image/') || /.(jpe?g|png|webp)$/i.test(f.name || ''));
+      if (file) { e.preventDefault(); onFile(file); }
+    });
+  }
+  const uploadRoomFile = (file) => readImageFileBase64(file, (mime, data) => {
+    if (!state.room?.active) return;
+    const caption = $('chat-input')?.value.trim() || '';
+    const replyId = state.replyTarget?.id || null;
+    send({ cmd: 'send_chat_image', mime, data, text: caption, replyId });
+    if ($('chat-input')) $('chat-input').value = '';
+    if (state.replyTarget) { state.replyTarget = null; $('chat-reply-bar')?.classList.add('hidden'); }
+  });
+  const uploadDmFile = (file) => readImageFileBase64(file, (mime, data) => {
+    const tid = state.activeDmThreadId;
+    if (!tid) return;
+    const caption = $('dm-send-input')?.value.trim() || '';
+    send({ cmd: 'send_dm_image', threadId: tid, mime, data, text: caption });
+    if ($('dm-send-input')) $('dm-send-input').value = '';
+  });
+  bindImageDrop($('room-chat-pane'), uploadRoomFile);
+  bindImageDrop(document.querySelector('.dm-chat-pane'), uploadDmFile);
+  $('chat-input')?.addEventListener('paste', (e) => {
+    const item = [...(e.clipboardData?.items || [])].find((i) => i.type && i.type.startsWith('image/'));
+    if (item) { const f = item.getAsFile(); if (f) { e.preventDefault(); uploadRoomFile(f); } }
+  });
+  $('dm-send-input')?.addEventListener('paste', (e) => {
+    const item = [...(e.clipboardData?.items || [])].find((i) => i.type && i.type.startsWith('image/'));
+    if (item) { const f = item.getAsFile(); if (f) { e.preventDefault(); uploadDmFile(f); } }
+  });
 })();
