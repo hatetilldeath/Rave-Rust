@@ -1694,12 +1694,34 @@ impl RaveApi {
         session: &RaveSession,
         ids: &[u64],
     ) -> std::collections::HashMap<u64, (String, Option<String>)> {
+        use std::sync::{Mutex, OnceLock};
+        type CacheMap = std::collections::HashMap<u64, (String, Option<String>, i64)>;
+        static PROFILE_CACHE: OnceLock<Mutex<CacheMap>> = OnceLock::new();
+        const CACHE_TTL_MS: i64 = 30 * 60 * 1000;
+
+        let now = now_ms();
         let mut out = std::collections::HashMap::new();
-        if ids.is_empty() {
+        let mut to_fetch = Vec::new();
+        {
+            let cache = PROFILE_CACHE
+                .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for &uid in ids {
+                if let Some((name, av, ts)) = cache.get(&uid) {
+                    if now.saturating_sub(*ts) < CACHE_TTL_MS {
+                        out.insert(uid, (name.clone(), av.clone()));
+                        continue;
+                    }
+                }
+                to_fetch.push(uid);
+            }
+        }
+        if to_fetch.is_empty() {
             return out;
         }
         let body = serde_json::json!({
-            "ids": ids,
+            "ids": to_fetch,
             "deviceId": session.device_id,
         });
         let Ok(resp) = self.auth.gatekeeper_request(
@@ -1723,6 +1745,10 @@ impl RaveApi {
             })
             .or_else(|| json.as_array());
         if let Some(items) = arr {
+            let mut cache = PROFILE_CACHE
+                .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             for item in items {
                 let u = item.get("user").or_else(|| item.get("profile")).unwrap_or(item);
                 let uid = u
@@ -1733,6 +1759,7 @@ impl RaveApi {
                 if let Some(uid) = uid {
                     if let Some(name) = non_empty_str(u, &["displayName", "display_name", "name", "handle", "firstName"]) {
                         let av = pick_avatar(u);
+                        cache.insert(uid, (name.clone(), av.clone(), now));
                         out.insert(uid, (name, av));
                     }
                 }
