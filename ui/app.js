@@ -707,17 +707,33 @@
     } catch { return false; }
   }
 
+  function countryCodeToFlag(code) {
+    const c = String(code || '').trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(c)) return '';
+    return String.fromCodePoint(0x1F1E6 + c.charCodeAt(0) - 65, 0x1F1E6 + c.charCodeAt(1) - 65);
+  }
   function openUserProfile(uid, fallbackName, fallbackAvatar) {
     if (!uid) return;
     state.viewingProfileUid = Number(uid);
     setSingleAvatar($('upm-avatar'), fallbackName || 'R', fallbackAvatar || '');
+    const banner = $('upm-banner');
+    if (banner) {
+      const safeAv = safeHttpUrl(fallbackAvatar || '');
+      banner.style.backgroundImage = safeAv ? `url("${safeAv.replace(/["\\]/g, '')}")` : '';
+    }
     $('upm-name').textContent = fallbackName || `User ${uid}`;
     $('upm-handle').textContent = `ID ${uid}`;
-    $('upm-country').textContent = '';
+    $('upm-flag')?.classList.add('hidden');
+    $('upm-country')?.classList.add('hidden');
+    $('upm-joined')?.classList.add('hidden');
+    if ($('upm-stat-friends')) $('upm-stat-friends').textContent = '—';
+    if ($('upm-stat-watch')) $('upm-stat-watch').textContent = '—';
+    if ($('upm-stat-likes')) $('upm-stat-likes').textContent = '—';
     $('upm-bio').textContent = 'Загрузка…';
     const isSelf = Number(uid) === Number(state.auth?.session?.userId);
     $('btn-upm-dm').classList.toggle('hidden', isSelf);
     $('btn-upm-block').classList.toggle('hidden', isSelf);
+    $('btn-upm-report')?.classList.toggle('hidden', isSelf);
     $('user-profile-modal').classList.remove('hidden');
     send({ cmd: 'get_profile', userId: Number(uid) });
   }
@@ -1067,11 +1083,12 @@
       el.textContent = '';
       return;
     }
-    el.textContent = arr.length === 1
-      ? `${arr[0]} печатает…`
+    const txt = arr.length === 1
+      ? `${arr[0]} печатает`
       : arr.length === 2
-        ? `${arr[0]} и ${arr[1]} печатают…`
-        : `${arr[0]} и ещё ${arr.length - 1} печатают…`;
+        ? `${arr[0]} и ${arr[1]} печатают`
+        : `${arr[0]} и ещё ${arr.length - 1} печатают`;
+    el.innerHTML = `<img class="typing-anim-ico" src="assets/typing.webp" alt="" /><span>${esc(txt)}</span>`;
     el.classList.remove('hidden');
   }
 
@@ -1727,9 +1744,41 @@
       const handle = p.handle ? `@${String(p.handle).replace(/^@/, '')}` : `ID ${evt.userId}`;
       const av = p.displayAvatar || p.avatars?.large || p.avatars?.medium || p.avatars?.small || p.avatar || '';
       setSingleAvatar($('upm-avatar'), name, av);
+      const banner = $('upm-banner');
+      if (banner) {
+        const bgUrl = safeHttpUrl(p.banner || p.cover || av || '');
+        banner.style.backgroundImage = bgUrl ? `url("${bgUrl.replace(/["\\]/g, '')}")` : '';
+      }
       $('upm-name').textContent = name;
       $('upm-handle').textContent = handle;
-      $('upm-country').textContent = p.country ? String(p.country).toUpperCase() : '';
+      const cc = String(p.country || p.countryCode || '').trim().toUpperCase();
+      const flag = countryCodeToFlag(cc);
+      const flagEl = $('upm-flag');
+      if (flagEl) {
+        flagEl.textContent = flag;
+        flagEl.classList.toggle('hidden', !flag);
+      }
+      const countryEl = $('upm-country');
+      if (countryEl) {
+        countryEl.textContent = cc;
+        countryEl.classList.toggle('hidden', !cc);
+      }
+      const joinedEl = $('upm-joined');
+      const created = p.createdAt || p.joinedAt || p.created_at;
+      if (joinedEl && created) {
+        const dt = new Date(created);
+        if (Number.isFinite(dt.getTime())) {
+          joinedEl.textContent = `с ${dt.getFullYear()} г.`;
+          joinedEl.classList.remove('hidden');
+        }
+      }
+      const friendsN = p.friendsCount ?? p.friendCount ?? p.stats?.friends;
+      const watchMin = p.minutesWatched ?? p.stats?.minutesWatched ?? p.watchMinutes;
+      const watchHrs = p.hoursWatched ?? (Number.isFinite(Number(watchMin)) ? Math.round(Number(watchMin) / 60) : null);
+      const likesN = p.likesCount ?? p.stats?.likes ?? p.totalLikes;
+      if ($('upm-stat-friends')) $('upm-stat-friends').textContent = friendsN != null ? String(friendsN) : '—';
+      if ($('upm-stat-watch')) $('upm-stat-watch').textContent = watchHrs != null ? `${watchHrs} ч` : '—';
+      if ($('upm-stat-likes')) $('upm-stat-likes').textContent = likesN != null ? String(likesN) : '—';
       $('upm-bio').textContent = p.bio || p.about || 'Нет описания профиля';
     } else if (evt.type === 'unblocked') {
       if (evt.ok) {
@@ -3419,6 +3468,7 @@
     if (!listEl || !emptyEl) return;
     const items = state.roomQueue || [];
     emptyEl.classList.toggle('hidden', items.length > 0);
+    listEl.classList.add('queue-vote-grid');
     listEl.innerHTML = items.slice(0, 20).map((it) => {
       const url = safeHttpUrl(it.url || it.videoUrl || '') || '';
       const thumb = safeHttpUrl(it.thumbnail || it.thumb || '') || '';
@@ -3428,7 +3478,7 @@
         ${thumb ? `<img class="queue-item-thumb" src="${esc(thumb)}" alt="" loading="lazy" />` : ''}
         <div class="queue-item-meta">
           <div class="queue-item-title">${esc(title)}</div>
-          ${votes > 0 ? `<div class="queue-item-sub">${votes} голос.</div>` : ''}
+          ${votes > 0 ? `<div class="queue-item-sub"><span class="queue-vote-badge">★ ${votes}</span></div>` : ''}
         </div>
         ${url ? `<button type="button" class="settings-button queue-vote-btn" data-vote-url="${esc(url)}">Голос</button>` : ''}
       </div>`;
@@ -3754,10 +3804,22 @@
     const targetMs = Math.round(ratio * state.room.durMs);
     send({ cmd: 'set_playback', posMs: targetMs, play: !!state.room.play });
   });
-  // Emoji quick picker
-  const EMOJIS = ['😂', '❤️', '🔥', '😭', '👍', '😍', '😎', '🤯', '👀', '✨', '💀', '🎬', '🍿', '🎉'];
+  // Categorized Rave Emoji Picker
+  const EMOJI_CATS = [
+    { key: 'top', label: 'Частые', list: ['😂', '❤️', '🔥', '😭', '👍', '😍', '😎', '🤯', '👀', '✨', '💀', '🎬', '🍿', '🎉', '🙌', '💯', '🤝', '🫶'] },
+    { key: 'react', label: 'Реакции', list: ['👏', '🙏', '👌', '✌️', '🤞', '🤙', '💪', '🫡', '🤔', '😮', '😱', '🤬', '🥳', '😴', '🤢', '😈', '🤡', '👻'] },
+    { key: 'mood', label: 'Эмоции', list: ['🥰', '😘', '🥺', '😅', '🤣', '😊', '😇', '🙃', '😉', '😌', '😋', '😜', '🤪', '🤩', '😏', '😔', '😢', '💔'] },
+  ];
   const emojiPop = $('emoji-popover');
-  emojiPop.innerHTML = EMOJIS.map((em) => `<button type="button" class="emoji-item" data-em="${em}">${em}</button>`).join('');
+  const renderEmojiPop = (catKey = 'top') => {
+    const cat = EMOJI_CATS.find((c) => c.key === catKey) || EMOJI_CATS[0];
+    emojiPop.innerHTML = `<div class="emoji-tabs">${EMOJI_CATS.map((c) => `<button type="button" class="emoji-tab-btn${c.key === cat.key ? ' active' : ''}" data-ecat="${c.key}">${c.label}</button>`).join('')}</div><div class="emoji-grid">${cat.list.map((em) => `<button type="button" class="emoji-item" data-em="${em}">${em}</button>`).join('')}</div>`;
+  };
+  renderEmojiPop('top');
+  emojiPop.addEventListener('click', (e) => {
+    const tab = e.target.closest('[data-ecat]');
+    if (tab) { e.stopPropagation(); renderEmojiPop(tab.dataset.ecat); }
+  });
   $('btn-emoji').addEventListener('click', (e) => {
     e.stopPropagation();
     emojiPop.classList.toggle('hidden');

@@ -73,6 +73,9 @@ use windows::{
 const INDEX_HTML: &str = include_str!("ui/index.html");
 const STYLES_CSS: &str = include_str!("ui/styles.css");
 const APP_JS: &str = include_str!("ui/app.js");
+const FLAGS_WOFF2: &[u8] = include_bytes!("ui/assets/twemoji-flags.woff2");
+const TYPING_WEBP: &[u8] = include_bytes!("ui/assets/typing.webp");
+const BOKEH_MP4: &[u8] = include_bytes!("ui/assets/bokeh.mp4");
 
 const TIMER_TICK: usize = 701;
 const VIRTUAL_HOST: &str = "rave-rust.local";
@@ -435,12 +438,25 @@ fn write_if_changed(path: &Path, content: &str) -> Result<(), String> {
     fs::write(path, content).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
+fn write_bytes_if_changed(path: &Path, content: &[u8]) -> Result<(), String> {
+    if let Ok(existing) = fs::read(path) {
+        if existing == content {
+            return Ok(());
+        }
+    }
+    fs::write(path, content).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
 fn materialize_ui_assets(base: &Path) -> Result<std::path::PathBuf, String> {
     let ui_dir = base.join("ui");
-    fs::create_dir_all(&ui_dir).map_err(|e| format!("create ui dir: {e}"))?;
+    let assets_dir = ui_dir.join("assets");
+    fs::create_dir_all(&assets_dir).map_err(|e| format!("create ui/assets dir: {e}"))?;
     write_if_changed(&ui_dir.join("index.html"), INDEX_HTML)?;
     write_if_changed(&ui_dir.join("styles.css"), STYLES_CSS)?;
     write_if_changed(&ui_dir.join("app.js"), APP_JS)?;
+    write_bytes_if_changed(&assets_dir.join("twemoji-flags.woff2"), FLAGS_WOFF2)?;
+    write_bytes_if_changed(&assets_dir.join("typing.webp"), TYPING_WEBP)?;
+    write_bytes_if_changed(&assets_dir.join("bokeh.mp4"), BOKEH_MP4)?;
     Ok(ui_dir)
 }
 
