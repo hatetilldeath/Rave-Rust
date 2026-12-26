@@ -7,7 +7,7 @@ use crate::{
     },
     rave_auth::{default_store_path, AuthController, AuthStatus},
     rave_backend::RaveRoomBackend,
-    rave_picker::{self, PickerSelection},
+    rave_picker,
     room::{RoomBackend, RoomRole, RoomStatus},
 };
 use serde_json::{json, Value};
@@ -387,10 +387,6 @@ struct ShellState {
     controller: Option<ICoreWebView2Controller>,
     webview: Option<ICoreWebView2>,
     wv_env: Option<ICoreWebView2Environment>,
-    picker_sel_rx: Receiver<PickerSelection>,
-    picker_sel_tx: Sender<PickerSelection>,
-    picker_toast_rx: Receiver<(String, String)>,
-    picker_toast_tx: Sender<(String, String)>,
     auth: AuthController,
     auth_seq: u64,
     room: Option<RaveRoomBackend>,
@@ -1234,7 +1230,7 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
             let title = msg
                 .get("title")
                 .and_then(|x| x.as_str())
-                .unwrap_or("Выбор видео")
+                .unwrap_or("Браузер")
                 .trim()
                 .to_owned();
             let url = msg
@@ -1247,17 +1243,70 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                 toast(st, "Браузер ещё инициализируется…", "info");
                 return;
             };
-            if let Err(e) = rave_picker::open_picker(
-                st.hwnd,
-                &env,
-                &provider,
-                &title,
-                &url,
-                st.picker_sel_tx.clone(),
-                st.picker_toast_tx.clone(),
-            ) {
-                toast(st, &format!("Не удалось открыть окно поиска: {e}"), "err");
+            match rave_picker::open_inline(st.hwnd, &env, &provider, &url) {
+                Ok(final_url) => {
+                    if let Some(wv) = &st.webview {
+                        push_event(
+                            wv,
+                            &json!({
+                                "type": "pickerOpened",
+                                "provider": provider,
+                                "title": title,
+                                "url": final_url,
+                            }),
+                        );
+                    }
+                }
+                Err(e) => toast(st, &format!("Не удалось открыть страницу: {e}"), "err"),
             }
+        }
+        "close_provider_picker" => {
+            rave_picker::hide_inline();
+            if let Some(wv) = &st.webview {
+                push_event(wv, &json!({ "type": "pickerClosed" }));
+            }
+        }
+        "picker_nav" => {
+            let action = msg.get("action").and_then(|x| x.as_str()).unwrap_or("");
+            match action {
+                "back" => rave_picker::go_back(),
+                "fwd" => rave_picker::go_forward(),
+                "reload" => rave_picker::reload(),
+                "go" => {
+                    let target = msg.get("url").and_then(|x| x.as_str()).unwrap_or("");
+                    if let Some(final_url) = rave_picker::navigate(target) {
+                        if let Some(wv) = &st.webview {
+                            push_event(wv, &json!({ "type": "pickerUrl", "url": final_url }));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        "picker_use_current" => {
+            let Some(session) = st.auth.snapshot().session else {
+                toast(st, "Сначала войдите в аккаунт Rave.", "err");
+                return;
+            };
+            let Some((prov, url)) = rave_picker::current_selection() else {
+                return;
+            };
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                toast(st, "Откройте страницу с видео (http/https).", "err");
+                return;
+            }
+            rave_picker::hide_inline();
+            if let Some(wv) = &st.webview {
+                push_event(wv, &json!({ "type": "pickerClosed" }));
+            }
+            toast(st, "Создаём комнату…", "info");
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.create_room_rx = Some(rx);
+            thread::spawn(move || {
+                let mesh = RaveApi::new(auth_client).create_provider_mesh(&session, &prov, &url);
+                let _ = tx.send(CreateRoomResult { mesh });
+            });
         }
         "search_youtube" => {
             let req_id = msg.get("reqId").and_then(|x| x.as_u64()).unwrap_or(0);
@@ -2847,18 +2896,21 @@ fn tick_shell() {
                 sync_create_room(st);
                 sync_actions(st);
                 sync_room(st, false);
-                rave_picker::sync_address_bar();
-                while let Ok((text, kind)) = st.picker_toast_rx.try_recv() {
-                    toast(st, &text, &kind);
+                let pev = rave_picker::poll_inline();
+                if let Some(u) = pev.url {
+                    if let Some(wv) = &st.webview {
+                        push_event(wv, &json!({ "type": "pickerUrl", "url": u }));
+                    }
                 }
-                if let Ok(sel) = st.picker_sel_rx.try_recv() {
+                if let Some((prov, url)) = pev.auto_video {
+                    if let Some(wv) = &st.webview {
+                        push_event(wv, &json!({ "type": "pickerClosed" }));
+                    }
                     if let Some(session) = st.auth.snapshot().session {
-                        toast(st, "Создаём комнату…", "info");
+                        toast(st, "Открываем видео в комнате…", "info");
                         let auth_client = st.auth.client();
                         let (tx, rx) = mpsc::channel();
                         st.create_room_rx = Some(rx);
-                        let prov = sel.provider;
-                        let url = sel.url;
                         thread::spawn(move || {
                             let mesh =
                                 RaveApi::new(auth_client).create_provider_mesh(&session, &prov, &url);
@@ -2889,6 +2941,9 @@ fn resize_webview(hwnd: HWND) {
                     let _ = GetClientRect(hwnd, &mut rc);
                     let _ = ctrl.SetBounds(rc);
                 }
+            }
+            if rave_picker::is_visible() {
+                rave_picker::resize_inline();
             }
         }
     });
@@ -3118,8 +3173,6 @@ pub fn run_with_link(initial_link: Option<String>) -> Result<(), String> {
     }
 
     let (ipc_tx, ipc_rx) = mpsc::channel::<String>();
-    let (picker_sel_tx, picker_sel_rx) = mpsc::channel::<PickerSelection>();
-    let (picker_toast_tx, picker_toast_rx) = mpsc::channel::<(String, String)>();
     add_tray_icon(hwnd, app_icon.0 as isize);
     let auth = AuthController::new(default_store_path());
     SHELL.with(|cell| {
@@ -3128,10 +3181,6 @@ pub fn run_with_link(initial_link: Option<String>) -> Result<(), String> {
             controller: None,
             webview: None,
             wv_env: None,
-            picker_sel_rx,
-            picker_sel_tx,
-            picker_toast_rx,
-            picker_toast_tx,
             auth,
             auth_seq: 0,
             room: None,
@@ -3301,9 +3350,6 @@ pub fn run_with_link(initial_link: Option<String>) -> Result<(), String> {
     let mut msg = MSG::default();
     unsafe {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            if msg.message == 0x0100 && rave_picker::handle_enter_key(msg.wParam) {
-                continue;
-            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

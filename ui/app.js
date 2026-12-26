@@ -1839,6 +1839,15 @@
       } else if (evt.error) {
         showToast(evt.error, 'err');
       }
+    } else if (evt.type === 'pickerOpened') {
+      $('browse-bar')?.classList.remove('hidden');
+      const inp = $('browse-url-input');
+      if (inp && evt.url) inp.value = evt.url;
+    } else if (evt.type === 'pickerUrl') {
+      const inp = $('browse-url-input');
+      if (inp && document.activeElement !== inp && evt.url) inp.value = evt.url;
+    } else if (evt.type === 'pickerClosed') {
+      $('browse-bar')?.classList.add('hidden');
     } else if (evt.type === 'chatImageReady') {
       if (!evt.ok) { showToast(evt.error || 'Не удалось загрузить фото', 'err'); return; }
       if (state.room?.active && (!evt.meshId || evt.meshId === state.room.mesh_id)) {
@@ -2295,6 +2304,31 @@
     openPickerForCurrent($('create-room-url').value);
   });
 
+  function openInlineProvider(provider, tileEl, queryOrUrl) {
+    const key = PROVIDER_META[provider] ? provider : 'web';
+    const meta = PROVIDER_META[key];
+    state.createProvider = key;
+    closeCreatePopover();
+    const q = String(queryOrUrl || '').trim();
+    const target = q
+      ? (isLikelyUrl(q) ? (/^https?:\/\//i.test(q) ? q : 'https://' + q) : meta.searchUrl(q))
+      : meta.homeUrl;
+    const srcSvg = (tileEl || document.querySelector(`#lobby-chips .chip[data-chip="${key}"]`))?.querySelector('svg');
+    const logoBox = $('browse-logo');
+    if (logoBox) {
+      logoBox.innerHTML = srcSvg ? srcSvg.outerHTML : '';
+      logoBox.classList.toggle('hidden', !srcSvg);
+    }
+    const fBtn = $('btn-browse-filter');
+    if (fBtn) {
+      fBtn.classList.toggle('hidden', !meta.filterable);
+      fBtn.textContent = meta.filterable ? `Комнаты ${meta.title}` : 'Комнаты';
+    }
+    const urlInp = $('browse-url-input');
+    if (urlInp) urlInp.value = target;
+    send({ cmd: 'open_provider_picker', provider: key, title: meta.title, url: target });
+  }
+
   $('lobby-chips').addEventListener('click', (e) => {
     e.stopPropagation();
     const chip = e.target.closest('.chip');
@@ -2305,7 +2339,7 @@
       applyLobbyChip(state.activeChip === clicked ? 'all' : clicked);
       return;
     }
-    openCreatePopover(clicked, chip);
+    openInlineProvider(clicked, chip, '');
   });
   $('btn-load-more').addEventListener('click', () => {
     if (!state.publicCursor || state.loadingMore) return;
@@ -3849,5 +3883,31 @@
       send({ cmd: 'send_dm_image', threadId: tid, mime, data, text: caption });
       if ($('dm-send-input')) $('dm-send-input').value = '';
     });
+  });
+
+  // v0.58.0: Inline Rave browser top bar controls
+  $('btn-browse-close')?.addEventListener('click', () => send({ cmd: 'close_provider_picker' }));
+  $('btn-browse-back')?.addEventListener('click', () => send({ cmd: 'picker_nav', action: 'back' }));
+  $('btn-browse-fwd')?.addEventListener('click', () => send({ cmd: 'picker_nav', action: 'fwd' }));
+  $('btn-browse-reload')?.addEventListener('click', () => send({ cmd: 'picker_nav', action: 'reload' }));
+  $('browse-url-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const val = $('browse-url-input')?.value.trim() || '';
+    if (!val) return;
+    $('browse-url-input')?.blur();
+    send({ cmd: 'picker_nav', action: 'go', url: val });
+  });
+  $('btn-browse-filter')?.addEventListener('click', () => {
+    const key = state.createProvider || 'all';
+    send({ cmd: 'close_provider_picker' });
+    applyLobbyChip(key);
+  });
+  $('btn-browse-create')?.addEventListener('click', () => {
+    send({ cmd: 'picker_use_current' });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $('browse-bar') && !$('browse-bar').classList.contains('hidden')) {
+      send({ cmd: 'close_provider_picker' });
+    }
   });
 })();

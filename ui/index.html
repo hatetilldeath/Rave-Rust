@@ -11,6 +11,30 @@
   <div id="ambient" class="ambient" aria-hidden="true"></div>
   <div id="ambient-tint" class="ambient-tint" aria-hidden="true"></div>
 
+  <!-- INLINE PROVIDER / WEB BROWSE BAR (docks above the embedded Edge WebView2 pane) -->
+  <div id="browse-bar" class="browse-bar drag-area hidden" role="navigation" aria-label="Встроенный браузер">
+    <button id="btn-browse-close" type="button" class="browse-ico-btn no-drag" title="Назад в лобби" aria-label="Назад в лобби">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
+    <span id="browse-logo" class="browse-logo no-drag" aria-hidden="true"></span>
+    <div class="browse-nav-grp no-drag">
+      <button id="btn-browse-back" type="button" class="browse-ico-btn" title="Назад" aria-label="Назад">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>
+      </button>
+      <button id="btn-browse-fwd" type="button" class="browse-ico-btn" title="Вперёд" aria-label="Вперёд">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+      </button>
+      <button id="btn-browse-reload" type="button" class="browse-ico-btn" title="Обновить" aria-label="Обновить">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/></svg>
+      </button>
+    </div>
+    <form id="browse-url-form" class="browse-url-form no-drag">
+      <input id="browse-url-input" type="text" placeholder="Поиск в Google или URL…" aria-label="Адрес или поиск" autocomplete="off" />
+    </form>
+    <button id="btn-browse-filter" type="button" class="pill-btn browse-pill no-drag hidden" title="Показать открытые комнаты этого источника">Комнаты</button>
+    <button id="btn-browse-create" type="button" class="pill-btn pill-primary browse-pill no-drag" title="Создать комнату с открытой страницей">Создать комнату</button>
+  </div>
+
   <!-- Separate top-right Windows caption controls (Rave Desktop UtilityMenu) -->
   <div class="win-controls no-drag" aria-label="Управление окном">
     <button class="win-btn win-fs" data-win="fullscreen" title="Полный экран" aria-label="Полный экран">
