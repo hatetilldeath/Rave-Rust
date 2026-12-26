@@ -105,7 +105,7 @@
     },
   ];
 
-  const CROWN_SVG = `<svg class="crown" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 12l1-7 3.5 3L8 3.5 9.5 8 13 5l1 7H2z" fill="#ffc936" stroke="#18151f" stroke-width="0.9" stroke-linejoin="round"/></svg>`;
+  const CROWN_SVG = `<svg class="crown" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 12l1-7 3.5 3L8 3.5 9.5 8 13 5l1 7H2z" fill="#ffc936"/></svg>`;
   const CHEVRON_SVG = `<svg class="section-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
   const ICO_MAIL = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="15" height="11" rx="2"/><path d="M3 5.5l7 5 7-5"/></svg>';
   const ICO_CLOSE = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>';
