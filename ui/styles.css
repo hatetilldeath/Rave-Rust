@@ -84,6 +84,7 @@ body.eco-mode * { backdrop-filter: none !important; -webkit-backdrop-filter: non
 body.eco-mode .ambient-tint { background: #090909 !important; }
 
 body.room-fullscreen .navbar,
+body.room-fullscreen .browse-bar,
 body.room-fullscreen .mesh-splitter,
 body.room-fullscreen .mesh-chat-pane,
 body.room-fullscreen .win-controls {
@@ -1368,7 +1369,7 @@ div.settings-action-row { cursor: default; }
 
 /* ---------------- MEDIA LIGHTBOX & PROFILE MODAL ---------------- */
 .media-lightbox {
-  position: fixed; inset: 0; z-index: 90;
+  position: fixed; inset: 0; z-index: 100;
   display: flex; align-items: center; justify-content: center;
   padding: 32px; background: rgba(0, 0, 0, 0.84);
   backdrop-filter: var(--blur); animation: fadeIn 0.16s ease;

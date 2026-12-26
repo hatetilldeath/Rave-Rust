@@ -60,6 +60,26 @@ pub fn normalize_input_to_url(raw: &str) -> String {
     format!("https://www.google.com/search?q={encoded}")
 }
 
+fn is_valid_vk_video_pair(id: &str) -> bool {
+    let Some((oid, vid)) = id.split_once('_') else {
+        return false;
+    };
+    let oid_digits = oid.strip_prefix('-').unwrap_or(oid);
+    !oid_digits.is_empty()
+        && oid_digits.len() <= 16
+        && oid_digits.bytes().all(|b| b.is_ascii_digit())
+        && !vid.is_empty()
+        && vid.len() <= 16
+        && vid.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_valid_yt_id(id: &str) -> bool {
+    (6..=20).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// Returns Some(canonical_video_url) when the URL points to a playable video page
 /// rather than a homepage, feed, channel, or search results page.
 pub fn extract_auto_video_url(raw: &str) -> Option<String> {
@@ -72,19 +92,23 @@ pub fn extract_auto_video_url(raw: &str) -> Option<String> {
     let path_low = path.to_ascii_lowercase();
 
     // YouTube
-    if host == "youtu.be" && path.trim_matches('/').len() >= 6 {
-        return Some(u.as_str().to_owned());
+    if host == "youtu.be" {
+        let seg = path.trim_matches('/').split('/').next().unwrap_or("");
+        if is_valid_yt_id(seg) {
+            return Some(format!("https://www.youtube.com/watch?v={seg}"));
+        }
+        return None;
     }
     if host == "youtube.com" || host.ends_with(".youtube.com") {
         if path_low == "/watch" {
             if let Some((_, v)) = u.query_pairs().find(|(k, _)| k == "v") {
-                if v.len() >= 6 {
+                if is_valid_yt_id(v.as_ref()) {
                     return Some(format!("https://www.youtube.com/watch?v={v}"));
                 }
             }
         }
         let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
-        if segs.len() >= 2 && matches!(segs[0], "shorts" | "live") && segs[1].len() >= 6 {
+        if segs.len() >= 2 && matches!(segs[0], "shorts" | "live") && is_valid_yt_id(segs[1]) {
             return Some(format!("https://www.youtube.com/watch?v={}", segs[1]));
         }
         return None;
@@ -94,15 +118,15 @@ pub fn extract_auto_video_url(raw: &str) -> Option<String> {
     if host.ends_with("vkvideo.ru") || host.ends_with("vk.com") || host.ends_with("vk.ru") {
         if let Some((_, z)) = u.query_pairs().find(|(k, _)| k == "z") {
             let z_clean = z.split('/').next().unwrap_or("");
-            if z_clean.starts_with("video") && z_clean.contains('_') {
-                return Some(format!("https://vkvideo.ru/{z_clean}"));
+            if let Some(id) = z_clean.strip_prefix("video") {
+                if is_valid_vk_video_pair(id) {
+                    return Some(format!("https://vkvideo.ru/video{id}"));
+                }
             }
         }
         if let Some(rest) = path_low.strip_prefix("/video") {
             let id = rest.trim_matches('/').split('/').next().unwrap_or("");
-            if (id.starts_with('-') || id.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false))
-                && id.contains('_')
-            {
+            if is_valid_vk_video_pair(id) {
                 return Some(format!("https://vkvideo.ru/video{id}"));
             }
         }
@@ -463,6 +487,12 @@ mod tests {
         assert_eq!(
             extract_auto_video_url("https://www.twitch.tv/videos/2345678901").as_deref(),
             Some("https://www.twitch.tv/videos/2345678901")
+        );
+        assert_eq!(extract_auto_video_url("https://vkvideo.ru/video_not_digits"), None);
+        assert_eq!(extract_auto_video_url("https://www.youtube.com/watch?v=bad!id"), None);
+        assert_eq!(
+            extract_auto_video_url("https://youtu.be/dQw4w9WgXcQ?t=10").as_deref(),
+            Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
         );
     }
 }

@@ -47,6 +47,8 @@
     rtcRecvPromise: null,
     rtcConsumers: new Map(),
     voiceVolume: 1,
+    playerVolume: 1,
+    playerMuted: false,
     ecoMode: false,
     favorites: [],
     serverLikes: [],
@@ -1166,6 +1168,9 @@
   }
 
   function setHomeTab(tab) {
+    if ($('browse-bar') && !$('browse-bar').classList.contains('hidden')) {
+      send({ cmd: 'close_provider_picker' });
+    }
     state.homeTab = tab;
     const isFriends = tab === 'friends';
     const isSettings = tab === 'settings';
@@ -1407,6 +1412,9 @@
         setAmbient(firstThumb, true);
         return;
       }
+    }
+    if ($('browse-bar') && !$('browse-bar').classList.contains('hidden')) {
+      send({ cmd: 'close_provider_picker' });
     }
     const isNewMesh = r.meshId !== state.lastMeshId;
     state.lastMeshId = r.meshId || '';
@@ -1851,7 +1859,7 @@
     } else if (evt.type === 'chatImageReady') {
       if (!evt.ok) { showToast(evt.error || 'Не удалось загрузить фото', 'err'); return; }
       if (state.room?.active && (!evt.meshId || evt.meshId === state.room.mesh_id)) {
-        send({ cmd: 'deliver_chat_image', url: evt.url, text: evt.text || '', replyId: evt.replyId || null });
+        send({ cmd: 'deliver_chat_image', meshId: evt.meshId || state.room.meshId || '', url: evt.url, text: evt.text || '', replyId: evt.replyId || null });
       }
     } else if (evt.type === 'recents') {
       state.recents = evt.items || [];
@@ -2421,14 +2429,46 @@
     const vb = e.target.closest('[data-vote-url]');
     if (vb) send({ cmd: 'cast_vote', url: vb.dataset.voteUrl });
   });
+  function applyPlayerVolume() {
+    const vol = Math.max(0, Math.min(1, Number(state.playerVolume)));
+    const muted = !!state.playerMuted || vol === 0;
+    const pct = Math.round(vol * 100);
+    const muteBtn = $('btn-player-mute');
+    if (muteBtn) {
+      muteBtn.style.opacity = muted ? '0.45' : '1';
+      muteBtn.setAttribute('aria-pressed', muted ? 'true' : 'false');
+    }
+    const vid = $('video-stage')?.querySelector('#direct-video');
+    if (vid) { vid.volume = vol; vid.muted = muted; return; }
+    const iframe = $('video-stage')?.querySelector('iframe');
+    if (!iframe || !iframe.contentWindow) return;
+    const src = iframe.getAttribute('src') || '';
+    const cw = iframe.contentWindow;
+    if (src.includes('youtube.com/embed/')) {
+      try {
+        cw.postMessage(JSON.stringify({ event: 'command', func: muted ? 'mute' : 'unMute', args: [] }), 'https://www.youtube.com');
+        cw.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [pct] }), 'https://www.youtube.com');
+      } catch {}
+    } else if (src.includes('player.vimeo.com/video/')) {
+      try { cw.postMessage(JSON.stringify({ method: 'setVolume', value: muted ? 0 : vol }), 'https://player.vimeo.com'); } catch {}
+    } else if (src.includes('w.soundcloud.com/player/')) {
+      try { cw.postMessage(JSON.stringify({ method: 'setVolume', value: muted ? 0 : pct }), 'https://w.soundcloud.com'); } catch {}
+    }
+  }
   $('rng-player-vol')?.addEventListener('input', (e) => {
     const v = Math.max(0, Math.min(100, Number(e.target.value) || 0)) / 100;
-    const vid = $('video-stage')?.querySelector('#direct-video');
-    if (vid) { vid.volume = v; vid.muted = v === 0; }
+    state.playerVolume = v;
+    state.playerMuted = v === 0;
+    applyPlayerVolume();
   });
   $('btn-player-mute')?.addEventListener('click', () => {
-    const vid = $('video-stage')?.querySelector('#direct-video');
-    if (vid) vid.muted = !vid.muted;
+    state.playerMuted = !state.playerMuted;
+    const slider = $('rng-player-vol');
+    if (!state.playerMuted && state.playerVolume === 0) {
+      state.playerVolume = 1;
+      if (slider) slider.value = '100';
+    }
+    applyPlayerVolume();
   });
     $('btn-upm-block').addEventListener('click', () => {
     const uid = state.viewingProfileUid;
@@ -2528,6 +2568,10 @@
       }
       if (document.body.classList.contains('room-fullscreen')) {
         document.body.classList.remove('room-fullscreen');
+        return;
+      }
+      if ($('browse-bar') && !$('browse-bar').classList.contains('hidden')) {
+        send({ cmd: 'close_provider_picker' });
         return;
       }
       $('emoji-popover').classList.add('hidden');
@@ -3831,7 +3875,13 @@
   // Wave 5: Shared image file -> base64 helper (JPEG/PNG/WebP up to 5 MB)
   function readImageFileBase64(file, cb) {
     if (!file) return;
-    const mime = String(file.type || '').toLowerCase();
+    let mime = String(file.type || '').toLowerCase();
+    if (!mime && file.name) {
+      const ext = String(file.name).split('.').pop().toLowerCase();
+      if (ext === 'jpg' || ext === 'jpeg') mime = 'image/jpeg';
+      else if (ext === 'png') mime = 'image/png';
+      else if (ext === 'webp') mime = 'image/webp';
+    }
     if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(mime)) {
       showToast('Поддерживаются только JPG, PNG и WebP.', 'err');
       return;
@@ -3905,9 +3955,5 @@
   $('btn-browse-create')?.addEventListener('click', () => {
     send({ cmd: 'picker_use_current' });
   });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && $('browse-bar') && !$('browse-bar').classList.contains('hidden')) {
-      send({ cmd: 'close_provider_picker' });
-    }
-  });
+
 })();

@@ -2191,6 +2191,17 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
         }
         "deliver_chat_image" => {
             let Some(room) = st.room.as_ref() else { return };
+            let target_mesh = msg.get("meshId").and_then(|x| x.as_str()).unwrap_or("");
+            if !target_mesh.is_empty()
+                && st
+                    .room_meta
+                    .as_ref()
+                    .map(|m| m.mesh_id.as_str())
+                    .unwrap_or("")
+                    != target_mesh
+            {
+                return;
+            }
             let url = msg.get("url").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
             let text = msg.get("text").and_then(|x| x.as_str()).unwrap_or("").to_owned();
             let reply_id = msg.get("replyId").and_then(|x| x.as_str());
@@ -2961,16 +2972,23 @@ fn tick_shell() {
                         push_event(wv, &json!({ "type": "pickerClosed" }));
                     }
                     if let Some(session) = st.auth.snapshot().session {
-                        toast(st, "Открываем видео в комнате…", "info");
-                        let auth_client = st.auth.client();
-                        let (tx, rx) = mpsc::channel();
-                        st.create_room_rx = Some(rx);
-                        thread::spawn(move || {
-                            let mesh =
-                                RaveApi::new(auth_client).create_provider_mesh(&session, &prov, &url);
-                            let _ = tx.send(CreateRoomResult { mesh });
-                        });
+                        if st.create_room_rx.is_some() {
+                            toast(st, "Комната уже создаётся…", "info");
+                        } else {
+                            toast(st, "Открываем видео в комнате…", "info");
+                            let auth_client = st.auth.client();
+                            let (tx, rx) = mpsc::channel();
+                            st.create_room_rx = Some(rx);
+                            thread::spawn(move || {
+                                let mesh = RaveApi::new(auth_client)
+                                    .create_provider_mesh(&session, &prov, &url);
+                                let _ = tx.send(CreateRoomResult { mesh });
+                            });
+                        }
                     } else {
+                        if let Some(wv) = &st.webview {
+                            push_event(wv, &json!({ "type": "createRoomDone", "ok": false }));
+                        }
                         toast(st, "Сначала войдите в аккаунт Rave.", "err");
                     }
                 }
@@ -3380,7 +3398,9 @@ pub fn run_with_link(initial_link: Option<String>) -> Result<(), String> {
             )
             .map_err(|e| format!("SetVirtualHostNameToFolderMapping: {e}"))?;
         }
-        let tx = SHELL.with(|c| c.borrow().as_ref().unwrap().ipc_tx.clone());
+        let tx = SHELL
+            .with(|c| c.borrow().as_ref().map(|s| s.ipc_tx.clone()))
+            .ok_or_else(|| "Shell state not initialized".to_string())?;
         let mut token = 0i64;
         webview
             .add_WebMessageReceived(

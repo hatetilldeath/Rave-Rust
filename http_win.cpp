@@ -186,7 +186,14 @@ extern "C" int win_http_request(
     unsigned char buf[16384];
     DWORD avail = 0;
     unsigned long long total_read = 0;
-    while (WinHttpQueryDataAvailable(hReq, &avail)) {
+    for (;;) {
+        avail = 0;
+        if (!WinHttpQueryDataAvailable(hReq, &avail)) {
+            DWORD e = GetLastError();
+            WinHttpCloseHandle(hReq);
+            WinHttpCloseHandle(hConnect);
+            return fail(L"WinHttpQueryDataAvailable failed", e);
+        }
         if (avail == 0) break;
         DWORD to_read = avail > sizeof(buf) ? (DWORD)sizeof(buf) : avail;
         DWORD read_now = 0;

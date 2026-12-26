@@ -798,6 +798,7 @@ fn pick_playable_from_resource_json(json: &Value) -> Option<String> {
             if (s.starts_with("https://") || s.starts_with("http://")) && !is_rave_resource_url(s) {
                 if s.contains("vkvideo.")
                     || s.contains("vk.com")
+                    || s.contains("vk.ru")
                     || s.contains("youtube.com")
                     || s.contains("youtu.be")
                     || s.contains("rutube.ru")
@@ -1331,6 +1332,14 @@ impl RaveApi {
                 })?;
             let scrape_json: Value = serde_json::from_slice(&scrape_resp.body)
                 .map_err(|e| format!("videos/web/scrape JSON error: {e}"))?;
+            if scrape_json.get("success").and_then(|x| x.as_bool()) == Some(false) {
+                let msg = scrape_json
+                    .get("message")
+                    .or_else(|| scrape_json.get("error"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("На этой странице не найдено видео для комнаты Rave.");
+                return Err(msg.to_owned());
+            }
             let scrape_data = scrape_json.get("data").unwrap_or(&scrape_json);
             let scrape_id = scrape_data
                 .get("id")
@@ -1369,6 +1378,14 @@ impl RaveApi {
                 .map_err(ApiError::into_message)?;
             let res_json: Value = serde_json::from_slice(&res_resp.body)
                 .map_err(|e| format!("videos/web JSON error: {e}"))?;
+            if res_json.get("success").and_then(|x| x.as_bool()) == Some(false) {
+                let msg = res_json
+                    .get("message")
+                    .or_else(|| res_json.get("error"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("Сервер Rave отклонил создание веб-ресурса.");
+                return Err(msg.to_owned());
+            }
             let resource_id = extract_resource_id(&res_json)
                 .ok_or_else(|| "Сервер Rave не вернул ID веб-ресурса.".to_string())?;
             let detected = if prov.is_empty() || prov == "web" {
