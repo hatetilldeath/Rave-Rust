@@ -1787,7 +1787,7 @@
         const div = document.createElement('div');
         div.className = `chat-msg${own ? ' own' : ''}${grouped ? ' group-cont' : ''}`;
         const replyHtml = c.replyText
-          ? `<div class="chat-reply-quote">${esc(c.replyText)}</div>`
+          ? `<div class="chat-reply-quote" data-reply-target="${esc(c.replyToId || c.replyId || '')}" data-reply-snippet="${esc(c.replyText)}" title="Перейти к сообщению">${esc(c.replyText)}</div>`
           : '';
         const safeMedia = safeHttpUrl(c.mediaUrl);
         const mediaHtml = safeMedia
@@ -4485,13 +4485,11 @@
     e.target.value = '';
     readImageFileBase64(file, (mime, data) => {
       const caption = $('chat-input')?.value.trim() || '';
-      const replyId = state.replyTarget?.id || null;
+      const replyId = state.replyTarget?.extId || state.replyTarget?.id || null;
       send({ cmd: 'send_chat_image', mime, data, text: caption, replyId });
       if ($('chat-input')) $('chat-input').value = '';
-      if (state.replyTarget) {
-        state.replyTarget = null;
-        $('chat-reply-bar')?.classList.add('hidden');
-      }
+      setReplyTarget(null);
+      send({ cmd: 'typing', active: false });
     });
   });
 
@@ -4651,10 +4649,48 @@
   const uploadRoomFile = (file) => readImageFileBase64(file, (mime, data) => {
     if (!state.room?.active) return;
     const caption = $('chat-input')?.value.trim() || '';
-    const replyId = state.replyTarget?.id || null;
+    const replyId = state.replyTarget?.extId || state.replyTarget?.id || null;
     send({ cmd: 'send_chat_image', mime, data, text: caption, replyId });
     if ($('chat-input')) $('chat-input').value = '';
-    if (state.replyTarget) { state.replyTarget = null; $('chat-reply-bar')?.classList.add('hidden'); }
+    setReplyTarget(null);
+    send({ cmd: 'typing', active: false });
+  });
+  // v0.68.0: Click quote to jump & flash + double-click message to reply
+  $('room-chat-list')?.addEventListener('click', (e) => {
+    const q = e.target.closest('.chat-reply-quote');
+    if (!q) return;
+    const list = $('room-chat-list');
+    const tid = q.dataset.replyTarget || '';
+    let target = tid ? [...list.querySelectorAll('.chat-msg')].find((el) => el.dataset.msgKey === tid) : null;
+    if (!target && q.dataset.replySnippet) {
+      const snip = q.dataset.replySnippet.trim().slice(0, 48).toLowerCase();
+      if (snip) {
+        target = [...list.querySelectorAll('.chat-msg')].find((el) => {
+          if (el.contains(q)) return false;
+          const t = el.querySelector('.chat-msg-text')?.textContent?.trim().toLowerCase() || '';
+          return t && (t.includes(snip) || snip.includes(t));
+        });
+      }
+    }
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      target.classList.remove('msg-flash');
+      void target.offsetWidth;
+      target.classList.add('msg-flash');
+    }
+  });
+  $('room-chat-list')?.addEventListener('dblclick', (e) => {
+    if (e.target.closest('button, a, img, .chat-reply-quote')) return;
+    const msgEl = e.target.closest('.chat-msg');
+    if (!msgEl) return;
+    const btn = msgEl.querySelector('[data-reply-ext]');
+    if (!btn) return;
+    setReplyTarget({
+      extId: btn.dataset.replyExt,
+      name: btn.dataset.replyName,
+      text: btn.dataset.replyText,
+    });
+    $('chat-input')?.focus();
   });
   const uploadDmFile = (file) => readImageFileBase64(file, (mime, data) => {
     const tid = state.activeDmThreadId;
