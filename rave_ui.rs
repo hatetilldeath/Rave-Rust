@@ -209,28 +209,35 @@ fn show_tray_balloon(hwnd: HWND, title: &str, body: &str) {
 }
 
 fn is_windows_autostart_enabled() -> bool {
+    use std::os::windows::process::CommandExt;
     use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     Command::new("reg")
         .args(["query", key, "/v", "Rave-Rust"])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
 }
 
 fn set_windows_autostart(enabled: bool) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
     use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     let status = if enabled {
         let exe = std::env::current_exe().map_err(|e| format!("exe path: {e}"))?;
         let quoted = format!("\"{}\"", exe.display());
         Command::new("reg")
             .args(["add", key, "/v", "Rave-Rust", "/t", "REG_SZ", "/d", &quoted, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
             .status()
             .map_err(|e| format!("reg add: {e}"))?
     } else {
         Command::new("reg")
             .args(["delete", key, "/v", "Rave-Rust", "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
             .status()
             .map_err(|e| format!("reg delete: {e}"))?
     };
@@ -454,11 +461,13 @@ fn copy_to_clipboard(hwnd: HWND, text: &str) -> bool {
         };
         let dst = GlobalLock(mem) as *mut u16;
         if dst.is_null() {
+            let _ = windows::Win32::Foundation::GlobalFree(Some(mem));
             return false;
         }
         std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
         let _ = GlobalUnlock(mem);
         if OpenClipboard(Some(hwnd)).is_err() {
+            let _ = windows::Win32::Foundation::GlobalFree(Some(mem));
             return false;
         }
         let ok = EmptyClipboard().is_ok()
@@ -468,6 +477,9 @@ fn copy_to_clipboard(hwnd: HWND, text: &str) -> bool {
             )
             .is_ok();
         let _ = CloseClipboard();
+        if !ok {
+            let _ = windows::Win32::Foundation::GlobalFree(Some(mem));
+        }
         ok
     }
 }
@@ -605,7 +617,7 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                 .unwrap_or("")
                 .trim()
                 .to_owned();
-            if !url.starts_with("https://github.com/hatetilldeath/Rave-Rust/") {
+            if !url.starts_with("https://github.com/hatetilldeath/Rave-Rust/releases/download/") {
                 toast(st, "Недопустимая ссылка обновления", "err");
                 return;
             }
@@ -613,16 +625,29 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
             st.dm_rx.push(rx);
             thread::spawn(move || {
                 use crate::rave_auth::{HttpTransport, WinHttpTransport};
+                use std::io::Write;
                 let ua = format!("Rave-Rust/{}", env!("CARGO_PKG_VERSION"));
                 let payload = match WinHttpTransport.request("GET", &url, &[("User-Agent", ua.as_str())], &[], 30_000) {
-                    Ok(resp) if resp.status >= 200 && resp.status < 300 && resp.body.len() > 100_000 => {
-                        let dst = std::env::temp_dir().join("Rave-Rust-Setup.exe");
-                        match fs::write(&dst, &resp.body) {
+                    Ok(resp) if resp.status >= 200 && resp.status < 300 && resp.body.len() > 100_000 && resp.body.starts_with(b"MZ") => {
+                        let ts = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis())
+                            .unwrap_or(0);
+                        let dst = std::env::temp_dir().join(format!("Rave-Rust-Setup-{}-{ts}.exe", std::process::id()));
+                        let wrote = fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&dst)
+                            .and_then(|mut f| f.write_all(&resp.body));
+                        match wrote {
                             Ok(()) => {
                                 let _ = std::process::Command::new(&dst).spawn();
                                 json!({ "type": "updateDownloaded", "ok": true, "message": "Установщик загружен и запущен" })
                             }
-                            Err(e) => json!({ "type": "updateDownloaded", "ok": false, "message": format!("Ошибка записи: {e}") }),
+                            Err(e) => {
+                                let _ = fs::remove_file(&dst);
+                                json!({ "type": "updateDownloaded", "ok": false, "message": format!("Ошибка записи: {e}") })
+                            }
                         }
                     }
                     _ => json!({ "type": "updateDownloaded", "ok": false, "message": "Откройте релиз в браузере для скачивания", "fallbackUrl": "https://github.com/hatetilldeath/Rave-Rust/releases" }),
@@ -1518,6 +1543,7 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                     Ok((url, title, thumb)) => json!({
                         "type": "roomVideoSwitched",
                         "ok": true,
+                        "meshId": mesh_id,
                         "url": url,
                         "title": title,
                         "thumb": thumb,
@@ -1872,6 +1898,12 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
             };
             match RaveRoomBackend::connect(st.auth.client(), session, mesh_id) {
                 Ok(backend) => {
+                    if st.room.is_some() {
+                        st.room = None;
+                        st.room_meta = None;
+                        st.last_room_ver = 0;
+                        sync_room(st, true);
+                    }
                     st.room = Some(backend);
                     st.room_meta = Some(meta);
                     st.last_room_ver = 0;
@@ -2160,20 +2192,24 @@ fn sync_dm_events(st: &mut ShellState) {
         }
         if payload.get("type").and_then(|x| x.as_str()) == Some("roomVideoSwitched") {
             if payload.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+                let target_mesh = payload.get("meshId").and_then(|x| x.as_str());
                 if let Some(meta) = st.room_meta.as_mut() {
-                    if let Some(u) = payload.get("url").and_then(|x| x.as_str()) {
-                        meta.video_url = Some(u.to_owned());
+                    if target_mesh.is_none() || target_mesh == Some(meta.mesh_id.as_str()) {
+                        if let Some(u) = payload.get("url").and_then(|x| x.as_str()) {
+                            meta.video_url = Some(u.to_owned());
+                        }
+                        if let Some(t) = payload.get("title").and_then(|x| x.as_str()) {
+                            meta.video_title = Some(t.to_owned());
+                        }
+                        if let Some(th) = payload.get("thumb").and_then(|x| x.as_str()) {
+                            meta.video_thumbnail = Some(th.to_owned());
+                        }
+                        meta.video_provider = Some("youtube".into());
+                        meta.video_duration_ms = 0;
+                        toast(st, "Видео в комнате переключено", "ok");
+                        sync_room(st, true);
                     }
-                    if let Some(t) = payload.get("title").and_then(|x| x.as_str()) {
-                        meta.video_title = Some(t.to_owned());
-                    }
-                    if let Some(th) = payload.get("thumb").and_then(|x| x.as_str()) {
-                        meta.video_thumbnail = Some(th.to_owned());
-                    }
-                    meta.video_provider = Some("youtube".into());
                 }
-                toast(st, "Видео в комнате переключено", "ok");
-                sync_room(st, true);
             } else {
                 let e = payload.get("error").and_then(|x| x.as_str()).unwrap_or("Не удалось переключить видео");
                 toast(st, e, "err");
@@ -2226,6 +2262,12 @@ fn sync_create_room(st: &mut ShellState) {
                     };
                     match RaveRoomBackend::connect(st.auth.client(), session, mesh.id) {
                         Ok(backend) => {
+                            if st.room.is_some() {
+                                st.room = None;
+                                st.room_meta = None;
+                                st.last_room_ver = 0;
+                                sync_room(st, true);
+                            }
                             st.room = Some(backend);
                             st.room_meta = Some(meta);
                             st.last_room_ver = 0;
@@ -2713,6 +2755,14 @@ pub fn run_with_link(initial_link: Option<String>) -> Result<(), String> {
         }
     };
 
+    // Keep WebView2 disk cache and background services lean BEFORE spawning auth background threads.
+    if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
+        std::env::set_var(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "--disk-cache-size=25165824 --media-cache-size=16777216 --renderer-process-limit=1 --disable-background-networking --disable-component-update --disable-breakpad",
+        );
+    }
+
     let (ipc_tx, ipc_rx) = mpsc::channel::<String>();
     add_tray_icon(hwnd, app_icon.0 as isize);
     let auth = AuthController::new(default_store_path());
@@ -2748,14 +2798,6 @@ pub fn run_with_link(initial_link: Option<String>) -> Result<(), String> {
             initialized: false,
         });
     });
-
-    // Keep WebView2 disk cache and background services lean without touching user data/auth.
-    if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
-        std::env::set_var(
-            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-            "--disk-cache-size=25165824 --media-cache-size=16777216 --renderer-process-limit=1 --disable-background-networking --disable-component-update --disable-breakpad",
-        );
-    }
     let cache_dir = data_dir.join("EBWebView").join("Default").join("Cache");
     let cache_data = cache_dir.join("Cache_Data");
     let mut total_bytes: u64 = 0;

@@ -397,22 +397,33 @@ fn parse_ts_ms(v: Option<&Value>) -> i64 {
     match v {
         Some(Value::Number(n)) => {
             if let Some(i) = n.as_i64() {
-                if i > 1_000_000_000_000 { i } else { i * 1000 }
+                if i.abs() > 1_000_000_000_000 { i } else { i.saturating_mul(1000) }
             } else if let Some(f) = n.as_f64() {
-                if f > 1_000_000_000_000.0 { f as i64 } else { (f * 1000.0) as i64 }
+                if f.abs() > 1_000_000_000_000.0 { f as i64 } else { (f * 1000.0) as i64 }
             } else {
                 0
             }
         }
         Some(Value::String(s)) => {
             if let Ok(i) = s.trim().parse::<i64>() {
-                if i > 1_000_000_000_000 { i } else { i * 1000 }
+                if i.abs() > 1_000_000_000_000 { i } else { i.saturating_mul(1000) }
             } else {
                 0
             }
         }
         _ => 0,
     }
+}
+
+fn validate_path_segment(raw: &str, err_msg: &str) -> Result<String, String> {
+    let s = raw.trim();
+    if s.is_empty()
+        || s.contains("..")
+        || s.chars().any(|c| matches!(c, '/' | '\\' | '?' | '#' | '%') || c.is_whitespace() || c.is_control())
+    {
+        return Err(err_msg.into());
+    }
+    Ok(s.to_owned())
 }
 
 pub fn parse_dm_message(v: &Value) -> Option<DmMessage> {
@@ -432,7 +443,13 @@ pub fn parse_dm_message(v: &Value) -> Option<DmMessage> {
         .get("media")
         .and_then(|x| x.as_array())
         .and_then(|arr| arr.first())
-        .and_then(|m| non_empty_str(m, &["url", "thumbnailUrl"]));
+        .and_then(|m| {
+            m.as_str()
+                .map(str::trim)
+                .filter(|s| s.starts_with("https://"))
+                .map(ToOwned::to_owned)
+                .or_else(|| non_empty_str(m, &["url", "thumbnailUrl"]))
+        });
     if text.is_empty() && media_url.is_none() {
         return None;
     }
@@ -499,8 +516,15 @@ pub fn parse_dm_thread(v: &Value, self_id: u64) -> Option<DmThread> {
             peer_id
                 .map(|id| format!("User {id}"))
                 .unwrap_or_else(|| {
-                    let tail_start = thread_id.len().saturating_sub(6);
-                    format!("Чат {}", &thread_id[tail_start..])
+                    let tail: String = thread_id
+                        .chars()
+                        .rev()
+                        .take(6)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    format!("Чат {tail}")
                 })
         });
     let peer_avatar = peer.and_then(pick_avatar);
@@ -1137,7 +1161,8 @@ impl RaveApi {
             return Err("Укажите новое имя или хэндл.".into());
         }
         let body = Value::Object(obj);
-        self.auth
+        let resp = self
+            .auth
             .gatekeeper_request(
                 "PUT",
                 "users/self/display",
@@ -1145,8 +1170,18 @@ impl RaveApi {
                 Some(&body),
                 10_000,
             )
-            .map(|_| ())
-            .map_err(ApiError::into_message)
+            .map_err(ApiError::into_message)?;
+        if let Ok(json) = serde_json::from_slice::<Value>(&resp.body) {
+            if json.get("success").and_then(|x| x.as_bool()) == Some(false) {
+                let msg = json
+                    .get("message")
+                    .or_else(|| json.get("error"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("Сервер отклонил обновление профиля.");
+                return Err(msg.into());
+            }
+        }
+        Ok(())
     }
 
     pub fn unfriend_user(&self, session: &RaveSession, target_user_id: u64) -> Result<(), String> {
@@ -1253,10 +1288,7 @@ impl RaveApi {
         session: &RaveSession,
         history_id: &str,
     ) -> Result<(), String> {
-        let hid = history_id.trim();
-        if hid.is_empty() || hid.contains('/') || hid.contains('?') {
-            return Err("Некорректный ID записи истории.".into());
-        }
+        let hid = validate_path_segment(history_id, "Некорректный ID записи истории.")?;
         self.auth
             .gatekeeper_request(
                 "DELETE",
@@ -1657,12 +1689,82 @@ impl RaveApi {
 
     // ---- #3: Direct Messages (Wallace) ----
 
-    pub fn list_dm_threads(&self, session: &RaveSession) -> Result<Vec<DmThread>, String> {
+    fn get_user_profiles_batch(
+        &self,
+        session: &RaveSession,
+        ids: &[u64],
+    ) -> std::collections::HashMap<u64, (String, Option<String>)> {
+        let mut out = std::collections::HashMap::new();
+        if ids.is_empty() {
+            return out;
+        }
+        let body = serde_json::json!({
+            "ids": ids,
+            "deviceId": session.device_id,
+        });
+        let Ok(resp) = self.auth.gatekeeper_request(
+            "POST",
+            "users/list",
+            Some(session.bearer_token()),
+            Some(&body),
+            10_000,
+        ) else {
+            return out;
+        };
+        let Ok(json) = serde_json::from_slice::<Value>(&resp.body) else {
+            return out;
+        };
+        let arr = json
+            .get("data")
+            .and_then(|d| {
+                d.as_array()
+                    .or_else(|| d.get("users").and_then(|u| u.as_array()))
+                    .or_else(|| d.get("profiles").and_then(|u| u.as_array()))
+            })
+            .or_else(|| json.as_array());
+        if let Some(items) = arr {
+            for item in items {
+                let u = item.get("user").or_else(|| item.get("profile")).unwrap_or(item);
+                let uid = u
+                    .get("id")
+                    .or_else(|| u.get("userId"))
+                    .or_else(|| u.get("user_id"))
+                    .and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())));
+                if let Some(uid) = uid {
+                    if let Some(name) = non_empty_str(u, &["displayName", "display_name", "name", "handle", "firstName"]) {
+                        let av = pick_avatar(u);
+                        out.insert(uid, (name, av));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn wallace_request_authed(
+        &self,
+        session: &RaveSession,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        timeout_ms: i32,
+    ) -> Result<crate::rave_auth::HttpResponse, String> {
         let jwt = self.auth.fetch_dm_jwt(session).map_err(ApiError::into_message)?;
-        let resp = self
-            .auth
-            .wallace_request("GET", "dms/", &jwt, None, 12_000)
-            .map_err(ApiError::into_message)?;
+        match self.auth.wallace_request(method, path, &jwt, body, timeout_ms) {
+            Ok(resp) => Ok(resp),
+            Err(ApiError::Http(401, _)) => {
+                self.auth.clear_dm_jwt_cache();
+                let fresh_jwt = self.auth.fetch_dm_jwt(session).map_err(ApiError::into_message)?;
+                self.auth
+                    .wallace_request(method, path, &fresh_jwt, body, timeout_ms)
+                    .map_err(ApiError::into_message)
+            }
+            Err(e) => Err(e.into_message()),
+        }
+    }
+
+    pub fn list_dm_threads(&self, session: &RaveSession) -> Result<Vec<DmThread>, String> {
+        let resp = self.wallace_request_authed(session, "GET", "dms/", None, 12_000)?;
         let json: Value =
             serde_json::from_slice(&resp.body).map_err(|e| format!("dms/ JSON error: {e}"))?;
         let self_id = session.user_id.unwrap_or(0);
@@ -1679,34 +1781,29 @@ impl RaveApi {
             .unwrap_or_default();
         threads.sort_by(|a, b| b.last_ts_ms.cmp(&a.last_ts_ms));
 
-        // Enrich opposingUser-only threads with display name + Rave avatar (capped at 12 unique peers).
-        let mut profile_cache: std::collections::HashMap<u64, Option<(String, Option<String>)>> =
-            std::collections::HashMap::new();
-        for t in threads.iter_mut() {
-            let needs_enrich = t.peer_name.starts_with("User ") || t.peer_avatar.is_none();
-            if !needs_enrich {
-                continue;
-            }
-            if let Some(pid) = t.peer_id {
-                let entry = if let Some(cached) = profile_cache.get(&pid) {
-                    cached.clone()
-                } else if profile_cache.len() < 12 {
-                    let fetched = self.get_profile(session, pid).ok().and_then(|p| {
-                        let name = non_empty_str(&p, &["displayName", "name", "handle"])?;
-                        let av = pick_avatar(&p);
-                        Some((name, av))
-                    });
-                    profile_cache.insert(pid, fetched.clone());
-                    fetched
-                } else {
-                    None
-                };
-                if let Some((name, av)) = entry {
-                    if t.peer_name.starts_with("User ") {
-                        t.peer_name = name;
+        // Batch-enrich opposingUser-only threads via POST users/list (1 round-trip instead of N).
+        let missing_ids: Vec<u64> = {
+            let mut set = std::collections::HashSet::new();
+            for t in &threads {
+                if t.peer_name.starts_with("User ") || t.peer_avatar.is_none() {
+                    if let Some(pid) = t.peer_id {
+                        set.insert(pid);
                     }
-                    if t.peer_avatar.is_none() {
-                        t.peer_avatar = av;
+                }
+            }
+            set.into_iter().take(50).collect()
+        };
+        if !missing_ids.is_empty() {
+            let profiles = self.get_user_profiles_batch(session, &missing_ids);
+            for t in threads.iter_mut() {
+                if let Some(pid) = t.peer_id {
+                    if let Some((name, av)) = profiles.get(&pid) {
+                        if t.peer_name.starts_with("User ") {
+                            t.peer_name = name.clone();
+                        }
+                        if t.peer_avatar.is_none() {
+                            t.peer_avatar = av.clone();
+                        }
                     }
                 }
             }
@@ -1719,12 +1816,8 @@ impl RaveApi {
         session: &RaveSession,
         target_user_id: u64,
     ) -> Result<DmThread, String> {
-        let jwt = self.auth.fetch_dm_jwt(session).map_err(ApiError::into_message)?;
         let body = serde_json::json!({ "targetUserId": target_user_id });
-        let resp = self
-            .auth
-            .wallace_request("POST", "dms/thread", &jwt, Some(&body), 12_000)
-            .map_err(ApiError::into_message)?;
+        let resp = self.wallace_request_authed(session, "POST", "dms/thread", Some(&body), 12_000)?;
         let json: Value = serde_json::from_slice(&resp.body)
             .map_err(|e| format!("POST dms/thread JSON error: {e}"))?;
         let data = json.get("data").unwrap_or(&json);
@@ -1737,15 +1830,8 @@ impl RaveApi {
         session: &RaveSession,
         thread_id: &str,
     ) -> Result<Vec<DmMessage>, String> {
-        let tid = thread_id.trim();
-        if tid.is_empty() || tid.contains('/') || tid.contains('?') {
-            return Err("Некорректный ID диалога.".into());
-        }
-        let jwt = self.auth.fetch_dm_jwt(session).map_err(ApiError::into_message)?;
-        let resp = self
-            .auth
-            .wallace_request("GET", &format!("dms/thread/{tid}"), &jwt, None, 12_000)
-            .map_err(ApiError::into_message)?;
+        let tid = validate_path_segment(thread_id, "Некорректный ID диалога.")?;
+        let resp = self.wallace_request_authed(session, "GET", &format!("dms/thread/{tid}"), None, 12_000)?;
         let json: Value = serde_json::from_slice(&resp.body)
             .map_err(|e| format!("dms/thread JSON error: {e}"))?;
         let arr = json
@@ -1765,26 +1851,27 @@ impl RaveApi {
         thread_id: &str,
         text: &str,
     ) -> Result<DmMessage, String> {
-        let tid = thread_id.trim();
+        let tid = validate_path_segment(thread_id, "Некорректный ID диалога.")?;
         let clean_text = text.trim();
-        if tid.is_empty() || tid.contains('/') || tid.contains('?') {
-            return Err("Некорректный ID диалога.".into());
-        }
         if clean_text.is_empty() {
             return Err("Пустое сообщение.".into());
         }
-        let jwt = self.auth.fetch_dm_jwt(session).map_err(ApiError::into_message)?;
         let correlate = format!("rave-rust-{}", now_ms());
         let body = serde_json::json!({
             "messageType": "MESSAGE",
             "messageBody": { "chat": clean_text },
             "correlateId": correlate,
         });
-        let resp = self
-            .auth
-            .wallace_request("POST", &format!("dms/thread/{tid}"), &jwt, Some(&body), 12_000)
-            .map_err(ApiError::into_message)?;
+        let resp = self.wallace_request_authed(session, "POST", &format!("dms/thread/{tid}"), Some(&body), 12_000)?;
         if let Ok(json) = serde_json::from_slice::<Value>(&resp.body) {
+            if json.get("success").and_then(|x| x.as_bool()) == Some(false) {
+                let msg = json
+                    .get("message")
+                    .or_else(|| json.get("error"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("Не удалось отправить сообщение.");
+                return Err(msg.into());
+            }
             let data = json.get("data").unwrap_or(&json);
             if let Some(m) = parse_dm_message(data) {
                 return Ok(m);

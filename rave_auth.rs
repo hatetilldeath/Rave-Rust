@@ -116,6 +116,9 @@ impl HttpTransport for WinHttpTransport {
         let url_w = wide_z(url);
         let mut hdr_str = String::new();
         for (k, v) in headers {
+            if k.bytes().chain(v.bytes()).any(|b| b == b'\r' || b == b'\n' || b == 0) {
+                return Err("Invalid HTTP header characters".into());
+            }
             hdr_str.push_str(k);
             hdr_str.push_str(": ");
             hdr_str.push_str(v);
@@ -336,14 +339,26 @@ fn load_or_create_store(path: Option<&Path>) -> StoredAuthFile {
 }
 
 fn save_store(path: Option<&Path>, data: &StoredAuthFile) -> Result<(), String> {
+    use std::sync::{Mutex, OnceLock};
+    static STORE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     let Some(p) = path else {
         return Ok(());
     };
+    let _guard = STORE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Some(parent) = p.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let json = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
-    fs::write(p, json).map_err(|e| e.to_string())
+    let tmp = p.with_extension(format!("json.tmp.{}", std::process::id()));
+    fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    if let Err(e) = fs::rename(&tmp, p) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1250,6 +1265,10 @@ impl AuthController {
     }
 
     pub fn apply_avatar_update(&self, avatar_url: &str) {
+        let is_signed_in = matches!(self.snapshot().status, AuthStatus::SignedIn(_));
+        if !is_signed_in {
+            return;
+        }
         if let Ok(Some(updated)) = self.client.persist_avatar_update(avatar_url) {
             self.set_state(
                 AuthStatus::SignedIn(updated.clone()),
@@ -1260,6 +1279,10 @@ impl AuthController {
     }
 
     pub fn apply_profile_update(&self, name: Option<&str>, handle: Option<&str>) {
+        let is_signed_in = matches!(self.snapshot().status, AuthStatus::SignedIn(_));
+        if !is_signed_in {
+            return;
+        }
         if let Ok(Some(updated)) = self.client.persist_profile_update(name, handle) {
             self.set_state(
                 AuthStatus::SignedIn(updated.clone()),
@@ -1524,9 +1547,15 @@ impl AuthController {
         let (_, _) = self.begin_attempt();
         let current = self.snapshot().session;
         let client = self.client.clone();
-        self.set_state(AuthStatus::Working("Выходим из аккаунта…".into()), None, "Выходим…");
-        let _ = client.logout(current.as_ref());
+        // Clear local session & transition UI immediately (no Win32 UI freeze).
+        let _ = client.persist_session(None);
+        client.clear_dm_jwt_cache();
         self.set_state(AuthStatus::SignedOut, None, "Вы вышли из аккаунта Rave.");
+        if let Some(s) = current {
+            thread::spawn(move || {
+                let _ = client.logout(Some(&s));
+            });
+        }
     }
 }
 

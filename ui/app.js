@@ -64,10 +64,12 @@
     loadingMeshes: false,
     filter: '',
     room: null,
+    lastMeshId: '',
     lastVideoKey: '',
     lastMembersKey: '',
     lastYtState: '',
     lastYtPosMs: 0,
+    lastYtSyncAt: 0,
     lastTypingSent: 0,
     typingStopTimer: null,
     replyTarget: null,
@@ -425,7 +427,8 @@
     state.lastAmbient = key;
     const el = $('ambient');
     if (safe) {
-      el.style.backgroundImage = `url("${safe}")`;
+      const cssSafe = safe.replace(/["\\]/g, (c) => `\\${c}`);
+      el.style.backgroundImage = `url("${cssSafe}")`;
       el.classList.toggle('has-thumb', !lobbyMode);
       el.classList.toggle('lobby-tint', lobbyMode);
     } else {
@@ -450,9 +453,33 @@
     });
   }
 
+  function resetAccountState() {
+    state.sections = { invited: [], friends: [], local: [], public: [] };
+    state.meshMap.clear();
+    state.friends = [];
+    state.friendRequests = [];
+    state.userSearchResults = [];
+    state.dmThreads = [];
+    state.dmMessages = [];
+    state.activeDmThreadId = null;
+    state.lastDmSig = '';
+    state.dmLastSeenByThread = {};
+    state.dmUnreadCount = 0;
+    state.historyItems = [];
+    state.blockedUsers = [];
+    state.publicCursor = null;
+    state.filter = '';
+    state.activeChip = 'all';
+    state.homeTab = 'rooms';
+    state.friendsSubTab = 'friends';
+    updateDmUnreadBadge();
+  }
+
   function renderAuth(a) {
+    const wasSignedIn = !!state.auth?.signedIn;
     state.auth = a;
     if (!a.signedIn) {
+      if (wasSignedIn) resetAccountState();
       $('view-login').classList.remove('hidden');
       $('view-app').classList.add('hidden');
       $('login-status').textContent = a.notice || '';
@@ -575,12 +602,17 @@
     $('media-lightbox-slot').innerHTML = '';
   }
 
+  function isHost(hostname, domain) {
+    const h = hostname.toLowerCase();
+    return h === domain || h.endsWith(`.${domain}`);
+  }
+
   function parseVimeoId(raw) {
     const safe = safeHttpUrl(raw);
     if (!safe) return null;
     try {
       const u = new URL(safe);
-      if (!u.hostname.toLowerCase().includes('vimeo.com')) return null;
+      if (!isHost(u.hostname, 'vimeo.com')) return null;
       const m = u.pathname.match(/\/(\d{6,14})/);
       return m ? m[1] : null;
     } catch { return null; }
@@ -591,8 +623,7 @@
     if (!safe) return null;
     try {
       const u = new URL(safe);
-      const h = u.hostname.toLowerCase();
-      if (!h.includes('vk.com') && !h.includes('vkvideo.ru')) return null;
+      if (!isHost(u.hostname, 'vk.com') && !isHost(u.hostname, 'vkvideo.ru')) return null;
       if (u.pathname.includes('video_ext.php')) return safe;
       const m = safe.match(/video(-?\d+)_(\d+)/i);
       if (m) return `https://vk.com/video_ext.php?oid=${m[1]}&id=${m[2]}&hd=2`;
@@ -605,8 +636,7 @@
     if (!safe) return null;
     try {
       const u = new URL(safe);
-      const h = u.hostname.toLowerCase();
-      if (!h.includes('twitch.tv')) return null;
+      if (!isHost(u.hostname, 'twitch.tv')) return null;
       const segs = u.pathname.split('/').filter(Boolean);
       if (segs[0] === 'videos' && segs[1] && /^\d+$/.test(segs[1])) {
         return `https://player.twitch.tv/?video=${segs[1]}&parent=rave-rust.local`;
@@ -616,6 +646,14 @@
       }
       return null;
     } catch { return null; }
+  }
+
+  function parseSoundCloudUrl(raw) {
+    const safe = safeHttpUrl(raw);
+    if (!safe) return false;
+    try {
+      return isHost(new URL(safe).hostname, 'soundcloud.com');
+    } catch { return false; }
   }
 
   function openUserProfile(uid, fallbackName, fallbackAvatar) {
@@ -642,7 +680,7 @@
     if (!safe) return null;
     try {
       const u = new URL(safe);
-      if (!u.hostname.toLowerCase().includes('rutube.ru')) return null;
+      if (!isHost(u.hostname, 'rutube.ru')) return null;
       const m = u.pathname.match(/\/(?:video|play\/embed)\/([a-zA-Z0-9_-]{10,48})/);
       return m ? m[1] : null;
     } catch { return null; }
@@ -988,7 +1026,11 @@
     const direct = stage.querySelector('#direct-video');
     const stateKey = play ? 'play' : 'pause';
     const stateChanged = state.lastYtState !== stateKey;
-    const seekNeeded = Math.abs((posMs || 0) - state.lastYtPosMs) > 6000;
+    const now = Date.now();
+    const expectedPosMs = state.lastYtState === 'play' && state.lastYtSyncAt
+      ? state.lastYtPosMs + Math.max(0, now - state.lastYtSyncAt)
+      : state.lastYtPosMs;
+    const seekNeeded = Math.abs((posMs || 0) - expectedPosMs) > 6000;
     const sec = Math.floor((posMs || 0) / 1000);
 
     if (direct) {
@@ -997,10 +1039,12 @@
         if (play) direct.play().catch(() => {});
         else direct.pause();
       }
-      if (seekNeeded && Number.isFinite(direct.duration) && direct.duration > 0) {
+      const curMs = Number.isFinite(direct.currentTime) ? direct.currentTime * 1000 : expectedPosMs;
+      if (Math.abs((posMs || 0) - curMs) > 4000 && Number.isFinite(direct.duration) && direct.duration > 0) {
         try { direct.currentTime = Math.min(direct.duration, (posMs || 0) / 1000); } catch {}
       }
       state.lastYtPosMs = posMs || 0;
+      state.lastYtSyncAt = now;
       return;
     }
 
@@ -1043,6 +1087,7 @@
       }
     }
     state.lastYtPosMs = posMs || 0;
+    state.lastYtSyncAt = now;
   }
 
   function updateRoomClock(posMs, durMs, play, rtt) {
@@ -1271,11 +1316,13 @@
     $('nav-home-row').classList.toggle('hidden', active);
     $('nav-room-row').classList.toggle('hidden', !active);
 
-    if (!active) {
+    if (!active || (state.lastMeshId && r.meshId !== state.lastMeshId)) {
       document.body.classList.remove('room-fullscreen');
+      state.lastMeshId = '';
       state.lastVideoKey = '';
       state.lastYtState = '';
       state.lastYtPosMs = 0;
+      state.lastYtSyncAt = 0;
       state.lastMembersKey = '';
       state.renderedChatIds.clear();
       state.lastMsgSender = null;
@@ -1300,12 +1347,16 @@
       $('btn-chat-unseen').classList.add('hidden');
       $('video-stage').innerHTML = '';
       $('room-chat-list').innerHTML = '';
-      const firstThumb = state.lobbyAmbientEnabled
-        ? ((state.sections.friends[0] || state.sections.public[0] || {}).video_thumbnail || '')
-        : '';
-      setAmbient(firstThumb, true);
-      return;
+      if (!active) {
+        const firstThumb = state.lobbyAmbientEnabled
+          ? ((state.sections.friends[0] || state.sections.public[0] || {}).video_thumbnail || '')
+          : '';
+        setAmbient(firstThumb, true);
+        return;
+      }
     }
+    const isNewMesh = r.meshId !== state.lastMeshId;
+    state.lastMeshId = r.meshId || '';
 
     setAmbient(r.videoThumbnail || '', false);
     $('room-nav-title').textContent = r.videoTitle || `Комната ${(r.meshId || '').slice(0, 8)}`;
@@ -1320,7 +1371,7 @@
     if (videoKey !== state.lastVideoKey) {
       state.lastVideoKey = videoKey;
       setReplyTarget(null);
-      $('chat-input').value = loadRoomDraft(r.meshId);
+      if (isNewMesh) $('chat-input').value = loadRoomDraft(r.meshId);
       const stage = $('video-stage');
       const overlay = $('video-overlay');
       if (ytId) {
@@ -1328,6 +1379,7 @@
         const originParam = encodeURIComponent(location.origin);
         state.lastYtState = r.play ? 'play' : 'pause';
         state.lastYtPosMs = r.posMs || 0;
+        state.lastYtSyncAt = Date.now();
         stage.innerHTML = `<iframe src="https://www.youtube.com/embed/${encodeURIComponent(ytId)}?start=${startSec}&autoplay=${r.play ? 1 : 0}&rel=0&enablejsapi=1&origin=${originParam}" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>`;
         overlay.classList.add('hidden');
       } else if (parseVimeoId(safeVideoUrl)) {
@@ -1339,16 +1391,20 @@
         stage.innerHTML = `<iframe src="https://rutube.ru/play/embed/${encodeURIComponent(rid)}" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
         overlay.classList.add('hidden');
       } else if (parseVkVideoEmbed(safeVideoUrl)) {
-        const vkSrc = parseVkVideoEmbed(safeVideoUrl);
+        const vkUrl = new URL(parseVkVideoEmbed(safeVideoUrl));
+        vkUrl.searchParams.set('autoplay', r.play ? '1' : '0');
+        vkUrl.searchParams.set('js_api', '1');
         state.lastYtState = r.play ? 'play' : 'pause';
         state.lastYtPosMs = r.posMs || 0;
-        stage.innerHTML = `<iframe src="${esc(vkSrc)}&autoplay=${r.play ? 1 : 0}&js_api=1" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>`;
+        state.lastYtSyncAt = Date.now();
+        stage.innerHTML = `<iframe src="${esc(vkUrl.toString())}" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>`;
         overlay.classList.add('hidden');
       } else if (parseTwitchEmbed(safeVideoUrl)) {
-        const twSrc = parseTwitchEmbed(safeVideoUrl);
-        stage.innerHTML = `<iframe src="${esc(twSrc)}&autoplay=${r.play ? 'true' : 'false'}" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
+        const twUrl = new URL(parseTwitchEmbed(safeVideoUrl));
+        twUrl.searchParams.set('autoplay', r.play ? 'true' : 'false');
+        stage.innerHTML = `<iframe src="${esc(twUrl.toString())}" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
         overlay.classList.add('hidden');
-      } else if (safeVideoUrl && safeVideoUrl.toLowerCase().includes('soundcloud.com/')) {
+      } else if (parseSoundCloudUrl(safeVideoUrl)) {
         stage.innerHTML = `<iframe src="https://w.soundcloud.com/player/?url=${encodeURIComponent(safeVideoUrl)}&auto_play=${r.play ? 'true' : 'false'}&visual=true" allow="autoplay"></iframe>`;
         overlay.classList.add('hidden');
       } else if (isDirect) {
@@ -1607,7 +1663,7 @@
       const p = evt.profile || {};
       const name = p.displayName || p.name || $('upm-name').textContent;
       const handle = p.handle ? `@${String(p.handle).replace(/^@/, '')}` : `ID ${evt.userId}`;
-      const av = p.avatar || p.avatars?.medium || p.avatars?.small || '';
+      const av = p.displayAvatar || p.avatars?.large || p.avatars?.medium || p.avatars?.small || p.avatar || '';
       setSingleAvatar($('upm-avatar'), name, av);
       $('upm-name').textContent = name;
       $('upm-handle').textContent = handle;
@@ -1652,10 +1708,10 @@
       let newUnread = false;
       for (const t of incoming) {
         const key = String(t.thread_id || '');
-        const sig = String(t.last_text || '');
+        const sig = `${t.last_ts_ms || 0}:${t.last_text || ''}`;
         if (hadPrev && state.dmLastSeenByThread[key] !== undefined && state.dmLastSeenByThread[key] !== sig) {
           const viewing = state.homeTab === 'friends' && state.friendsSubTab === 'dm' && state.activeDmThreadId === key && !state.room?.active;
-          if (!viewing && sig) {
+          if (!viewing && t.last_text) {
             state.dmUnreadCount += 1;
             newUnread = true;
           }
@@ -1677,6 +1733,7 @@
         if (!exists) state.dmThreads.unshift(evt.thread);
         state.activeDmThreadId = evt.thread.thread_id;
         state.dmMessages = evt.messages || [];
+        state.lastDmSig = state.dmMessages.map((m) => `${m.id}:${m.ts_ms || 0}:${m.text.length}:${m.media_url || ''}`).join('|');
         setFriendsSubTab('dm');
         renderDmThreads();
         renderDmChat();
@@ -1684,7 +1741,7 @@
     } else if (evt.type === 'dmMessages') {
       if (evt.threadId !== state.activeDmThreadId) return;
       const incoming = evt.messages || [];
-      const sig = incoming.map((m) => `${m.id}:${m.text.length}`).join('|');
+      const sig = incoming.map((m) => `${m.id}:${m.ts_ms || 0}:${m.text.length}:${m.media_url || ''}`).join('|');
       if (sig === state.lastDmSig) return;
       const prevLen = state.dmMessages.length;
       state.lastDmSig = sig;
@@ -1697,7 +1754,12 @@
       if (evt.error) { showToast(evt.error, 'err'); return; }
       if (evt.message && evt.threadId === state.activeDmThreadId) {
         state.dmMessages.push(evt.message);
-        state.lastDmSig = state.dmMessages.map((m) => `${m.id}:${m.text.length}`).join('|');
+        state.lastDmSig = state.dmMessages.map((m) => `${m.id}:${m.ts_ms || 0}:${m.text.length}:${m.media_url || ''}`).join('|');
+        state.dmLastSeenByThread[String(evt.threadId)] = `${evt.message.ts_ms || 0}:${evt.message.text || ''}`;
+        if ($('dm-send-input').value.trim() === (evt.message.text || '').trim()) {
+          $('dm-send-input').value = '';
+          saveDmDraft(evt.threadId, '');
+        }
         renderDmChat();
       }
     } else if (evt.type === 'rtcConsumer') {
@@ -1974,11 +2036,10 @@
   });
   sectionsRoot.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
-    const card = e.target.closest('.room-card');
+    const card = e.target.closest('.room-card, .fav-card, .history-card');
     if (!card) return;
     e.preventDefault();
-    const mesh = state.meshMap.get(card.dataset.id);
-    if (mesh) send({ cmd: 'join_mesh', id: mesh.id, meta: mesh });
+    card.click();
   });
   sectionsRoot.addEventListener('mousemove', (e) => {
     const card = e.target.closest('.room-card');
@@ -2586,7 +2647,13 @@
         showToast('WebRTC микрофон недоступен в этой среде', 'err');
         return;
       }
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { noiseSuppression: true, echoCancellation: true, autoGainControl: true },
+      });
+      if (!state.room?.active) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       state.micStream = stream;
       const btn = $('btn-room-mic');
       btn.classList.add('mic-live');
@@ -2952,8 +3019,11 @@
     if (!row) return;
     if (state.activeDmThreadId) saveDmDraft(state.activeDmThreadId, $('dm-send-input').value);
     state.activeDmThreadId = row.dataset.tid;
+    state.dmMessages = [];
+    state.lastDmSig = '';
     $('dm-send-input').value = loadDmDraft(state.activeDmThreadId);
     renderDmThreads();
+    renderDmChat();
     send({ cmd: 'load_dm_messages', threadId: state.activeDmThreadId });
   });
   $('dm-send-input').addEventListener('input', (e) => {
@@ -2968,8 +3038,6 @@
     const text = $('dm-send-input').value.trim();
     if (!text || !state.activeDmThreadId) return;
     send({ cmd: 'send_dm', threadId: state.activeDmThreadId, text });
-    $('dm-send-input').value = '';
-    saveDmDraft(state.activeDmThreadId, '');
   });
 
   $('friends-list').addEventListener('click', (e) => {

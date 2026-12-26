@@ -5,7 +5,7 @@
   --card-bg-hover: rgba(255, 255, 255, 0.11);
   --blur: blur(16px);
   --blur-x2: blur(32px);
-  --transparent-black: rgba(0, 0, 0, 0.32);
+  --transparent-black: rgba(0, 0, 0, 0.2);
   --transparent-white: hsla(0, 0%, 100%, 0.25);
   --transparent-white-soft: #ffffff12;
   --border-edges: hsla(0, 0%, 100%, 0.35);
@@ -13,7 +13,7 @@
   --text-shadow: 1px 1px 3px #000;
   --click-transform: scale(0.95);
   --click-transform-transition: transform 0.001s linear;
-  --root-scrollbar-width: 6px;
+  --root-scrollbar-width: 8px;
   --fixed-unit: 21px;
   --pill-radius: 20px;
   --page-margin: 10px;
@@ -349,8 +349,10 @@ body.room-fullscreen .video-frame { border-radius: 0; }
 .status-pill.connecting { color: var(--amber); }
 .status-pill.error { color: #ffadb6; background: rgba(255, 0, 0, 0.32); }
 
-/* ---------------- SCROLLBARS (exact Rave 8px outlined subtle glass) ---------------- */
+/* ---------------- SCROLLBARS (exact Rave 8px arrowless glass) ---------------- */
+::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
 .lobby-main::-webkit-scrollbar,
+.settings-content::-webkit-scrollbar,
 .chat-scroll::-webkit-scrollbar,
 .room-members-panel::-webkit-scrollbar,
 .invite-list::-webkit-scrollbar,
@@ -358,8 +360,10 @@ body.room-fullscreen .video-frame { border-radius: 0; }
 .dm-messages-scroll::-webkit-scrollbar,
 .yt-search-results::-webkit-scrollbar {
   width: var(--root-scrollbar-width);
+  height: var(--root-scrollbar-width);
 }
 .lobby-main::-webkit-scrollbar-track,
+.settings-content::-webkit-scrollbar-track,
 .chat-scroll::-webkit-scrollbar-track,
 .room-members-panel::-webkit-scrollbar-track,
 .invite-list::-webkit-scrollbar-track,
@@ -369,22 +373,25 @@ body.room-fullscreen .video-frame { border-radius: 0; }
   background: transparent;
 }
 .lobby-main::-webkit-scrollbar-thumb,
+.settings-content::-webkit-scrollbar-thumb,
 .chat-scroll::-webkit-scrollbar-thumb,
 .room-members-panel::-webkit-scrollbar-thumb,
 .invite-list::-webkit-scrollbar-thumb,
 .dm-threads-list::-webkit-scrollbar-thumb,
 .dm-messages-scroll::-webkit-scrollbar-thumb,
 .yt-search-results::-webkit-scrollbar-thumb {
-  background: hsla(0, 0%, 100%, 0.12);
+  background: hsla(0, 0%, 100%, 0.14);
   border-radius: 2em;
 }
 .lobby-main:hover::-webkit-scrollbar-thumb,
+.settings-content:hover::-webkit-scrollbar-thumb,
 .chat-scroll:hover::-webkit-scrollbar-thumb,
 .dm-threads-list:hover::-webkit-scrollbar-thumb,
 .dm-messages-scroll:hover::-webkit-scrollbar-thumb {
-  background: hsla(0, 0%, 100%, 0.24);
+  background: hsla(0, 0%, 100%, 0.26);
 }
 .lobby-main::-webkit-scrollbar-thumb:hover,
+.settings-content::-webkit-scrollbar-thumb:hover,
 .chat-scroll::-webkit-scrollbar-thumb:hover {
   background: hsla(0, 0%, 100%, 0.48);
 }
@@ -828,10 +835,6 @@ section.collapsed .lobby-grid { display: none; }
   padding: 12px 28px 36px 20px;
   overflow-x: clip; overflow-y: auto;
 }
-.settings-content::-webkit-scrollbar { width: 6px; height: 6px; }
-.settings-content::-webkit-scrollbar-track { background: transparent; }
-.settings-content::-webkit-scrollbar-thumb { background: hsla(0, 0%, 100%, 0.22); border-radius: 999px; }
-.settings-content::-webkit-scrollbar-thumb:hover { background: hsla(0, 0%, 100%, 0.38); }
 .settings-tab-content {
   display: flex; flex-direction: column;
   margin-inline: auto;
