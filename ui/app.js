@@ -527,7 +527,9 @@
       ? ''
       : (dur > 0 ? `<span class="card-thumb-time">${playing ? `${fmtTime(pos)} / ${fmtTime(dur)}` : fmtTime(dur)}</span>` : '');
     const metaBits = [];
-    if (m.video_author) metaBits.push(m.video_author);
+    const rawAuthor = (m.video_author || '').trim();
+    const cleanAuthor = rawAuthor && !/^-?\d{5,}$/.test(rawAuthor) ? rawAuthor : '';
+    if (cleanAuthor) metaBits.push(cleanAuthor);
     else if (m.is_live) metaBits.push('LIVE');
     else if (m.video_provider) {
       const pv = String(m.video_provider).toLowerCase();
@@ -598,7 +600,8 @@
     const q = state.filter.trim().toLowerCase();
     const items = (state.historyItems || []).filter((h) => !q
       || (h.title || '').toLowerCase().includes(q)
-      || (h.author || '').toLowerCase().includes(q));
+      || (h.author || '').toLowerCase().includes(q)
+      || (h.provider || '').toLowerCase().includes(q));
     if (items.length === 0) {
       sectionsEl.innerHTML = '';
       emptyEl.textContent = 'История просмотров пуста';
@@ -1963,6 +1966,14 @@
   });
 
   function stopLocalMic() {
+    if (state.micRaf) {
+      cancelAnimationFrame(state.micRaf);
+      state.micRaf = 0;
+    }
+    if (state.micAudioCtx) {
+      try { state.micAudioCtx.close(); } catch {}
+      state.micAudioCtx = null;
+    }
     if (state.micStream) {
       try { state.micStream.getTracks().forEach((t) => t.stop()); } catch {}
       state.micStream = null;
@@ -1970,8 +1981,45 @@
     const btn = $('btn-room-mic');
     if (btn) {
       btn.classList.remove('mic-live');
+      btn.style.setProperty('--mic-level', '0');
       btn.setAttribute('aria-pressed', 'false');
     }
+  }
+  function hasWebRtcOpus() {
+    try {
+      const caps = window.RTCRtpSender && RTCRtpSender.getCapabilities
+        ? RTCRtpSender.getCapabilities('audio')
+        : null;
+      return !!(caps && Array.isArray(caps.codecs) && caps.codecs.some((c) => /opus/i.test(c.mimeType || '')));
+    } catch {
+      return false;
+    }
+  }
+  function startMicMeter(stream, btn) {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      src.connect(analyser);
+      const buf = new Uint8Array(analyser.frequencyBinCount);
+      state.micAudioCtx = ctx;
+      const step = () => {
+        if (!state.micStream) return;
+        analyser.getByteTimeDomainData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i += 1) {
+          const d = (buf[i] - 128) / 128;
+          sum += d * d;
+        }
+        const rms = Math.min(1, Math.sqrt(sum / buf.length) * 3.8);
+        btn.style.setProperty('--mic-level', rms.toFixed(2));
+        state.micRaf = requestAnimationFrame(step);
+      };
+      state.micRaf = requestAnimationFrame(step);
+    } catch {}
   }
   $('btn-room-mic').addEventListener('click', async () => {
     if (state.micStream) {
@@ -1984,12 +2032,16 @@
         showToast('WebRTC микрофон недоступен в этой среде', 'err');
         return;
       }
-      state.micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      $('btn-room-mic').classList.add('mic-live');
-      $('btn-room-mic').setAttribute('aria-pressed', 'true');
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      state.micStream = stream;
+      const btn = $('btn-room-mic');
+      btn.classList.add('mic-live');
+      btn.setAttribute('aria-pressed', 'true');
+      startMicMeter(stream, btn);
+      const opus = hasWebRtcOpus() ? 'Opus ✓' : 'без Opus';
       const sfuHint = state.room?.rtcReady
-        ? `SFU готов (${Number(state.room.rtcCodecCount || 0)} кодеков)`
-        : 'локальный WebRTC';
+        ? `SFU готов (${Number(state.room.rtcCodecCount || 0)} кодеков), ${opus}`
+        : `локальный WebRTC, ${opus}`;
       showToast(`Микрофон активен (${sfuHint})`, 'ok');
     } catch {
       showToast('Доступ к микрофону отклонён', 'err');
