@@ -2489,6 +2489,31 @@ pub fn run_with_link(initial_link: Option<String>) -> Result<(), String> {
         });
     });
 
+    // Keep WebView2 disk cache and background services lean without touching user data/auth.
+    if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
+        std::env::set_var(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "--disk-cache-size=25165824 --media-cache-size=16777216 --disable-background-networking --disable-component-update --disable-breakpad",
+        );
+    }
+    let cache_dir = data_dir.join("EBWebView").join("Default").join("Cache");
+    let cache_data = cache_dir.join("Cache_Data");
+    let mut total_bytes: u64 = 0;
+    for dir in [&cache_dir, &cache_data] {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_file() {
+                        total_bytes = total_bytes.saturating_add(meta.len());
+                    }
+                }
+            }
+        }
+    }
+    if total_bytes > 48 * 1024 * 1024 {
+        let _ = fs::remove_dir_all(&cache_dir);
+    }
+
     let env = {
         let (tx, rx) = mpsc::channel();
         let data_w = HSTRING::from(data_dir.as_os_str());
@@ -2597,7 +2622,7 @@ pub fn run_with_link(initial_link: Option<String>) -> Result<(), String> {
         webview
             .Navigate(PCWSTR(start_url.as_ptr()))
             .map_err(|e| format!("Navigate: {e}"))?;
-        let _ = SetTimer(Some(hwnd), TIMER_TICK, 50, None);
+        let _ = SetTimer(Some(hwnd), TIMER_TICK, 100, None);
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
 

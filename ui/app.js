@@ -1711,7 +1711,6 @@
     ttTimer = setTimeout(() => showTooltipFor(card, clientX, clientY), 260);
   });
   sectionsRoot.addEventListener('mouseleave', hideTooltip);
-  $('stage-lobby').addEventListener('scroll', hideTooltip, { passive: true });
 
   // Draggable room splitter
   const splitter = $('room-splitter');
@@ -1865,7 +1864,7 @@
     send({ cmd: 'set_hide_location', hideLocation: hide });
   });
 
-  // Smooth client-side lobby progress tick + active room clock tick + 45s auto-refresh
+  // Smooth client-side lobby progress tick (1s, viewport-only) + active room clock tick + 45s auto-refresh
   setInterval(() => {
     if (document.hidden) return;
     if (state.room?.active && state.room.play && state.lastRoomClockAt > 0) {
@@ -1875,15 +1874,21 @@
       updateRoomClock(state.room.posMs, state.room.durMs, true, state.room.rtt || 0);
       return;
     }
-    if (!state.auth?.signedIn || state.room?.active || state.loadedAt === 0) return;
+    if (!state.auth?.signedIn || state.room?.active || state.homeTab !== 'rooms' || state.activeChip === 'history' || state.loadedAt === 0) return;
     const elapsed = (Date.now() - state.loadedAt) / 1000;
-    document.querySelectorAll('.room-card').forEach((card) => {
+    const vh = window.innerHeight || 800;
+    const cards = sectionsRoot.getElementsByClassName('room-card');
+    for (let i = 0; i < cards.length; i += 1) {
+      const card = cards[i];
+      const rect = card.getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top > vh) continue;
       const m = state.meshMap.get(card.dataset.id);
-      if (!m || String(m.status || '').toLowerCase() !== 'play' || !m.video_duration_s) return;
+      if (!m || String(m.status || '').toLowerCase() !== 'play' || !m.video_duration_s) continue;
       const ratio = Math.max(0, Math.min(1, ((m.position_s || 0) + elapsed) / m.video_duration_s));
-      card.querySelector('.card-progress-fill')?.style.setProperty('--progress', ratio.toFixed(3));
-    });
-  }, 500);
+      const fill = card.querySelector('.card-progress-fill');
+      if (fill) fill.style.setProperty('--progress', ratio.toFixed(3));
+    }
+  }, 1_000);
   setInterval(() => {
     if (document.hidden) return;
     if (state.auth?.signedIn && !state.room?.active && state.homeTab === 'friends' && state.friendsSubTab === 'dm' && state.activeDmThreadId) {
@@ -2170,16 +2175,20 @@
       src.connect(analyser);
       const buf = new Uint8Array(analyser.frequencyBinCount);
       state.micAudioCtx = ctx;
-      const step = () => {
+      let lastPaint = 0;
+      const step = (ts) => {
         if (!state.micStream) return;
-        analyser.getByteTimeDomainData(buf);
-        let sum = 0;
-        for (let i = 0; i < buf.length; i += 1) {
-          const d = (buf[i] - 128) / 128;
-          sum += d * d;
+        if (ts - lastPaint >= 66) {
+          lastPaint = ts;
+          analyser.getByteTimeDomainData(buf);
+          let sum = 0;
+          for (let i = 0; i < buf.length; i += 1) {
+            const d = (buf[i] - 128) / 128;
+            sum += d * d;
+          }
+          const rms = Math.min(1, Math.sqrt(sum / buf.length) * 3.8);
+          btn.style.setProperty('--mic-level', rms.toFixed(2));
         }
-        const rms = Math.min(1, Math.sqrt(sum / buf.length) * 3.8);
-        btn.style.setProperty('--mic-level', rms.toFixed(2));
         state.micRaf = requestAnimationFrame(step);
       };
       state.micRaf = requestAnimationFrame(step);

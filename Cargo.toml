@@ -1,6 +1,6 @@
 [package]
 name = "rave-rust"
-version = "0.38.0"
+version = "0.39.0"
 edition = "2021"
 build = "build.rs"
 
@@ -43,7 +43,8 @@ windows = { version = "0.62.2", features = [
 ] }
 
 [profile.release]
-opt-level = "s"
-lto = "thin"
+opt-level = "z"
+lto = "fat"
+panic = "abort"
 codegen-units = 1
 strip = true
