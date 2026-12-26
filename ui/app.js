@@ -2283,14 +2283,34 @@
 
   // Sound notifications + Blocklist (#3)
   const sndChk = $('chk-sound-notify');
-  // Settings left-rail section switching (#2)
-  document.querySelectorAll('.set-rail-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const target = btn.dataset.stabBtn;
-      document.querySelectorAll('.set-rail-btn').forEach((b) => b.classList.toggle('active', b === btn));
-      document.querySelectorAll('[data-stab]').forEach((sec) => {
-        sec.classList.toggle('hidden', sec.dataset.stab !== target);
-      });
+  // Settings left-rail section switching + keyboard nav (exact Rave SettingsRoot)
+  const railBtns = Array.from(document.querySelectorAll('.set-rail-btn'));
+  const selectSettingsTab = (btn) => {
+    const target = btn.dataset.stabBtn;
+    railBtns.forEach((b) => {
+      const on = b === btn;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    document.querySelectorAll('[data-stab]').forEach((sec) => {
+      sec.classList.toggle('hidden', sec.dataset.stab !== target);
+    });
+    const scrollBox = $('settings-content-scroll');
+    if (scrollBox) scrollBox.scrollTo({ top: 0 });
+  };
+  railBtns.forEach((btn, idx) => {
+    btn.addEventListener('click', () => selectSettingsTab(btn));
+    btn.addEventListener('keydown', (e) => {
+      let next = -1;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowRight') next = (idx + 1) % railBtns.length;
+      else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') next = (idx - 1 + railBtns.length) % railBtns.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = railBtns.length - 1;
+      if (next >= 0) {
+        e.preventDefault();
+        selectSettingsTab(railBtns[next]);
+        railBtns[next].focus();
+      }
     });
   });
   // Windows Autostart toggle (#5)
@@ -2331,18 +2351,21 @@
   }
   const vVol = $('rng-voice-vol');
   const vLbl = $('voice-vol-label');
+  const vWrap = $('voice-vol-wrap');
   try {
     const savedVol = Number(localStorage.getItem('rave_voice_vol') ?? '100');
     const clamped = Number.isFinite(savedVol) ? Math.max(0, Math.min(100, savedVol)) : 100;
     state.voiceVolume = clamped / 100;
     if (vVol) vVol.value = String(clamped);
     if (vLbl) vLbl.textContent = `${clamped}%`;
+    if (vWrap) vWrap.style.setProperty('--ratio', String(clamped / 100));
   } catch {}
   if (vVol) {
     vVol.addEventListener('input', () => {
       const pct = Math.max(0, Math.min(100, Number(vVol.value) || 0));
       state.voiceVolume = pct / 100;
       if (vLbl) vLbl.textContent = `${pct}%`;
+      if (vWrap) vWrap.style.setProperty('--ratio', String(pct / 100));
       state.rtcConsumers.forEach((el) => { el.volume = state.voiceVolume; });
       try { localStorage.setItem('rave_voice_vol', String(pct)); } catch {}
     });
