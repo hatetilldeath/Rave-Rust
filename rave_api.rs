@@ -765,6 +765,94 @@ pub fn list_meshes_page_path(
     path
 }
 
+pub fn is_rave_resource_url(raw: &str) -> bool {
+    let low = raw.trim().to_ascii_lowercase();
+    (low.contains("wemesh.ca/videos/") || low.contains("a-l-p-a.com/videos/"))
+        && !low.contains("video_ext.php")
+}
+
+pub fn extract_rave_resource_path(raw: &str) -> Option<String> {
+    let u = url::Url::parse(raw.trim()).ok()?;
+    let h = u.host_str()?.to_ascii_lowercase();
+    if !(h.ends_with("wemesh.ca") || h.ends_with("a-l-p-a.com")) {
+        return None;
+    }
+    let p = u.path().trim_start_matches('/');
+    if p.starts_with("videos/") && p.len() > 8 {
+        Some(p.to_owned())
+    } else {
+        None
+    }
+}
+
+fn pick_playable_from_resource_json(json: &Value) -> Option<String> {
+    let data = json.get("data").unwrap_or(json);
+    for ptr in [
+        "/context/url",
+        "/url",
+        "/videoUrl",
+        "/canonicalUrl",
+        "/sourceUrl",
+    ] {
+        if let Some(s) = data.pointer(ptr).and_then(|x| x.as_str()).map(str::trim) {
+            if (s.starts_with("https://") || s.starts_with("http://")) && !is_rave_resource_url(s) {
+                if s.contains("vkvideo.")
+                    || s.contains("vk.com")
+                    || s.contains("youtube.com")
+                    || s.contains("youtu.be")
+                    || s.contains("rutube.ru")
+                    || s.contains("vimeo.com")
+                    || s.contains("twitch.tv")
+                    || s.contains("soundcloud.com")
+                    || s.contains(".mp4")
+                    || s.contains(".webm")
+                {
+                    return Some(s.to_owned());
+                }
+            }
+        }
+    }
+    if let Some(links) = data.get("links").and_then(|x| x.as_array()) {
+        let mut best: Option<(u64, String)> = None;
+        for item in links {
+            let Some(u) = item.get("url").and_then(|x| x.as_str()).map(str::trim) else {
+                continue;
+            };
+            if !u.starts_with("https://") {
+                continue;
+            }
+            let mime = item
+                .get("mime")
+                .or_else(|| item.get("type"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let low = u.to_ascii_lowercase();
+            if mime.contains("mp4")
+                || mime.contains("webm")
+                || low.contains(".mp4")
+                || low.contains(".webm")
+            {
+                let res = item
+                    .get("resolution")
+                    .or_else(|| item.get("height"))
+                    .and_then(|x| {
+                        x.as_u64()
+                            .or_else(|| x.as_str().and_then(|s| s.trim_end_matches('p').parse().ok()))
+                    })
+                    .unwrap_or(0);
+                if best.as_ref().map(|(r, _)| res > *r).unwrap_or(true) {
+                    best = Some((res, u.to_owned()));
+                }
+            }
+        }
+        if let Some((_, url)) = best {
+            return Some(url);
+        }
+    }
+    None
+}
+
 impl RaveApi {
     pub fn new(auth: Arc<RaveAuthClient>) -> Self {
         Self { auth }
@@ -1089,7 +1177,21 @@ impl RaveApi {
         )
     }
 
-    fn create_mesh_from_resource_url(
+    pub fn resolve_rave_resource_playback_url(
+        &self,
+        session: &RaveSession,
+        resource_url: &str,
+    ) -> Option<String> {
+        let path = extract_rave_resource_path(resource_url)?;
+        let resp = self
+            .auth
+            .gatekeeper_request("GET", &path, Some(session.bearer_token()), None, 10_000)
+            .ok()?;
+        let json: Value = serde_json::from_slice(&resp.body).ok()?;
+        pick_playable_from_resource_json(&json)
+    }
+
+    pub fn create_mesh_from_resource_url(
         &self,
         session: &RaveSession,
         resource_url: &str,
@@ -1127,8 +1229,16 @@ impl RaveApi {
         if summary.video_title.is_none() {
             summary.video_title = fallback_title;
         }
-        if summary.video_url.is_none() {
-            summary.video_url = fallback_url;
+        if summary.video_url.is_none()
+            || summary
+                .video_url
+                .as_deref()
+                .map(is_rave_resource_url)
+                .unwrap_or(false)
+        {
+            if let Some(fb) = fallback_url {
+                summary.video_url = Some(fb);
+            }
         }
         if summary.video_thumbnail.is_none() {
             summary.video_thumbnail = fallback_thumb;
@@ -2677,6 +2787,31 @@ mod tests {
                 "data": { "uploadUrl": "http://insecure.example/x" }
             })),
             None
+        );
+        assert!(is_rave_resource_url("https://api.red.wemesh.ca/videos/web/abc-123"));
+        assert!(!is_rave_resource_url("https://vkvideo.ru/video-12345_67890"));
+        assert_eq!(
+            extract_rave_resource_path("https://api.red.wemesh.ca/videos/web/abc-123").as_deref(),
+            Some("videos/web/abc-123")
+        );
+        assert_eq!(
+            pick_playable_from_resource_json(&serde_json::json!({
+                "data": { "context": { "url": "https://vkvideo.ru/video-12345_67890" } }
+            }))
+            .as_deref(),
+            Some("https://vkvideo.ru/video-12345_67890")
+        );
+        assert_eq!(
+            pick_playable_from_resource_json(&serde_json::json!({
+                "data": {
+                    "links": [
+                        { "url": "https://cdn.example/360.mp4", "height": 360 },
+                        { "url": "https://cdn.example/720.mp4", "height": 720 }
+                    ]
+                }
+            }))
+            .as_deref(),
+            Some("https://cdn.example/720.mp4")
         );
     }
 }

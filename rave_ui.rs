@@ -2,8 +2,8 @@
 use crate::{
     gui,
     rave_api::{
-        parse_mesh_id, DmMessage, FriendSummary, MeshListKind, MeshSummary, RaveApi,
-        YouTubeSearchItem,
+        is_rave_resource_url, parse_mesh_id, DmMessage, FriendSummary, MeshListKind, MeshSummary,
+        RaveApi, YouTubeSearchItem,
     },
     rave_auth::{default_store_path, AuthController, AuthStatus},
     rave_backend::RaveRoomBackend,
@@ -2280,6 +2280,19 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                     .unwrap_or(0),
                 avatars,
             };
+            let raw_res_url = meta
+                .video_url
+                .as_deref()
+                .filter(|u| is_rave_resource_url(u))
+                .or_else(|| {
+                    meta_val
+                        .and_then(|m| m.get("url"))
+                        .and_then(|x| x.as_str())
+                        .filter(|u| is_rave_resource_url(u))
+                })
+                .map(ToOwned::to_owned);
+            let session_for_res = session.clone();
+            let mesh_id_for_res = mesh_id.clone();
             match RaveRoomBackend::connect(st.auth.client(), session, mesh_id) {
                 Ok(backend) => {
                     if st.room.is_some() {
@@ -2292,6 +2305,24 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                     st.room_meta = Some(meta);
                     st.last_room_ver = 0;
                     sync_room(st, true);
+                    if let Some(res_url) = raw_res_url {
+                        let auth_client = st.auth.client();
+                        let (tx, rx) = mpsc::channel();
+                        st.dm_rx.push(rx);
+                        thread::spawn(move || {
+                            if let Some(playable) = RaveApi::new(auth_client)
+                                .resolve_rave_resource_playback_url(&session_for_res, &res_url)
+                            {
+                                let _ = tx.send(DmEventResult {
+                                    payload: json!({
+                                        "type": "roomVideoResolved",
+                                        "meshId": mesh_id_for_res,
+                                        "url": playable,
+                                    }),
+                                });
+                            }
+                        });
+                    }
                 }
                 Err(e) => toast(st, &e, "err"),
             }
@@ -2574,6 +2605,18 @@ fn sync_dm_events(st: &mut ShellState) {
             }
             continue;
         }
+        if payload.get("type").and_then(|x| x.as_str()) == Some("roomVideoResolved") {
+            let target_mesh = payload.get("meshId").and_then(|x| x.as_str());
+            if let Some(meta) = st.room_meta.as_mut() {
+                if target_mesh == Some(meta.mesh_id.as_str()) {
+                    if let Some(u) = payload.get("url").and_then(|x| x.as_str()) {
+                        meta.video_url = Some(u.to_owned());
+                        sync_room(st, true);
+                    }
+                }
+            }
+            continue;
+        }
         if payload.get("type").and_then(|x| x.as_str()) == Some("roomVideoSwitched") {
             if payload.get("ok").and_then(|x| x.as_bool()) == Some(true) {
                 let target_mesh = payload.get("meshId").and_then(|x| x.as_str());
@@ -2799,8 +2842,15 @@ fn sync_room(st: &mut ShellState, force: bool) {
         .unwrap_or(0);
     let play = snap.map(|s| s.play).unwrap_or(false);
     let rtt = snap.map(|s| s.rtt).unwrap_or(0);
-    // Prioritize live URL from stateMessage over stale lobby metadata.
-    let video_url = live_video_url.or_else(|| meta.and_then(|m| m.video_url.clone()));
+    // Keep a playable meta URL (e.g. vkvideo.ru/video-...) when live stateMessage sends an opaque Rave resource URL.
+    let meta_url = meta.and_then(|m| m.video_url.clone());
+    let video_url = match (live_video_url, meta_url) {
+        (Some(live), Some(m)) if is_rave_resource_url(&live) && !is_rave_resource_url(&m) => {
+            Some(m)
+        }
+        (Some(live), _) => Some(live),
+        (None, m) => m,
+    };
 
     let members: Vec<Value> = snap
         .map(|s| {

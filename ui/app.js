@@ -672,10 +672,10 @@
     if (!safe) return null;
     try {
       const u = new URL(safe);
-      if (!isHost(u.hostname, 'vk.com') && !isHost(u.hostname, 'vkvideo.ru')) return null;
+      if (!isHost(u.hostname, 'vk.com') && !isHost(u.hostname, 'vkvideo.ru') && !isHost(u.hostname, 'vk.ru')) return null;
       if (u.pathname.includes('video_ext.php')) return safe;
       const m = safe.match(/video(-?\d+)_(\d+)/i);
-      if (m) return `https://vk.com/video_ext.php?oid=${m[1]}&id=${m[2]}&hd=2`;
+      if (m) return `https://vkvideo.ru/video_ext.php?oid=${m[1]}&id=${m[2]}&hd=2`;
       return null;
     } catch { return null; }
   }
