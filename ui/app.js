@@ -1473,6 +1473,19 @@
         state.lastDmSig = state.dmMessages.map((m) => `${m.id}:${m.text.length}`).join('|');
         renderDmChat();
       }
+    } else if (evt.type === 'updateCheck') {
+      const btn = $('btn-check-updates');
+      if (btn) { btn.disabled = false; btn.textContent = 'Проверить'; }
+      const txt = $('update-status-text');
+      if (txt) txt.textContent = evt.message || 'Готово';
+      const openBtn = $('btn-open-releases');
+      if (openBtn) {
+        const showOpen = evt.status === 'available' || evt.status === 'private';
+        openBtn.classList.toggle('hidden', !showOpen);
+        openBtn.dataset.url = evt.url || 'https://github.com/hatetilldeath/Rave-Rust/releases';
+      }
+      if (evt.status === 'available') showToast(evt.message, 'ok');
+      else if (evt.status === 'upToDate') showToast(evt.message, 'info');
     } else if (evt.type === 'maturityUpdated') {
       if (evt.ok) {
         state.hideMature = !!evt.hideMature;
@@ -1968,6 +1981,35 @@
 
   // Sound notifications + Blocklist (#3)
   const sndChk = $('chk-sound-notify');
+  const trayChk = $('chk-minimize-tray');
+  try {
+    const savedTray = localStorage.getItem('rave_minimize_tray') === '1';
+    if (trayChk) {
+      trayChk.checked = savedTray;
+      send({ cmd: 'set_minimize_tray', enabled: savedTray });
+    }
+  } catch {}
+  if (trayChk) {
+    trayChk.addEventListener('change', () => {
+      const on = trayChk.checked;
+      try { localStorage.setItem('rave_minimize_tray', on ? '1' : '0'); } catch {}
+      send({ cmd: 'set_minimize_tray', enabled: on });
+    });
+  }
+  const updBtn = $('btn-check-updates');
+  if (updBtn) {
+    updBtn.addEventListener('click', () => {
+      updBtn.disabled = true;
+      updBtn.textContent = 'Проверяем…';
+      send({ cmd: 'check_updates' });
+    });
+  }
+  const relBtn = $('btn-open-releases');
+  if (relBtn) {
+    relBtn.addEventListener('click', () => {
+      send({ cmd: 'open_external', url: relBtn.dataset.url || 'https://github.com/hatetilldeath/Rave-Rust/releases' });
+    });
+  }
   try {
     const savedSnd = localStorage.getItem('rave_sound_notify');
     state.soundNotify = savedSnd !== '0';

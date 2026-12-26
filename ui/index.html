@@ -402,9 +402,33 @@
               <span class="switch-track"></span>
             </span>
           </label>
+          <label class="settings-row">
+            <div class="settings-row-meta">
+              <span class="settings-row-label">Сворачивать в трей</span>
+              <span class="settings-row-sub">Прятать окно в системный трей Windows при сворачивании</span>
+            </div>
+            <span class="switch">
+              <input id="chk-minimize-tray" type="checkbox" />
+              <span class="switch-track"></span>
+            </span>
+          </label>
         </section>
 
-        <div class="settings-footer">Rave-Rust v0.36.0 · нативный протокол Rave 1.19.1</div>
+        <section class="settings-card">
+          <div class="settings-card-title">Обновления</div>
+          <div class="settings-row">
+            <div class="settings-row-meta">
+              <span class="settings-row-label">Rave-Rust v0.37.0</span>
+              <span id="update-status-text" class="settings-row-sub">Проверка новых сборок на GitHub Releases</span>
+            </div>
+            <div class="update-actions">
+              <button id="btn-check-updates" type="button" class="pill-btn">Проверить</button>
+              <button id="btn-open-releases" type="button" class="pill-btn pill-primary hidden">Открыть</button>
+            </div>
+          </div>
+        </section>
+
+        <div class="settings-footer">Rave-Rust v0.37.0 · нативный протокол Rave 1.19.1</div>
       </div>
     </main>
 

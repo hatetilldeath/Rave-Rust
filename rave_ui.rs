@@ -76,6 +76,135 @@ const APP_JS: &str = include_str!("ui/app.js");
 const TIMER_TICK: usize = 701;
 const VIRTUAL_HOST: &str = "rave-rust.local";
 const CF_UNICODETEXT_FMT: u32 = 13;
+const WM_TRAY_ICON: u32 = 0x8000 + 41;
+const WM_COMMAND_MSG: u32 = 0x0111;
+const WM_LBUTTONUP_MSG: usize = 0x0202;
+const WM_LBUTTONDBLCLK_MSG: usize = 0x0203;
+const WM_RBUTTONUP_MSG: usize = 0x0205;
+const TRAY_ICON_ID: u32 = 1;
+const TRAY_CMD_SHOW: usize = 4101;
+const TRAY_CMD_EXIT: usize = 4102;
+const SW_HIDE_CMD: i32 = 0;
+
+#[repr(C)]
+struct NotifyIconDataW {
+    cb_size: u32,
+    hwnd: isize,
+    u_id: u32,
+    u_flags: u32,
+    u_callback_message: u32,
+    h_icon: isize,
+    sz_tip: [u16; 128],
+    dw_state: u32,
+    dw_state_mask: u32,
+    sz_info: [u16; 256],
+    u_timeout_or_version: u32,
+    sz_info_title: [u16; 64],
+    dw_info_flags: u32,
+    guid_item: [u8; 16],
+    h_balloon_icon: isize,
+}
+
+#[repr(C)]
+struct PointW {
+    x: i32,
+    y: i32,
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn Shell_NotifyIconW(dw_message: u32, lp_data: *const NotifyIconDataW) -> i32;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn CreatePopupMenu() -> isize;
+    fn AppendMenuW(hmenu: isize, u_flags: u32, u_id_new_item: usize, lp_new_item: *const u16) -> i32;
+    fn TrackPopupMenu(hmenu: isize, u_flags: u32, x: i32, y: i32, n_reserved: i32, hwnd: isize, prc: *const RECT) -> i32;
+    fn DestroyMenu(hmenu: isize) -> i32;
+    fn GetCursorPos(lp_point: *mut PointW) -> i32;
+    fn SetForegroundWindow(hwnd: isize) -> i32;
+}
+
+fn add_tray_icon(hwnd: HWND, hicon: isize) {
+    let mut tip = [0u16; 128];
+    for (i, u) in "Rave-Rust".encode_utf16().enumerate() {
+        if i + 1 < tip.len() {
+            tip[i] = u;
+        }
+    }
+    let nid = NotifyIconDataW {
+        cb_size: std::mem::size_of::<NotifyIconDataW>() as u32,
+        hwnd: hwnd.0 as isize,
+        u_id: TRAY_ICON_ID,
+        u_flags: 0x01 | 0x02 | 0x04, // NIF_MESSAGE | NIF_ICON | NIF_TIP
+        u_callback_message: WM_TRAY_ICON,
+        h_icon: hicon,
+        sz_tip: tip,
+        dw_state: 0,
+        dw_state_mask: 0,
+        sz_info: [0; 256],
+        u_timeout_or_version: 0,
+        sz_info_title: [0; 64],
+        dw_info_flags: 0,
+        guid_item: [0; 16],
+        h_balloon_icon: 0,
+    };
+    unsafe {
+        let _ = Shell_NotifyIconW(0x0000_0000, &nid); // NIM_ADD
+    }
+}
+
+fn remove_tray_icon(hwnd: HWND) {
+    let nid = NotifyIconDataW {
+        cb_size: std::mem::size_of::<NotifyIconDataW>() as u32,
+        hwnd: hwnd.0 as isize,
+        u_id: TRAY_ICON_ID,
+        u_flags: 0,
+        u_callback_message: 0,
+        h_icon: 0,
+        sz_tip: [0; 128],
+        dw_state: 0,
+        dw_state_mask: 0,
+        sz_info: [0; 256],
+        u_timeout_or_version: 0,
+        sz_info_title: [0; 64],
+        dw_info_flags: 0,
+        guid_item: [0; 16],
+        h_balloon_icon: 0,
+    };
+    unsafe {
+        let _ = Shell_NotifyIconW(0x0000_0002, &nid); // NIM_DELETE
+    }
+}
+
+fn show_tray_menu(hwnd: HWND) {
+    unsafe {
+        let menu = CreatePopupMenu();
+        if menu == 0 {
+            return;
+        }
+        let show_lbl: Vec<u16> = "Показать Rave-Rust".encode_utf16().chain(Some(0)).collect();
+        let exit_lbl: Vec<u16> = "Выход".encode_utf16().chain(Some(0)).collect();
+        let _ = AppendMenuW(menu, 0x0000, TRAY_CMD_SHOW, show_lbl.as_ptr());
+        let _ = AppendMenuW(menu, 0x0800, 0, std::ptr::null()); // MF_SEPARATOR
+        let _ = AppendMenuW(menu, 0x0000, TRAY_CMD_EXIT, exit_lbl.as_ptr());
+        let mut pt = PointW { x: 0, y: 0 };
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd.0 as isize);
+        let _ = TrackPopupMenu(menu, 0x0002 | 0x0000, pt.x, pt.y, 0, hwnd.0 as isize, std::ptr::null());
+        let _ = DestroyMenu(menu);
+    }
+}
+
+fn parse_semver_tuple(tag: &str) -> Option<(u32, u32, u32)> {
+    let clean = tag.trim().trim_start_matches('v').trim_start_matches('V');
+    let mut parts = clean.split('.').take(3);
+    let a = parts.next()?.parse().ok()?;
+    let b = parts.next().unwrap_or("0").parse().ok()?;
+    let c = parts.next().unwrap_or("0").split('-').next()?.parse().ok()?;
+    Some((a, b, c))
+}
 
 struct RoomMeta {
     mesh_id: String,
@@ -153,6 +282,7 @@ struct ShellState {
     action_rx: Vec<Receiver<ActionToastResult>>,
     mesh_req_id: u64,
     acrylic_enabled: bool,
+    minimize_to_tray: bool,
     ipc_rx: Receiver<String>,
     ipc_tx: Sender<String>,
     cmd_buf: Vec<String>,
@@ -284,8 +414,99 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
             }
         }
         "win_min" => unsafe {
-            let _ = ShowWindow(st.hwnd, SW_MINIMIZE);
+            if st.minimize_to_tray {
+                let _ = ShowWindow(
+                    st.hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD(SW_HIDE_CMD),
+                );
+            } else {
+                let _ = ShowWindow(st.hwnd, SW_MINIMIZE);
+            }
         },
+        "set_minimize_tray" => {
+            st.minimize_to_tray = msg.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
+        }
+        "check_updates" => {
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                use crate::rave_auth::{HttpTransport, WinHttpTransport};
+                let current = env!("CARGO_PKG_VERSION");
+                let ua = format!("Rave-Rust/{current}");
+                let releases_url = "https://github.com/hatetilldeath/Rave-Rust/releases";
+                let payload = match WinHttpTransport.request(
+                    "GET",
+                    "https://api.github.com/repos/hatetilldeath/Rave-Rust/releases/latest",
+                    &[
+                        ("User-Agent", ua.as_str()),
+                        ("Accept", "application/vnd.github+json"),
+                    ],
+                    &[],
+                    8_000,
+                ) {
+                    Ok(resp) if resp.status >= 200 && resp.status < 300 => {
+                        let parsed = serde_json::from_slice::<Value>(&resp.body).ok();
+                        let tag = parsed
+                            .as_ref()
+                            .and_then(|v| v.get("tag_name"))
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_owned();
+                        let html_url = parsed
+                            .as_ref()
+                            .and_then(|v| v.get("html_url"))
+                            .and_then(|x| x.as_str())
+                            .unwrap_or(releases_url)
+                            .to_owned();
+                        match (parse_semver_tuple(&tag), parse_semver_tuple(current)) {
+                            (Some(latest), Some(cur)) if latest > cur => json!({
+                                "type": "updateCheck",
+                                "status": "available",
+                                "latestTag": tag,
+                                "url": html_url,
+                                "message": format!("Доступна новая версия {tag}"),
+                            }),
+                            (Some(_), Some(_)) => json!({
+                                "type": "updateCheck",
+                                "status": "upToDate",
+                                "latestTag": tag,
+                                "url": html_url,
+                                "message": format!("Установлена актуальная версия v{current}"),
+                            }),
+                            _ => json!({
+                                "type": "updateCheck",
+                                "status": "error",
+                                "latestTag": "",
+                                "url": releases_url,
+                                "message": "Не удалось распознать версию релиза",
+                            }),
+                        }
+                    }
+                    Ok(resp) if resp.status == 404 => json!({
+                        "type": "updateCheck",
+                        "status": "private",
+                        "latestTag": "",
+                        "url": releases_url,
+                        "message": "Репозиторий приватный — откройте GitHub Releases в браузере",
+                    }),
+                    Ok(resp) => json!({
+                        "type": "updateCheck",
+                        "status": "error",
+                        "latestTag": "",
+                        "url": releases_url,
+                        "message": format!("Ошибка GitHub API (HTTP {})", resp.status),
+                    }),
+                    Err(e) => json!({
+                        "type": "updateCheck",
+                        "status": "error",
+                        "latestTag": "",
+                        "url": releases_url,
+                        "message": format!("Сеть недоступна: {e}"),
+                    }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
         "win_max" => unsafe {
             let zoomed = IsZoomed(st.hwnd).as_bool();
             let _ = ShowWindow(st.hwnd, if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
@@ -2063,6 +2284,34 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
         }
+        WM_TRAY_ICON => {
+            let ev = lparam.0 as usize & 0xFFFF;
+            if ev == WM_LBUTTONUP_MSG || ev == WM_LBUTTONDBLCLK_MSG {
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, SW_RESTORE);
+                    let _ = SetForegroundWindow(hwnd.0 as isize);
+                }
+            } else if ev == WM_RBUTTONUP_MSG {
+                show_tray_menu(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND_MSG => {
+            let cmd_id = wparam.0 & 0xFFFF;
+            if cmd_id == TRAY_CMD_SHOW {
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, SW_RESTORE);
+                    let _ = SetForegroundWindow(hwnd.0 as isize);
+                }
+                return LRESULT(0);
+            } else if cmd_id == TRAY_CMD_EXIT {
+                unsafe {
+                    let _ = SendMessageW(hwnd, WM_CLOSE, Some(WPARAM(0)), Some(LPARAM(0)));
+                }
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_TIMER => {
             if wparam.0 == TIMER_TICK {
                 tick_shell();
@@ -2070,6 +2319,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             LRESULT(0)
         }
         WM_DESTROY => {
+            remove_tray_icon(hwnd);
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_TICK);
                 PostQuitMessage(0);
@@ -2176,6 +2426,7 @@ pub fn run_with_link(initial_link: Option<String>) -> Result<(), String> {
     };
 
     let (ipc_tx, ipc_rx) = mpsc::channel::<String>();
+    add_tray_icon(hwnd, app_icon.0 as isize);
     let auth = AuthController::new(default_store_path());
     SHELL.with(|cell| {
         *cell.borrow_mut() = Some(ShellState {
@@ -2201,6 +2452,7 @@ pub fn run_with_link(initial_link: Option<String>) -> Result<(), String> {
             action_rx: Vec::new(),
             mesh_req_id: 0,
             acrylic_enabled,
+            minimize_to_tray: false,
             ipc_rx,
             ipc_tx,
             cmd_buf: Vec::with_capacity(8),
