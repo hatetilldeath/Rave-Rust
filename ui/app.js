@@ -291,6 +291,10 @@
         const audio = document.createElement('audio');
         audio.autoplay = true;
         audio.volume = state.voiceVolume;
+        const sinkId = localStorage.getItem('rave_audio_out') || '';
+        if (sinkId && typeof audio.setSinkId === 'function') {
+          audio.setSinkId(sinkId).catch(() => {});
+        }
         audio.srcObject = new MediaStream([ev.track]);
         bin.appendChild(audio);
         const cid = (state.rtcPendingConsumerIds && state.rtcPendingConsumerIds.shift()) || ev.track.id;
@@ -3633,9 +3637,10 @@
         showToast('WebRTC микрофон недоступен в этой среде', 'err');
         return;
       }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { noiseSuppression: true, echoCancellation: true, autoGainControl: true },
-      });
+      const micId = localStorage.getItem('rave_audio_in') || '';
+      const audioConstraints = { noiseSuppression: true, echoCancellation: true, autoGainControl: true };
+      if (micId) audioConstraints.deviceId = { ideal: micId };
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
       if (!state.room?.active) {
         stream.getTracks().forEach((t) => t.stop());
         return;
@@ -4801,4 +4806,86 @@
     if (parseYouTubeId(url)) send({ cmd: 'create_youtube_room', url });
     else send({ cmd: 'create_provider_room', provider: prov, url });
   });
+  // v0.69.0: Audio input/output device pickers + live microphone level test
+  let micTestStream = null;
+  let micTestCtx = null;
+  let micTestRaf = 0;
+  function stopMicTest() {
+    if (micTestRaf) { cancelAnimationFrame(micTestRaf); micTestRaf = 0; }
+    if (micTestStream) { micTestStream.getTracks().forEach((t) => t.stop()); micTestStream = null; }
+    if (micTestCtx) { try { micTestCtx.close(); } catch {} micTestCtx = null; }
+    const fill = $('mic-test-fill');
+    if (fill) fill.style.width = '0%';
+    const btn = $('btn-mic-test');
+    if (btn) btn.textContent = 'Тест';
+  }
+  async function populateAudioDevices() {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const devs = await navigator.mediaDevices.enumerateDevices();
+      const inSel = $('sel-audio-in');
+      const outSel = $('sel-audio-out');
+      const savedIn = localStorage.getItem('rave_audio_in') || '';
+      const savedOut = localStorage.getItem('rave_audio_out') || '';
+      if (inSel) {
+        const mics = devs.filter((d) => d.kind === 'audioinput');
+        inSel.innerHTML = '<option value="">По умолчанию</option>' + mics.map((d, i) =>
+          `<option value="${esc(d.deviceId)}"${d.deviceId === savedIn ? ' selected' : ''}>${esc(d.label || `Микрофон ${i + 1}`)}</option>`
+        ).join('');
+      }
+      if (outSel) {
+        const spks = devs.filter((d) => d.kind === 'audiooutput');
+        outSel.innerHTML = '<option value="">По умолчанию</option>' + spks.map((d, i) =>
+          `<option value="${esc(d.deviceId)}"${d.deviceId === savedOut ? ' selected' : ''}>${esc(d.label || `Динамики ${i + 1}`)}</option>`
+        ).join('');
+      }
+    } catch {}
+  }
+  $('sel-audio-in')?.addEventListener('change', (e) => {
+    try { localStorage.setItem('rave_audio_in', e.target.value || ''); } catch {}
+    showToast('Микрофон сохранён', 'ok');
+  });
+  $('sel-audio-out')?.addEventListener('change', (e) => {
+    const id = e.target.value || '';
+    try { localStorage.setItem('rave_audio_out', id); } catch {}
+    document.querySelectorAll('#rtc-audio-bin audio').forEach((el) => {
+      if (typeof el.setSinkId === 'function') el.setSinkId(id).catch(() => {});
+    });
+    showToast('Устройство вывода обновлено', 'ok');
+  });
+  $('btn-audio-refresh')?.addEventListener('click', populateAudioDevices);
+  $('btn-mic-test')?.addEventListener('click', async () => {
+    if (micTestStream) { stopMicTest(); return; }
+    try {
+      const micId = localStorage.getItem('rave_audio_in') || '';
+      const cons = { noiseSuppression: true, echoCancellation: true, autoGainControl: true };
+      if (micId) cons.deviceId = { ideal: micId };
+      micTestStream = await navigator.mediaDevices.getUserMedia({ audio: cons });
+      populateAudioDevices();
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) { showToast('AudioContext недоступен', 'err'); stopMicTest(); return; }
+      micTestCtx = new AC();
+      const src = micTestCtx.createMediaStreamSource(micTestStream);
+      const analyser = micTestCtx.createAnalyser();
+      analyser.fftSize = 256;
+      src.connect(analyser);
+      const buf = new Uint8Array(analyser.frequencyBinCount);
+      $('btn-mic-test').textContent = 'Стоп';
+      const tick = () => {
+        if (!micTestStream) return;
+        analyser.getByteFrequencyData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i += 1) sum += buf[i];
+        const pct = Math.min(100, Math.round((sum / buf.length / 110) * 100));
+        if ($('mic-test-fill')) $('mic-test-fill').style.width = `${pct}%`;
+        micTestRaf = requestAnimationFrame(tick);
+      };
+      tick();
+    } catch {
+      stopMicTest();
+      showToast('Нет доступа к микрофону', 'err');
+    }
+  });
+  populateAudioDevices();
+  $('btn-settings-close')?.addEventListener('click', stopMicTest);
 })();

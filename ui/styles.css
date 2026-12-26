@@ -1818,6 +1818,20 @@ body.eco-mode .login-bokeh { display: none !important; }
   100% { background: transparent; }
 }
 .chat-msg.msg-flash { animation: chatMsgFlash 1.2s ease-out; border-radius: 10px; }
+.settings-select {
+  max-width: 220px; background: #1d1d26; color: #fff;
+  border: 1px solid hsla(0, 0%, 100%, 0.14); border-radius: 10px;
+  padding: 6px 10px; font-size: 12.5px; cursor: pointer;
+}
+.mic-test-bar {
+  margin-top: 6px; width: 180px; height: 6px; border-radius: 999px;
+  background: hsla(0, 0%, 100%, 0.1); overflow: hidden;
+}
+.mic-test-fill {
+  height: 100%; width: 0%; border-radius: 999px;
+  background: #fff; transition: width 0.06s linear;
+}
+.mic-test-btns { display: inline-flex; gap: 6px; flex-shrink: 0; }
 .pv-status-pill {
   font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
   background: hsla(0, 0%, 100%, 0.09); color: hsla(0, 0%, 100%, 0.72); white-space: nowrap;

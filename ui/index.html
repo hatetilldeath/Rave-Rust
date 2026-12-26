@@ -553,6 +553,15 @@
                         <input id="rng-voice-vol" type="range" min="0" max="100" value="100" class="voice-vol-slider" aria-label="Громкость голоса участников" />
                       </div>
                     </div>
+                    <div class="settings-action-row">
+                      <div class="settings-action-text-wrap">
+                        <span class="settings-action-text">Устройство вывода</span>
+                        <span class="settings-row-sub">Динамики или наушники для голоса в комнате</span>
+                      </div>
+                      <select id="sel-audio-out" class="settings-select" aria-label="Устройство вывода звука">
+                        <option value="">По умолчанию</option>
+                      </select>
+                    </div>
                   </section>
                 </div>
 
@@ -564,6 +573,25 @@
                         <span class="settings-section-name">Микрофон</span>
                       </span>
                     </h2>
+                    <div class="settings-action-row">
+                      <div class="settings-action-text-wrap">
+                        <span class="settings-action-text">Устройство ввода</span>
+                        <span class="settings-row-sub">Выберите микрофон для голосового чата</span>
+                      </div>
+                      <select id="sel-audio-in" class="settings-select" aria-label="Устройство ввода звука">
+                        <option value="">По умолчанию</option>
+                      </select>
+                    </div>
+                    <div class="settings-action-row">
+                      <div class="settings-action-text-wrap">
+                        <span class="settings-action-text">Проверка микрофона</span>
+                        <div class="mic-test-bar"><div id="mic-test-fill" class="mic-test-fill"></div></div>
+                      </div>
+                      <div class="mic-test-btns">
+                        <button id="btn-audio-refresh" type="button" class="settings-button">Обновить</button>
+                        <button id="btn-mic-test" type="button" class="settings-button">Тест</button>
+                      </div>
+                    </div>
                     <div class="settings-text-info">Голосовая связь работает через WebRTC Opus (Mercury SFU). Управлять микрофоном можно кнопкой в шапке активной комнаты.</div>
                   </section>
                 </div>
