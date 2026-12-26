@@ -2001,6 +2001,135 @@ impl RaveApi {
         })
     }
 
+    pub fn delete_dm_message(
+        &self,
+        session: &RaveSession,
+        thread_id: &str,
+        message_id: &str,
+    ) -> Result<(), String> {
+        let tid = validate_path_segment(thread_id, "Некорректный ID диалога.")?;
+        let mid = validate_path_segment(message_id, "Некорректный ID сообщения.")?;
+        self.wallace_request_authed(
+            session,
+            "DELETE",
+            &format!("dms/thread/{tid}?message_id={mid}"),
+            None,
+            10_000,
+        )?;
+        Ok(())
+    }
+
+    pub fn send_dm_read_receipt(
+        &self,
+        session: &RaveSession,
+        thread_id: &str,
+        message_id: &str,
+    ) -> Result<(), String> {
+        let tid = validate_path_segment(thread_id, "Некорректный ID диалога.")?;
+        let mid = validate_path_segment(message_id, "Некорректный ID сообщения.")?;
+        let body = serde_json::json!({
+            "messageTarget": mid,
+            "messageType": "READ_RECEIPT",
+        });
+        self.wallace_request_authed(
+            session,
+            "POST",
+            &format!("dms/thread/{tid}"),
+            Some(&body),
+            8_000,
+        )?;
+        Ok(())
+    }
+
+    pub fn list_likes(&self, session: &RaveSession) -> Result<Vec<HistoryItem>, String> {
+        let resp = self
+            .auth
+            .gatekeeper_request(
+                "GET",
+                "users/self/likes",
+                Some(session.bearer_token()),
+                None,
+                12_000,
+            )
+            .map_err(ApiError::into_message)?;
+        let json: Value =
+            serde_json::from_slice(&resp.body).map_err(|e| format!("likes JSON error: {e}"))?;
+        let arr = json
+            .get("data")
+            .and_then(|d| {
+                d.as_array()
+                    .or_else(|| d.get("items").and_then(|x| x.as_array()))
+                    .or_else(|| d.get("likes").and_then(|x| x.as_array()))
+            })
+            .or_else(|| json.as_array());
+        Ok(arr
+            .map(|a| a.iter().filter_map(parse_history_item).collect())
+            .unwrap_or_default())
+    }
+
+    pub fn delete_like(&self, session: &RaveSession, like_id: &str) -> Result<(), String> {
+        let lid = validate_path_segment(like_id, "Некорректный ID лайка.")?;
+        self.auth
+            .gatekeeper_request(
+                "DELETE",
+                &format!("users/self/likes/{lid}"),
+                Some(session.bearer_token()),
+                None,
+                10_000,
+            )
+            .map(|_| ())
+            .map_err(ApiError::into_message)
+    }
+
+    pub fn list_recents(&self, session: &RaveSession) -> Result<Vec<FriendSummary>, String> {
+        let resp = self
+            .auth
+            .gatekeeper_request(
+                "GET",
+                "contacts?limit=40",
+                Some(session.bearer_token()),
+                None,
+                12_000,
+            )
+            .map_err(ApiError::into_message)?;
+        let json: Value =
+            serde_json::from_slice(&resp.body).map_err(|e| format!("contacts JSON error: {e}"))?;
+        let arr = json
+            .get("data")
+            .and_then(|d| {
+                d.as_array()
+                    .or_else(|| d.get("contacts").and_then(|x| x.as_array()))
+                    .or_else(|| d.get("users").and_then(|x| x.as_array()))
+            })
+            .or_else(|| json.as_array());
+        Ok(arr
+            .map(|a| a.iter().filter_map(parse_friend_user).collect())
+            .unwrap_or_default())
+    }
+
+    pub fn update_profile_bio(&self, session: &RaveSession, bio: &str) -> Result<(), String> {
+        let body = serde_json::json!({
+            "bio": bio.trim(),
+            "clientVersion": 1,
+        });
+        let resp = self
+            .auth
+            .gatekeeper_request(
+                "PUT",
+                "profiles",
+                Some(session.bearer_token()),
+                Some(&body),
+                10_000,
+            )
+            .map_err(ApiError::into_message)?;
+        if let Ok(json) = serde_json::from_slice::<Value>(&resp.body) {
+            if json.get("success").and_then(|x| x.as_bool()) == Some(false) {
+                return Err("Не удалось обновить описание профиля.".into());
+            }
+        }
+        Ok(())
+    }
+
     // ---- #2: YouTube search (InnerTube WEB client, no API key) ----
 
     pub fn search_youtube(&self, query: &str, limit: usize) -> Result<Vec<YouTubeSearchItem>, String> {

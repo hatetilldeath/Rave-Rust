@@ -292,6 +292,13 @@
           </div>
           <div id="friends-list" class="friends-grid"></div>
           <div id="friends-empty" class="lobby-empty hidden">Список друзей пуст</div>
+          <div id="friends-recents-section" class="friends-block hidden">
+            <div class="lobby-section-header friends-section-title">
+              <span>Недавние</span>
+              <span id="friends-recents-count" class="friends-count">0</span>
+            </div>
+            <div id="friends-recents-list" class="friends-grid"></div>
+          </div>
         </div>
 
         <div id="friends-pane-dm" class="dm-layout hidden">
@@ -547,6 +554,10 @@
                         <span class="settings-action-text">Хэндл</span>
                         <input id="set-edit-handle" class="settings-text-input" type="text" maxlength="32" placeholder="@handle" autocomplete="off" />
                       </label>
+                      <label class="settings-action-row">
+                        <span class="settings-action-text">О себе (bio)</span>
+                        <input id="set-edit-bio" class="settings-text-input" type="text" maxlength="160" placeholder="Пара слов о себе…" autocomplete="off" />
+                      </label>
                       <div class="settings-action-row">
                         <span class="settings-action-text">Управление</span>
                         <div class="settings-button-group">
@@ -584,7 +595,7 @@
                     <div class="settings-action-row">
                       <div class="settings-action-text-wrap">
                         <span class="settings-action-text">Обновления (GitHub Releases)</span>
-                        <span id="update-status-text" class="settings-row-sub">Rave-Rust v0.54.0</span>
+                        <span id="update-status-text" class="settings-row-sub">Rave-Rust v0.55.0</span>
                       </div>
                       <div class="settings-button-group">
                         <button id="btn-check-updates" type="button" class="settings-button">Проверить</button>
@@ -593,7 +604,7 @@
                     </div>
                     <div class="settings-action-row">
                       <div class="settings-action-text-wrap">
-                        <span class="settings-action-text settings-version-row">Версия 0.54.0 · протокол Rave 1.19.1</span>
+                        <span class="settings-action-text settings-version-row">Версия 0.55.0 · протокол Rave 1.19.1</span>
                       </div>
                     </div>
                   </section>

@@ -48,6 +48,9 @@
     voiceVolume: 1,
     ecoMode: false,
     favorites: [],
+    serverLikes: [],
+    recents: [],
+    lastReadSent: {},
     friendsError: null,
     friendsLoading: false,
     friendsFilter: '',
@@ -178,14 +181,40 @@
       || (h.title || '').toLowerCase().includes(q)
       || (h.author || '').toLowerCase().includes(q)
       || (h.provider || '').toLowerCase().includes(q));
-    if (items.length === 0) {
+    const srvLikes = (state.serverLikes || []).filter((h) => !q
+      || (h.title || '').toLowerCase().includes(q)
+      || (h.author || '').toLowerCase().includes(q)
+      || (h.provider || '').toLowerCase().includes(q));
+    if (items.length === 0 && srvLikes.length === 0) {
       sectionsEl.innerHTML = '';
-      emptyEl.textContent = 'Избранное пусто — нажмите ★ на любой карточке';
+      emptyEl.textContent = 'Избранное пусто — нажмите ★ на любой карточке или лайк в комнате';
       emptyEl.classList.remove('hidden');
       return;
     }
     emptyEl.classList.add('hidden');
-    const cards = items.map((h) => {
+    const likeCards = srvLikes.map((h) => {
+      const safeThumb = safeHttpUrl(h.thumbnail);
+      const thumbHtml = safeThumb
+        ? `<img class="card-thumb" src="${esc(safeThumb)}" alt="" loading="lazy" decoding="async" />`
+        : `<div class="card-thumb-fallback">${PLAY_SVG_SM}</div>`;
+      const sub = [h.author, h.provider ? h.provider.toUpperCase() : ''].filter(Boolean).join(' · ') || 'Лайк Rave';
+      return `<div class="room-card history-card" role="button" tabindex="0" data-history-url="${esc(h.url)}" data-history-provider="${esc(h.provider || '')}">
+        <div class="card-left">
+          ${thumbHtml}
+          <button type="button" class="history-del-btn" data-del-like-id="${esc(h.id)}" title="Удалить лайк" aria-label="Удалить лайк">${ICO_CLOSE}</button>
+          ${providerBadgeHtml(h.provider, false)}
+          <div class="card-join-cue" aria-hidden="true">${PLAY_SVG_SM}</div>
+        </div>
+        <div class="card-right">
+          <div class="card-title-box">
+            <div class="card-title">${esc(h.title)}</div>
+            <div class="card-meta-line">${esc(sub)}</div>
+          </div>
+          <div class="card-meta-line">${parseYouTubeId(h.url) ? 'Создать комнату' : 'Открыть в браузере'}</div>
+        </div>
+      </div>`;
+    }).join('');
+    const favCards = items.map((h) => {
       const safeThumb = safeHttpUrl(h.thumbnail);
       const thumbHtml = safeThumb
         ? `<img class="card-thumb" src="${esc(safeThumb)}" alt="" loading="lazy" decoding="async" />`
@@ -211,10 +240,14 @@
         </div>
       </div>`;
     }).join('');
-    sectionsEl.innerHTML = `<section data-section="favorites">
-      <div class="lobby-section-header"><span>Избранное</span><span class="section-count">${items.length}</span></div>
-      <div class="lobby-grid">${cards}</div>
-    </section>`;
+    const outSections = [];
+    if (srvLikes.length) {
+      outSections.push(`<section data-section="likes"><div class="lobby-section-header"><span>Понравившиеся в Rave</span><span class="section-count">${srvLikes.length}</span></div><div class="lobby-grid">${likeCards}</div></section>`);
+    }
+    if (items.length) {
+      outSections.push(`<section data-section="favorites"><div class="lobby-section-header"><span>Закладки</span><span class="section-count">${items.length}</span></div><div class="lobby-grid">${favCards}</div></section>`);
+    }
+    sectionsEl.innerHTML = outSections.join('');
   }
 
   function stopRtcRecv() {
@@ -479,6 +512,9 @@
     state.dmUnreadCount = 0;
     state.historyItems = [];
     state.blockedUsers = [];
+    state.serverLikes = [];
+    state.recents = [];
+    state.lastReadSent = {};
     state.publicCursor = null;
     state.filter = '';
     state.activeChip = 'all';
@@ -871,6 +907,9 @@
   }
 
   function renderLobby() {
+    if (state.activeChip === 'fav') {
+      send({ cmd: 'list_likes' });
+    }
     if (state.activeChip === 'history') {
       renderHistoryLobby();
       return;
@@ -1142,6 +1181,7 @@
     $('btn-nav-settings').setAttribute('aria-pressed', isSettings ? 'true' : 'false');
     if (isFriends && !state.friendsLoading) {
       requestFriends();
+      if (state.recents.length === 0) send({ cmd: 'list_recents' });
     }
     if (isSettings) {
       send({ cmd: 'check_age_verification' });
@@ -1773,7 +1813,34 @@
       if (prevLen > 0 && incoming.length > prevLen && Number(incoming[incoming.length - 1].from) !== Number(state.auth?.session?.userId)) {
         playChime();
       }
+      const lastM = incoming[incoming.length - 1];
+      const myUidR = Number(state.auth?.session?.userId);
+      if (lastM && lastM.id && Number(lastM.from) !== myUidR && state.lastReadSent[evt.threadId] !== lastM.id) {
+        state.lastReadSent[evt.threadId] = lastM.id;
+        send({ cmd: 'dm_read_receipt', threadId: evt.threadId, messageId: String(lastM.id) });
+      }
       renderDmChat();
+    } else if (evt.type === 'dmDeleted') {
+      if (evt.ok && evt.threadId === state.activeDmThreadId) {
+        state.dmMessages = state.dmMessages.filter((m) => String(m.id) !== String(evt.messageId));
+        state.lastDmSig = state.dmMessages.map((m) => `${m.id}:${m.ts_ms || 0}:${m.text.length}:${m.media_url || ''}`).join('|');
+        renderDmChat();
+      } else if (evt.error) {
+        showToast(evt.error, 'err');
+      }
+    } else if (evt.type === 'likes') {
+      state.serverLikes = evt.items || [];
+      if (state.activeChip === 'fav') renderLobby();
+    } else if (evt.type === 'likeDeleted') {
+      if (evt.ok) {
+        state.serverLikes = state.serverLikes.filter((x) => String(x.id) !== String(evt.likeId));
+        if (state.activeChip === 'fav') renderLobby();
+      } else if (evt.error) {
+        showToast(evt.error, 'err');
+      }
+    } else if (evt.type === 'recents') {
+      state.recents = evt.items || [];
+      renderRecents();
     } else if (evt.type === 'dmSent') {
       if (evt.error) { showToast(evt.error, 'err'); return; }
       if (evt.message && evt.threadId === state.activeDmThreadId) {
@@ -1913,6 +1980,8 @@
       try { toggleFavorite(JSON.parse(favBtn.dataset.favJson)); } catch {}
       return;
     }
+    const delLike = e.target.closest('[data-del-like-id]');
+    if (delLike) { e.stopPropagation(); send({ cmd: 'delete_like', likeId: delLike.dataset.delLikeId }); return; }
     const delFav = e.target.closest('[data-del-fav-key]');
     if (delFav) {
       e.stopPropagation();
@@ -2415,6 +2484,10 @@
     const handle = $('set-edit-handle').value.trim();
     if (!name && !handle) return;
     send({ cmd: 'update_profile', name, handle });
+    const bioEl = $('set-edit-bio');
+    if (bioEl && bioEl.value.trim()) {
+      send({ cmd: 'update_bio', bio: bioEl.value.trim() });
+    }
   });
 
   // Sound notifications + Blocklist (#3)
@@ -3055,6 +3128,32 @@
     `).join('');
   }
 
+  function renderRecents() {
+    const sec = $('friends-recents-section');
+    const listEl = $('friends-recents-list');
+    const cntEl = $('friends-recents-count');
+    if (!sec || !listEl || !cntEl) return;
+    const friendIds = new Set((state.friends || []).map((f) => Number(f.id)));
+    const myId = Number(state.auth?.session?.userId);
+    const items = (state.recents || []).filter((u) => Number(u.id) !== myId && !friendIds.has(Number(u.id))).slice(0, 24);
+    sec.classList.toggle('hidden', items.length === 0);
+    cntEl.textContent = String(items.length);
+    listEl.innerHTML = items.map((f) => {
+      const sub = f.handle ? `@${f.handle.replace(/^@/, '')}` : (f.country ? f.country.toUpperCase() : 'Недавний просмотр');
+      return `<div class="friend-card">
+        <div class="friend-av-wrap">${avatarHtml(f.name, f.avatar, 'avatar-md', false)}</div>
+        <div class="friend-meta">
+          <div class="friend-name">${esc(f.name)}</div>
+          <div class="friend-sub">${esc(sub)}</div>
+        </div>
+        <div class="friend-card-actions">
+          <button type="button" class="friend-icon-btn" data-dm-uid="${esc(f.id)}" title="Написать" aria-label="Написать">${ICO_MAIL}</button>
+          <button type="button" class="friend-act-btn" data-add-uid="${esc(f.id)}">Добавить</button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
   function renderDmThreads() {
     const el = $('dm-threads-list');
     const items = state.dmThreads || [];
@@ -3093,7 +3192,8 @@
       const safeMedia = safeHttpUrl(m.media_url);
       const imgHtml = safeMedia ? `<img class="chat-media-img" src="${esc(safeMedia)}" alt="" loading="lazy" />` : '';
       const tsStr = fmtClockFromMs(m.ts_ms);
-      return `<div class="dm-msg${own ? ' own' : ''}${grouped ? ' grouped' : ''}">${linkifyEscaped(m.text)}${imgHtml}${tsStr ? `<div class="dm-msg-time">${tsStr}</div>` : ''}</div>`;
+      const delBtn = own && m.id ? `<button type="button" class="dm-msg-del" data-del-dm="${esc(m.id)}" title="Удалить сообщение" aria-label="Удалить сообщение">${ICO_CLOSE}</button>` : '';
+      return `<div class="dm-msg${own ? ' own' : ''}${grouped ? ' grouped' : ''}">${delBtn}${linkifyEscaped(m.text)}${imgHtml}${tsStr ? `<div class="dm-msg-time">${tsStr}</div>` : ''}</div>`;
     }).join('');
     const sc = $('dm-messages-scroll');
     sc.scrollTop = sc.scrollHeight;
@@ -3128,6 +3228,17 @@
     renderDmThreads();
     renderDmChat();
     send({ cmd: 'load_dm_messages', threadId: state.activeDmThreadId });
+  });
+  $('dm-messages-list')?.addEventListener('click', (e) => {
+    const del = e.target.closest('[data-del-dm]');
+    if (!del || !state.activeDmThreadId) return;
+    send({ cmd: 'delete_dm_message', threadId: state.activeDmThreadId, messageId: del.dataset.delDm });
+  });
+  $('friends-recents-list')?.addEventListener('click', (e) => {
+    const dm = e.target.closest('[data-dm-uid]');
+    if (dm) { send({ cmd: 'open_dm', userId: Number(dm.dataset.dmUid) }); return; }
+    const add = e.target.closest('[data-add-uid]');
+    if (add) { add.disabled = true; send({ cmd: 'friend_action', userId: Number(add.dataset.addUid), action: 'add' }); }
   });
   $('dm-send-input').addEventListener('input', (e) => {
     if (state.activeDmThreadId) saveDmDraft(state.activeDmThreadId, e.target.value);

@@ -1893,6 +1893,95 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                 let _ = tx.send(DmEventResult { payload });
             });
         }
+        "delete_dm_message" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let tid = msg.get("threadId").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+            let mid = msg.get("messageId").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+            if tid.is_empty() || mid.is_empty() { return }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                let payload = match RaveApi::new(auth_client).delete_dm_message(&session, &tid, &mid) {
+                    Ok(()) => json!({ "type": "dmDeleted", "ok": true, "threadId": tid, "messageId": mid }),
+                    Err(e) => json!({ "type": "dmDeleted", "ok": false, "error": e }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
+        "dm_read_receipt" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let tid = msg.get("threadId").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+            let mid = msg.get("messageId").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+            if tid.is_empty() || mid.is_empty() { return }
+            let auth_client = st.auth.client();
+            thread::spawn(move || {
+                let _ = RaveApi::new(auth_client).send_dm_read_receipt(&session, &tid, &mid);
+            });
+        }
+        "list_likes" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                let payload = match RaveApi::new(auth_client).list_likes(&session) {
+                    Ok(items) => json!({ "type": "likes", "items": items, "error": null }),
+                    Err(e) => json!({ "type": "likes", "items": [], "error": e }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
+        "delete_like" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let lid = msg.get("likeId").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+            if lid.is_empty() { return }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                let payload = match RaveApi::new(auth_client).delete_like(&session, &lid) {
+                    Ok(()) => json!({ "type": "likeDeleted", "ok": true, "likeId": lid }),
+                    Err(e) => json!({ "type": "likeDeleted", "ok": false, "error": e }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
+        "list_recents" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                let payload = match RaveApi::new(auth_client).list_recents(&session) {
+                    Ok(items) => json!({ "type": "recents", "items": items, "error": null }),
+                    Err(e) => json!({ "type": "recents", "items": [], "error": e }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
+        "update_bio" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let bio = msg.get("bio").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.action_rx.push(rx);
+            thread::spawn(move || {
+                let out = match RaveApi::new(auth_client).update_profile_bio(&session, &bio) {
+                    Ok(()) => ActionToastResult {
+                        text: "Описание профиля обновлено".into(),
+                        kind: "ok",
+                        refresh_friends: false,
+                    },
+                    Err(e) => ActionToastResult {
+                        text: format!("Ошибка обновления bio: {e}"),
+                        kind: "err",
+                        refresh_friends: false,
+                    },
+                };
+                let _ = tx.send(out);
+            });
+        }
         "send_dm" => {
             let Some(session) = st.auth.snapshot().session else { return };
             let tid = msg.get("threadId").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();

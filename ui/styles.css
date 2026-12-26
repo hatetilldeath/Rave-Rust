@@ -1193,12 +1193,23 @@ div.settings-action-row { cursor: default; }
 .dm-messages-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 18px; }
 .dm-messages-list { display: flex; flex-direction: column; gap: 8px; }
 .dm-msg {
+  position: relative;
   max-width: 74%; padding: 8px 13px; border-radius: 16px;
   background: hsla(0, 0%, 100%, 0.085); color: #fff;
   font-size: 14px; line-height: 1.35; align-self: flex-start;
   word-break: break-word; user-select: text; text-shadow: none;
   animation: fadeIn 0.14s ease;
 }
+.dm-msg-del {
+  position: absolute; top: 50%; left: -26px; transform: translateY(-50%);
+  width: 20px; height: 20px; border: none; border-radius: 50%;
+  background: rgba(0, 0, 0, 0.45); color: #fff; opacity: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; transition: opacity 0.14s ease, background 0.14s ease;
+}
+.dm-msg-del svg { width: 9px; height: 9px; display: block; fill: currentColor; }
+.dm-msg.own:hover .dm-msg-del { opacity: 0.72; }
+.dm-msg-del:hover { opacity: 1 !important; background: rgba(255, 40, 56, 0.7); }
 .dm-msg.grouped { margin-top: -5px; border-top-left-radius: 6px; }
 .dm-msg.own {
   background: hsla(0, 0%, 100%, 0.17); color: #fff; align-self: flex-end;
