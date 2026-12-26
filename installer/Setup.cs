@@ -10,12 +10,12 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Rave-Rust Setup")]
 [assembly: AssemblyProduct("Rave-Rust")]
-[assembly: AssemblyVersion("0.64.0.0")]
+[assembly: AssemblyVersion("0.65.0.0")]
 
 static class Program
 {
     internal const string AppName = "Rave-Rust";
-    internal const string AppVersion = "0.64.0";
+    internal const string AppVersion = "0.65.0";
     internal static string InstallDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Programs", "Rave-Rust");

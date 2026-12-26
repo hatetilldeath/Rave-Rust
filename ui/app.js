@@ -726,9 +726,67 @@
     if (!/^[A-Z]{2}$/.test(c)) return '';
     return String.fromCodePoint(0x1F1E6 + c.charCodeAt(0) - 65, 0x1F1E6 + c.charCodeAt(1) - 65);
   }
+  function pvFormatWatchMin(min) {
+    const m = Number(min);
+    if (!Number.isFinite(m) || m < 0) return '—';
+    if (m < 60) return `${Math.round(m)} мин`;
+    const h = Math.round(m / 60);
+    return `${h} ч`;
+  }
+  function pvFormatLastSeen(ts, isOnline) {
+    if (isOnline === true) return { text: 'В сети', online: true };
+    const t = Number(ts);
+    if (!Number.isFinite(t) || t <= 0) return null;
+    const diffMin = Math.max(0, Math.floor((Date.now() - t) / 60000));
+    if (diffMin < 2) return { text: 'В сети', online: true };
+    if (diffMin < 60) return { text: `${diffMin} мин назад`, online: false };
+    const diffH = Math.floor(diffMin / 60);
+    if (diffH < 24) return { text: `${diffH} ч назад`, online: false };
+    const diffD = Math.floor(diffH / 24);
+    if (diffD < 30) return { text: `${diffD} дн назад`, online: false };
+    return { text: new Date(t).toLocaleDateString('ru-RU'), online: false };
+  }
+  function pvGenreLabel(key) {
+    const map = {
+      animation: 'Анимация', comedy: 'Комедия', action: 'Боевик', family: 'Семейный',
+      fantasy: 'Фэнтези', drama: 'Драма', horror: 'Ужасы', thriller: 'Триллер',
+      crime: 'Криминал', romance: 'Мелодрама', music: 'Музыка', gaming: 'Игры',
+      scifi: 'Фантастика', sci_fi: 'Фантастика', documentary: 'Документальное',
+      adventure: 'Приключения', mystery: 'Детектив', history: 'История', sport: 'Спорт',
+    };
+    const clean = String(key || '').replace(/^genre_/i, '').toLowerCase();
+    return map[clean] || (clean ? clean.charAt(0).toUpperCase() + clean.slice(1) : '');
+  }
+  function pvNormalizeVideos(arr) {
+    return (Array.isArray(arr) ? arr : []).map((v) => {
+      const inner = v?.video || v || {};
+      const url = safeHttpUrl(inner.url || inner.videoUrl || '');
+      const title = inner.title || inner.videoTitle || '';
+      const thumb = safeHttpUrl(inner.thumbnail || inner.videoThumbnail || inner.thumbnails?.high || inner.thumbnails?.medium || '');
+      const prov = inner.videoProvider || inner.provider || 'web';
+      if (!url && !title) return null;
+      return { url, title: title || url, thumb, prov };
+    }).filter(Boolean).slice(0, 8);
+  }
+  function pvRenderVideosTab(tabKey) {
+    const list = state.pvVideosByTab?.[tabKey] || [];
+    const box = $('upm-videos');
+    if (!box) return;
+    $('upm-video-tabs')?.querySelectorAll('.pv-tab').forEach((b) => {
+      b.classList.toggle('active', b.dataset.pvTab === tabKey);
+    });
+    box.innerHTML = list.map((v) => `<button type="button" class="pv-video-row" data-pv-url="${esc(v.url || '')}" data-pv-prov="${esc(v.prov)}">
+      ${v.thumb ? `<img class="pv-video-thumb" src="${esc(v.thumb)}" alt="" loading="lazy" />` : ''}
+      <div class="pv-video-meta">
+        <span class="pv-video-title">${esc(v.title)}</span>
+        <span class="pv-video-sub">${esc(v.prov)}</span>
+      </div>
+    </button>`).join('');
+  }
   function openUserProfile(uid, fallbackName, fallbackAvatar) {
     if (!uid) return;
     state.viewingProfileUid = Number(uid);
+    state.pvVideosByTab = {};
     setSingleAvatar($('upm-avatar'), fallbackName || 'R', fallbackAvatar || '');
     const banner = $('upm-banner');
     if (banner) {
@@ -740,15 +798,18 @@
     $('upm-flag')?.classList.add('hidden');
     $('upm-country')?.classList.add('hidden');
     $('upm-joined')?.classList.add('hidden');
-    if ($('upm-stat-friends')) $('upm-stat-friends').textContent = '—';
-    if ($('upm-stat-watch')) $('upm-stat-watch').textContent = '—';
-    if ($('upm-stat-likes')) $('upm-stat-likes').textContent = '—';
-    for (const id of ['upm-keywords', 'upm-gallery-sec', 'upm-providers-sec', 'upm-links-sec', 'upm-videos-sec']) {
-      $(id)?.classList.add('hidden');
+    $('upm-status')?.classList.add('hidden');
+    for (const id of ['upm-stat-friends', 'upm-stat-watch', 'upm-stat-session', 'upm-stat-hosted']) {
+      if ($(id)) $(id).textContent = '—';
     }
-    for (const id of ['upm-keywords', 'upm-gallery', 'upm-providers', 'upm-links', 'upm-videos']) {
-      if ($(id)) $(id).innerHTML = '';
-    }
+    for (const id of [
+      'upm-heatmap-sec', 'upm-providers-sec', 'upm-genres-sec', 'upm-channels-sec',
+      'upm-keywords-sec', 'upm-friends-sec', 'upm-videos-sec', 'upm-gallery-sec', 'upm-links-sec',
+    ]) $(id)?.classList.add('hidden');
+    for (const id of [
+      'upm-heatmap', 'upm-providers', 'upm-genres', 'upm-channels',
+      'upm-keywords', 'upm-friends', 'upm-video-tabs', 'upm-videos', 'upm-gallery', 'upm-links',
+    ]) { if ($(id)) $(id).innerHTML = ''; }
     $('upm-bio').textContent = 'Загрузка…';
     const isSelf = Number(uid) === Number(state.auth?.session?.userId);
     const isFriend = state.friends.some((f) => Number(f.id) === Number(uid));
@@ -1885,19 +1946,24 @@
         $('upm-bio').textContent = evt.error || 'Не удалось загрузить профиль.';
         return;
       }
-      const p = evt.profile || {};
-      const name = p.displayName || p.name || $('upm-name').textContent;
-      const handle = p.handle ? `@${String(p.handle).replace(/^@/, '')}` : `ID ${evt.userId}`;
-      const av = p.displayAvatar || p.avatars?.large || p.avatars?.medium || p.avatars?.small || p.avatar || '';
+      const root = evt.profile || {};
+      const prof = (root.profile && typeof root.profile === 'object') ? root.profile : root;
+      const stats = (root.statistics && typeof root.statistics === 'object') ? root.statistics : (root.stats || {});
+      const statVal = (x) => (x && typeof x === 'object' && 'value' in x) ? x.value : x;
+
+      const name = prof.displayName || prof.name || root.displayName || root.name || $('upm-name').textContent;
+      const rawHandle = prof.handle || root.handle || '';
+      const handle = rawHandle ? `@${String(rawHandle).replace(/^@/, '')}` : `ID ${evt.userId}`;
+      const av = prof.displayAvatar || prof.avatars?.large || prof.avatars?.medium || prof.avatars?.small || prof.avatar || root.displayAvatar || root.avatar || '';
       setSingleAvatar($('upm-avatar'), name, av);
       const banner = $('upm-banner');
       if (banner) {
-        const bgUrl = safeHttpUrl(p.banner || p.cover || av || '');
+        const bgUrl = safeHttpUrl(prof.banner || prof.cover || root.banner || av || '');
         banner.style.backgroundImage = bgUrl ? `url("${bgUrl.replace(/["\\]/g, '')}")` : '';
       }
       $('upm-name').textContent = name;
       $('upm-handle').textContent = handle;
-      const cc = String(p.country || p.countryCode || '').trim().toUpperCase();
+      const cc = String(prof.country || prof.countryCode || root.country || '').trim().toUpperCase();
       const flag = countryCodeToFlag(cc);
       const flagEl = $('upm-flag');
       if (flagEl) {
@@ -1909,8 +1975,15 @@
         countryEl.textContent = cc;
         countryEl.classList.toggle('hidden', !cc);
       }
+      const stInfo = pvFormatLastSeen(statVal(stats.lastOnline), statVal(stats.isOnline));
+      const stEl = $('upm-status');
+      if (stEl && stInfo) {
+        stEl.textContent = stInfo.text;
+        stEl.classList.toggle('is-online', stInfo.online);
+        stEl.classList.remove('hidden');
+      }
       const joinedEl = $('upm-joined');
-      const created = p.createdAt || p.joinedAt || p.created_at;
+      const created = statVal(stats.joinDate) || root.createdAt || root.joinedAt || root.created_at;
       if (joinedEl && created) {
         const dt = new Date(created);
         if (Number.isFinite(dt.getTime())) {
@@ -1918,42 +1991,168 @@
           joinedEl.classList.remove('hidden');
         }
       }
-      const friendsN = p.friendsCount ?? p.friendCount ?? p.stats?.friends;
-      const watchMin = p.minutesWatched ?? p.stats?.minutesWatched ?? p.watchMinutes;
-      const watchHrs = p.hoursWatched ?? (Number.isFinite(Number(watchMin)) ? Math.round(Number(watchMin) / 60) : null);
-      const likesN = p.likesCount ?? p.stats?.likes ?? p.totalLikes;
+      const friendsN = statVal(stats.friends) ?? root.friendsCount ?? root.friendCount;
+      const watchMin = statVal(stats.raveTime) ?? root.minutesWatched ?? root.watchMinutes;
+      const maxSessMin = statVal(stats.longestSession);
+      const maxHost = statVal(stats.largestHostedRave);
       if ($('upm-stat-friends')) $('upm-stat-friends').textContent = friendsN != null ? String(friendsN) : '—';
-      if ($('upm-stat-watch')) $('upm-stat-watch').textContent = watchHrs != null ? `${watchHrs} ч` : '—';
-      if ($('upm-stat-likes')) $('upm-stat-likes').textContent = likesN != null ? String(likesN) : '—';
-      $('upm-bio').textContent = p.bio || p.about || 'Нет описания профиля';
+      if ($('upm-stat-watch')) $('upm-stat-watch').textContent = watchMin != null ? pvFormatWatchMin(watchMin) : '—';
+      if ($('upm-stat-session')) $('upm-stat-session').textContent = maxSessMin != null ? pvFormatWatchMin(maxSessMin) : '—';
+      if ($('upm-stat-hosted')) $('upm-stat-hosted').textContent = maxHost != null ? String(maxHost) : '—';
 
-      // Keywords / interests
-      const kws = Array.isArray(p.keywords) ? p.keywords : (Array.isArray(p.interests) ? p.interests : []);
-      const kwClean = kws.map((k) => typeof k === 'string' ? k : (k?.name || k?.label || '')).filter(Boolean).slice(0, 14);
-      if (kwClean.length && $('upm-keywords')) {
-        $('upm-keywords').innerHTML = kwClean.map((k) => `<span class="pv-chip">${esc(k)}</span>`).join('');
-        $('upm-keywords').classList.remove('hidden');
+      // Bio (never render [object Object]!)
+      const rawBio = root.bio;
+      const bioStr = typeof rawBio === 'string'
+        ? rawBio
+        : (rawBio && typeof rawBio === 'object'
+          ? (typeof rawBio.bio === 'string' ? rawBio.bio : (typeof rawBio.text === 'string' ? rawBio.text : (typeof rawBio.value === 'string' ? rawBio.value : (typeof rawBio.content === 'string' ? rawBio.content : ''))))
+          : (typeof root.about === 'string' ? root.about : ''));
+      $('upm-bio').textContent = bioStr.trim() || 'Нет описания профиля';
+
+      // Activity heatmap (last 18*7 = 126 days)
+      const days = Array.isArray(stats.raveTimeCharts?.days) ? stats.raveTimeCharts.days : [];
+      if (days.length && $('upm-heatmap') && $('upm-heatmap-sec')) {
+        const dayMap = new Map();
+        for (const d of days) {
+          const dt = new Date(Number(d?.date));
+          if (!Number.isFinite(dt.getTime())) continue;
+          const k = `${dt.getFullYear()}-${dt.getMonth()}-${dt.getDate()}`;
+          dayMap.set(k, Number(d?.value) || 0);
+        }
+        const total = 18 * 7;
+        const cells = [];
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        for (let i = total - 1; i >= 0; i -= 1) {
+          const dt = new Date(today.getTime() - i * 86400000);
+          const k = `${dt.getFullYear()}-${dt.getMonth()}-${dt.getDate()}`;
+          const val = dayMap.get(k) || 0;
+          const lv = val <= 0 ? '' : val < 30 ? 'lv1' : val < 90 ? 'lv2' : val < 180 ? 'lv3' : 'lv4';
+          cells.push(`<div class="pv-hm-cell ${lv}" title="${esc(dt.toLocaleDateString('ru-RU'))}: ${Math.round(val)} мин"></div>`);
+        }
+        $('upm-heatmap').innerHTML = cells.join('');
+        $('upm-heatmap-sec').classList.remove('hidden');
       }
 
-      // Gallery photos
-      const rawGal = Array.isArray(p.gallery) ? p.gallery : (Array.isArray(p.gallery?.items) ? p.gallery.items : (Array.isArray(p.gallery?.data) ? p.gallery.data : []));
+      // Providers bars (categoriesAndProviders.providers.slices)
+      const ADULT_PROV = /^(PORNHUB|XVIDEOS|XHAMSTER|REDTUBE|XNXX|STRIPCHAT|CHATURBATE|SPANKBANG|YOUJIZZ)$/i;
+      const provSlices = root.categoriesAndProviders?.providers?.slices;
+      if (provSlices && typeof provSlices === 'object' && !Array.isArray(provSlices) && $('upm-providers') && $('upm-providers-sec')) {
+        const entries = Object.entries(provSlices)
+          .filter(([k, v]) => Number(v) > 0 && !ADULT_PROV.test(k))
+          .sort((a, b) => Number(b[1]) - Number(a[1]))
+          .slice(0, 6);
+        const maxV = entries.length ? Number(entries[0][1]) : 1;
+        if (entries.length) {
+          $('upm-providers').innerHTML = entries.map(([k, v]) => {
+            const pct = Math.max(4, Math.round((Number(v) / maxV) * 100));
+            return `<div class="pv-bar-row">
+              <span class="pv-bar-name">${esc(k === 'GOOGLEDRIVE' ? 'Google Drive' : k)}</span>
+              <div class="pv-bar-track"><div class="pv-bar-fill" style="width:${pct}%"></div></div>
+              <span class="pv-bar-val">${esc(pvFormatWatchMin(v))}</span>
+            </div>`;
+          }).join('');
+          $('upm-providers-sec').classList.remove('hidden');
+        }
+      }
+
+      // Genres chips (categoriesAndProviders.categories.slices)
+      const catSlices = root.categoriesAndProviders?.categories?.slices;
+      if (catSlices && typeof catSlices === 'object' && !Array.isArray(catSlices) && $('upm-genres') && $('upm-genres-sec')) {
+        const entries = Object.entries(catSlices)
+          .filter(([k, v]) => Number(v) > 0 && !/xxx|nsfw|adult/i.test(k))
+          .sort((a, b) => Number(b[1]) - Number(a[1]))
+          .slice(0, 10);
+        if (entries.length) {
+          $('upm-genres').innerHTML = entries.map(([k, v]) =>
+            `<span class="pv-chip">${esc(pvGenreLabel(k))}<span class="pv-chip-muted">${esc(pvFormatWatchMin(v))}</span></span>`
+          ).join('');
+          $('upm-genres-sec').classList.remove('hidden');
+        }
+      }
+
+      // Top channels (topChannels.channels)
+      const rawCh = Array.isArray(root.topChannels?.channels) ? root.topChannels.channels : [];
+      const chList = rawCh.filter((c) => c && c.title).slice(0, 6);
+      if (chList.length && $('upm-channels') && $('upm-channels-sec')) {
+        $('upm-channels').innerHTML = chList.map((c) => {
+          const tUrl = safeHttpUrl(c.thumbnail || c.thumbnails?.['200'] || c.thumbnails?.['500'] || '');
+          return `<div class="pv-channel-row">
+            ${tUrl ? `<img class="pv-channel-av" src="${esc(tUrl)}" alt="" loading="lazy" />` : '<div class="pv-channel-av"></div>'}
+            <div class="pv-channel-meta">
+              <div class="pv-channel-title">${esc(c.title)}</div>
+              <div class="pv-channel-sub">${esc((c.provider || '').toUpperCase())}${c.minutesWatched ? ` · ${esc(pvFormatWatchMin(c.minutesWatched))}` : ''}</div>
+            </div>
+          </div>`;
+        }).join('');
+        $('upm-channels-sec').classList.remove('hidden');
+      }
+
+      // Keywords / interests (keywords.clean.tagMinutes)
+      const rawKw = Array.isArray(root.keywords?.clean?.tagMinutes)
+        ? root.keywords.clean.tagMinutes
+        : (Array.isArray(root.keywords) ? root.keywords : []);
+      const kwClean = rawKw
+        .map((k) => typeof k === 'string' ? { tag: k, minutes: 0 } : { tag: k?.tag || k?.name || k?.label || '', minutes: Number(k?.minutes) || 0 })
+        .filter((k) => k.tag)
+        .sort((a, b) => b.minutes - a.minutes)
+        .slice(0, 14);
+      if (kwClean.length && $('upm-keywords') && $('upm-keywords-sec')) {
+        $('upm-keywords').innerHTML = kwClean.map((k) => `<span class="pv-chip">${esc(k.tag)}</span>`).join('');
+        $('upm-keywords-sec').classList.remove('hidden');
+      }
+
+      // Close friends (friends.allTime.friends)
+      const rawFr = Array.isArray(root.friends?.allTime?.friends)
+        ? root.friends.allTime.friends
+        : (Array.isArray(root.friends?.trending?.friends) ? root.friends.trending.friends : []);
+      const frList = rawFr.filter((f) => f?.user?.id).slice(0, 8);
+      if (frList.length && $('upm-friends') && $('upm-friends-sec')) {
+        $('upm-friends').innerHTML = frList.map((f) => {
+          const u = f.user;
+          const fn = u.displayName || u.name || u.handle || `User ${u.id}`;
+          const fav = u.displayAvatar || u.avatars?.large || u.avatar || '';
+          const mins = Number(f.minutes || f.friendscore || 0);
+          return `<button type="button" class="pv-friend-pill" data-profile-uid="${esc(u.id)}" data-profile-name="${esc(fn)}" data-profile-av="${esc(fav)}">
+            ${avatarHtml(fn, fav, 'avatar-sm', false)}
+            <span>${esc(fn)}</span>
+            ${mins > 0 ? `<span class="pv-friend-time">${esc(pvFormatWatchMin(mins))}</span>` : ''}
+          </button>`;
+        }).join('');
+        $('upm-friends-sec').classList.remove('hidden');
+      }
+
+      // Videos with tabs (activity.{history,topVideos,likes}.videos)
+      const act = root.activity || {};
+      const byTab = {
+        history: pvNormalizeVideos(act.history?.videos),
+        topVideos: pvNormalizeVideos(act.topVideos?.videos),
+        likes: pvNormalizeVideos(act.likes?.videos),
+      };
+      state.pvVideosByTab = byTab;
+      const tabDefs = [
+        ['history', 'История'],
+        ['topVideos', 'Топ'],
+        ['likes', 'Лайки'],
+      ].filter(([k]) => byTab[k].length > 0);
+      if (tabDefs.length && $('upm-video-tabs') && $('upm-videos-sec')) {
+        $('upm-video-tabs').innerHTML = tabDefs.map(([k, lbl]) =>
+          `<button type="button" class="pv-tab" data-pv-tab="${k}">${lbl}</button>`
+        ).join('');
+        pvRenderVideosTab(tabDefs[0][0]);
+        $('upm-videos-sec').classList.remove('hidden');
+      }
+
+      // Gallery photos (gallery.data)
+      const rawGal = Array.isArray(root.gallery?.data) ? root.gallery.data : (Array.isArray(root.gallery) ? root.gallery : []);
       const galUrls = rawGal.map((g) => safeHttpUrl(typeof g === 'string' ? g : (g?.url || g?.image || g?.galleryItem || g?.large || g?.medium || ''))).filter(Boolean).slice(0, 12);
       if (galUrls.length && $('upm-gallery') && $('upm-gallery-sec')) {
         $('upm-gallery').innerHTML = galUrls.map((u) => `<img class="pv-gallery-img" src="${esc(u)}" alt="" loading="lazy" data-lightbox-url="${esc(u)}" />`).join('');
         $('upm-gallery-sec').classList.remove('hidden');
       }
 
-      // Top providers / platforms
-      const rawProv = p.categoriesAndProviders?.providers || p.topProviders || p.providers || p.statistics?.providers || [];
-      const provList = (Array.isArray(rawProv) ? rawProv : (rawProv && typeof rawProv === 'object' ? Object.keys(rawProv) : []))
-        .map((x) => typeof x === 'string' ? x : (x?.name || x?.provider || x?.key || '')).filter(Boolean).slice(0, 10);
-      if (provList.length && $('upm-providers') && $('upm-providers-sec')) {
-        $('upm-providers').innerHTML = provList.map((k) => `<span class="pv-chip">${esc(k)}</span>`).join('');
-        $('upm-providers-sec').classList.remove('hidden');
-      }
-
-      // Social links / connections
-      const rawLinks = Array.isArray(p.connections) ? p.connections : (Array.isArray(p.links) ? p.links : (Array.isArray(p.socials) ? p.socials : []));
+      // Social links / connections (connections.sites)
+      const rawLinks = Array.isArray(root.connections?.sites) ? root.connections.sites : (Array.isArray(root.connections) ? root.connections : []);
       const linksClean = rawLinks.map((l) => {
         if (typeof l === 'string') { const u = safeHttpUrl(l); return u ? { label: u.replace(/^https?:\/\/(www\.)?/, '').split('/')[0], url: u } : null; }
         const u = safeHttpUrl(l?.url || l?.href || l?.link || '');
@@ -1963,26 +2162,6 @@
       if (linksClean.length && $('upm-links') && $('upm-links-sec')) {
         $('upm-links').innerHTML = linksClean.map((l) => `<button type="button" class="pv-link-btn" data-ext-url="${esc(l.url)}">${esc(l.label)}</button>`).join('');
         $('upm-links-sec').classList.remove('hidden');
-      }
-
-      // Recent / top videos
-      const rawVids = (p.videos && (p.videos.history || p.videos.topVideos || p.videos.likes || p.videos.data))
-        || p.recentVideos || p.history || [];
-      const vidsList = (Array.isArray(rawVids) ? rawVids : []).map((v) => {
-        const inner = v?.video || v || {};
-        const url = safeHttpUrl(inner.url || inner.videoUrl || '');
-        const title = inner.title || inner.videoTitle || '';
-        const thumb = safeHttpUrl(inner.thumbnail || inner.videoThumbnail || inner.thumbnails?.high || inner.thumbnails?.medium || '');
-        const prov = inner.provider || inner.videoProvider || 'web';
-        if (!url && !title) return null;
-        return { url, title: title || url, thumb, prov };
-      }).filter(Boolean).slice(0, 6);
-      if (vidsList.length && $('upm-videos') && $('upm-videos-sec')) {
-        $('upm-videos').innerHTML = vidsList.map((v) => `<button type="button" class="pv-video-row" data-pv-url="${esc(v.url || '')}" data-pv-prov="${esc(v.prov)}">
-          ${v.thumb ? `<img class="pv-video-thumb" src="${esc(v.thumb)}" alt="" loading="lazy" />` : ''}
-          <span class="pv-video-title">${esc(v.title)}</span>
-        </button>`).join('');
-        $('upm-videos-sec').classList.remove('hidden');
       }
     } else if (evt.type === 'unblocked') {
       if (evt.ok) {
@@ -4397,7 +4576,12 @@
     $('popover-profile')?.classList.add('hidden');
     $('btn-profile')?.setAttribute('aria-expanded', 'false');
     const uid = state.auth?.session?.userId;
-    if (uid) openUserProfile(uid, state.auth?.session?.displayName || 'Профиль', state.auth?.session?.avatar || '');
+    const nm = state.auth?.session?.name || state.auth?.session?.displayName || state.auth?.session?.handle || 'Профиль';
+    if (uid) openUserProfile(uid, nm, state.auth?.session?.avatar || '');
+  });
+  $('upm-video-tabs')?.addEventListener('click', (e) => {
+    const tab = e.target.closest('[data-pv-tab]');
+    if (tab) pvRenderVideosTab(tab.dataset.pvTab);
   });
   $('upm-gallery')?.addEventListener('click', (e) => {
     const img = e.target.closest('[data-lightbox-url]');

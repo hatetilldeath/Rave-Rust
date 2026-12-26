@@ -564,17 +564,23 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                     st.dm_rx.push(rx);
                     thread::spawn(move || {
                         if let Ok(profile) = RaveApi::new(auth_client).get_profile(&session, my_uid) {
-                            let avatar = crate::rave_api::pick_avatar(&profile).unwrap_or_default();
-                            let name = profile
+                            let prof = profile.get("profile").unwrap_or(&profile);
+                            let avatar = crate::rave_api::pick_avatar(prof)
+                                .or_else(|| crate::rave_api::pick_avatar(&profile))
+                                .unwrap_or_default();
+                            let name = prof
                                 .get("displayName")
+                                .or_else(|| prof.get("name"))
+                                .or_else(|| profile.get("displayName"))
                                 .or_else(|| profile.get("name"))
                                 .and_then(|x| x.as_str())
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                                 .unwrap_or("")
                                 .to_owned();
-                            let handle = profile
+                            let handle = prof
                                 .get("handle")
+                                .or_else(|| profile.get("handle"))
                                 .and_then(|x| x.as_str())
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
