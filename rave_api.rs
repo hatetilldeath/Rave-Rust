@@ -457,38 +457,61 @@ pub fn parse_dm_thread(v: &Value, self_id: u64) -> Option<DmThread> {
         .or_else(|| v.get("users"))
         .or_else(|| v.get("members"))
         .and_then(|x| x.as_array());
-    let peer = members.and_then(|arr| {
-        arr.iter()
-            .find(|u| {
-                let uid = u
-                    .get("id")
-                    .or_else(|| u.get("userId"))
-                    .or_else(|| u.get("user_id"))
-                    .and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())));
-                uid != Some(self_id)
-            })
-            .or_else(|| arr.first())
-    });
-    let peer_id = peer.and_then(|u| {
-        u.get("id")
-            .or_else(|| u.get("userId"))
-            .or_else(|| u.get("user_id"))
-            .and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
-    });
+    let peer = members
+        .and_then(|arr| {
+            arr.iter()
+                .find(|u| {
+                    let uid = u
+                        .get("id")
+                        .or_else(|| u.get("userId"))
+                        .or_else(|| u.get("user_id"))
+                        .and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())));
+                    uid != Some(self_id)
+                })
+                .or_else(|| arr.first())
+        })
+        .or_else(|| v.get("opposingUser").filter(|x| x.is_object()));
+    let parse_uid = |val: &Value| -> Option<u64> {
+        val.as_u64()
+            .or_else(|| val.as_str().and_then(|s| s.parse().ok()))
+    };
+    let peer_id = peer
+        .and_then(|u| {
+            u.get("id")
+                .or_else(|| u.get("userId"))
+                .or_else(|| u.get("user_id"))
+                .and_then(parse_uid)
+        })
+        .or_else(|| v.get("opposingUser").and_then(parse_uid))
+        .or_else(|| {
+            v.get("participantIds")
+                .and_then(|x| x.as_array())
+                .and_then(|arr| {
+                    arr.iter()
+                        .filter_map(parse_uid)
+                        .find(|&uid| uid != self_id)
+                })
+        });
     let peer_name = peer
         .and_then(|u| non_empty_str(u, &["displayName", "name", "handle"]))
         .or_else(|| non_empty_str(v, &["name", "title"]))
         .unwrap_or_else(|| {
             peer_id
                 .map(|id| format!("User {id}"))
-                .unwrap_or_else(|| format!("Чат {}", &thread_id[..thread_id.len().min(6)]))
+                .unwrap_or_else(|| {
+                    let tail_start = thread_id.len().saturating_sub(6);
+                    format!("Чат {}", &thread_id[tail_start..])
+                })
         });
     let peer_avatar = peer.and_then(pick_avatar);
-    let last_msg = v.get("lastMessage").or_else(|| v.get("latestMessage"));
+    let last_msg = v
+        .get("latestMessagePreview")
+        .or_else(|| v.get("lastMessage"))
+        .or_else(|| v.get("latestMessage"));
     let last_text = last_msg
         .and_then(|lm| {
             let b = lm.get("messageBody").unwrap_or(lm);
-            non_empty_str(b, &["chat", "text"])
+            non_empty_str(b, &["chat", "text", "preview", "body"])
         })
         .unwrap_or_default();
     let last_ts_ms = parse_ts_ms(
@@ -1643,16 +1666,51 @@ impl RaveApi {
         let json: Value =
             serde_json::from_slice(&resp.body).map_err(|e| format!("dms/ JSON error: {e}"))?;
         let self_id = session.user_id.unwrap_or(0);
+        let mut seen = std::collections::HashSet::new();
         let mut threads: Vec<DmThread> = json
             .get("data")
             .and_then(|x| x.as_array())
             .map(|arr| {
                 arr.iter()
                     .filter_map(|t| parse_dm_thread(t, self_id))
+                    .filter(|t| seen.insert(t.thread_id.clone()))
                     .collect()
             })
             .unwrap_or_default();
         threads.sort_by(|a, b| b.last_ts_ms.cmp(&a.last_ts_ms));
+
+        // Enrich opposingUser-only threads with display name + Rave avatar (capped at 12 unique peers).
+        let mut profile_cache: std::collections::HashMap<u64, Option<(String, Option<String>)>> =
+            std::collections::HashMap::new();
+        for t in threads.iter_mut() {
+            let needs_enrich = t.peer_name.starts_with("User ") || t.peer_avatar.is_none();
+            if !needs_enrich {
+                continue;
+            }
+            if let Some(pid) = t.peer_id {
+                let entry = if let Some(cached) = profile_cache.get(&pid) {
+                    cached.clone()
+                } else if profile_cache.len() < 12 {
+                    let fetched = self.get_profile(session, pid).ok().and_then(|p| {
+                        let name = non_empty_str(&p, &["displayName", "name", "handle"])?;
+                        let av = pick_avatar(&p);
+                        Some((name, av))
+                    });
+                    profile_cache.insert(pid, fetched.clone());
+                    fetched
+                } else {
+                    None
+                };
+                if let Some((name, av)) = entry {
+                    if t.peer_name.starts_with("User ") {
+                        t.peer_name = name;
+                    }
+                    if t.peer_avatar.is_none() {
+                        t.peer_avatar = av;
+                    }
+                }
+            }
+        }
         Ok(threads)
     }
 
@@ -1911,6 +1969,20 @@ mod tests {
         assert_eq!(thread.peer_name, "Elena");
         assert_eq!(thread.last_text, "Привет!");
         assert_eq!(thread.last_ts_ms, 1_700_000_000_000);
+
+        let t2 = serde_json::json!({
+            "threadId": "019ffc00-0000-7000-8000-abcdef123456",
+            "opposingUser": 42,
+            "latestMessagePreview": {
+                "messageBody": { "chat": "Йоу!" },
+                "timestamp": 1700000500
+            }
+        });
+        let thread2 = parse_dm_thread(&t2, 1).unwrap();
+        assert_eq!(thread2.peer_id, Some(42));
+        assert_eq!(thread2.peer_name, "User 42");
+        assert_eq!(thread2.last_text, "Йоу!");
+        assert_eq!(thread2.last_ts_ms, 1_700_000_500_000);
 
         let m = parse_dm_message(t.get("lastMessage").unwrap()).unwrap();
         assert_eq!(m.id, "m-9");

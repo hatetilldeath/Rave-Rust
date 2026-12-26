@@ -107,8 +107,8 @@
 
   const CROWN_SVG = `<svg class="crown" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 12l1-7 3.5 3L8 3.5 9.5 8 13 5l1 7H2z" fill="#ffc936"/></svg>`;
   const CHEVRON_SVG = `<svg class="section-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-  const ICO_MAIL = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="15" height="11" rx="2"/><path d="M3 5.5l7 5 7-5"/></svg>';
-  const ICO_CLOSE = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>';
+  const ICO_MAIL = '<svg viewBox="-10 -10 120 120" fill="currentColor" aria-hidden="true"><path d="M10,0h80c5.5,0,10,4.4,10,9.9c0,0,0,0,0,0.1v90L80,80H10c-5.5,0-10-4.4-10-9.9c0,0,0,0,0-0.1V10 C0,4.5,4.4,0,10,0C10,0,10,0,10,0z M70,60h10V50H70V60z M70,45h10V35H70V45z M70,30h10V20H70V30z M35,60h25V50H35V60z M20,45h40V35 H20V45z M20,30h40V20H20V30z"/></svg>';
+  const ICO_CLOSE = '<svg viewBox="-10 -10 120 120" fill="currentColor" aria-hidden="true"><path d="M98.1,87.2c2.7,2.7,2.4,7.3-0.6,10.3C96,99.1,94,100,91.8,100c-1.7,0-3.4-0.6-4.6-1.9L50,60.9L12.8,98.1 c-1.2,1.2-2.9,1.9-4.6,1.9C6,100,4,99.1,2.5,97.5c-3-3-3.3-7.6-0.6-10.3L39.1,50L1.9,12.8c-2.7-2.7-2.4-7.3,0.6-10.3 C4,0.9,6,0.1,8.2,0c1.7,0,3.4,0.6,4.6,1.9L50,39.1L87.2,1.9C88.4,0.7,90.1,0,91.8,0C94,0,96,0.9,97.5,2.5c3,3,3.3,7.6,0.6,10.3 L60.9,50L98.1,87.2z"/></svg>';
   const ICO_CROWN_SM = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 14.5l1.2-8 4 3.5L10 5l1.8 5 4-3.5 1.2 8H3z"/></svg>';
   const ICO_REPLY = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6L4 10l4 4"/><path d="M4.5 10H12a4 4 0 0 1 4 4v1"/></svg>';
   const ICO_COPY = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7.5" y="7.5" width="9" height="9" rx="1.8"/><path d="M4.5 12.5H4a1.5 1.5 0 0 1-1.5-1.5V4A1.5 1.5 0 0 1 4 2.5h7A1.5 1.5 0 0 1 12.5 4v.5"/></svg>';
@@ -1239,7 +1239,7 @@
       return `
         <div class="friend-card${joinable ? ' joinable' : ''}"${joinable ? ` role="button" tabindex="0" data-mesh-id="${esc(activeMesh.id)}"` : ''} data-fid="${esc(f.id)}">
           <button type="button" class="friend-av-btn" data-profile-uid="${esc(f.id)}" data-profile-name="${esc(f.name)}" data-profile-av="${esc(f.avatar || '')}" title="Открыть профиль" aria-label="Открыть профиль">
-            <div class="friend-av-wrap">
+            <div class="friend-av-wrap${(f.in_rave || joinable) ? ' in-rave-ring' : ''}">
               ${avatarHtml(f.name, f.avatar, 'avatar-md', false)}
               <span class="friend-dot ${dotCls}" title="${statusText}"></span>
             </div>
@@ -2835,8 +2835,10 @@
     const isDm = sub === 'dm';
     $('friends-pane-list').classList.toggle('hidden', isDm);
     $('friends-pane-dm').classList.toggle('hidden', !isDm);
-    $('btn-ftab-friends').classList.toggle('pill-primary', !isDm);
-    $('btn-ftab-dm').classList.toggle('pill-primary', isDm);
+    $('btn-ftab-friends').classList.toggle('active', !isDm);
+    $('btn-ftab-friends').setAttribute('aria-selected', isDm ? 'false' : 'true');
+    $('btn-ftab-dm').classList.toggle('active', isDm);
+    $('btn-ftab-dm').setAttribute('aria-selected', isDm ? 'true' : 'false');
     if (isDm) {
       state.dmUnreadCount = 0;
       updateDmUnreadBadge();
@@ -2913,12 +2915,15 @@
     const msgs = state.dmMessages || [];
     $('dm-messages-empty').classList.toggle('hidden', !thr || msgs.length > 0);
     const myId = state.auth?.session?.userId;
-    list.innerHTML = msgs.map((m) => {
+    list.innerHTML = msgs.map((m, idx) => {
       const own = Number(m.from) === Number(myId);
+      const prev = idx > 0 ? msgs[idx - 1] : null;
+      const grouped = prev && Number(prev.from) === Number(m.from)
+        && ((m.ts_ms && prev.ts_ms) ? (m.ts_ms - prev.ts_ms) < 180000 : false);
       const safeMedia = safeHttpUrl(m.media_url);
       const imgHtml = safeMedia ? `<img class="chat-media-img" src="${esc(safeMedia)}" alt="" loading="lazy" />` : '';
       const tsStr = fmtClockFromMs(m.ts_ms);
-      return `<div class="dm-msg${own ? ' own' : ''}">${linkifyEscaped(m.text)}${imgHtml}${tsStr ? `<div class="dm-msg-time">${tsStr}</div>` : ''}</div>`;
+      return `<div class="dm-msg${own ? ' own' : ''}${grouped ? ' grouped' : ''}">${linkifyEscaped(m.text)}${imgHtml}${tsStr ? `<div class="dm-msg-time">${tsStr}</div>` : ''}</div>`;
     }).join('');
     const sc = $('dm-messages-scroll');
     sc.scrollTop = sc.scrollHeight;
