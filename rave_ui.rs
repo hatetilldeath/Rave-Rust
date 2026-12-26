@@ -891,6 +891,51 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                 let _ = tx.send(out);
             });
         }
+        "clear_history" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let ids: Vec<String> = msg
+                .get("ids")
+                .and_then(|x| x.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned)
+                        .take(100)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if ids.is_empty() { return }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.action_rx.push(rx);
+            thread::spawn(move || {
+                let api = RaveApi::new(auth_client);
+                let mut ok_count = 0usize;
+                let mut err_count = 0usize;
+                for hid in &ids {
+                    match api.delete_history_item(&session, hid) {
+                        Ok(()) => ok_count += 1,
+                        Err(_) => err_count += 1,
+                    }
+                }
+                let out = if err_count == 0 {
+                    ActionToastResult {
+                        text: format!("История очищена ({ok_count})"),
+                        kind: "ok",
+                        refresh_friends: false,
+                    }
+                } else {
+                    ActionToastResult {
+                        text: format!("Удалено {ok_count}, ошибок {err_count}"),
+                        kind: if ok_count > 0 { "info" } else { "err" },
+                        refresh_friends: false,
+                    }
+                };
+                let _ = tx.send(out);
+            });
+        }
         "list_blocked" => {
             let Some(session) = st.auth.snapshot().session else {
                 if let Some(wv) = &st.webview {
@@ -1807,6 +1852,7 @@ fn sync_room(st: &mut ShellState, force: bool) {
     st.last_room_active = true;
     st.last_room_ver = ver;
     let (v, live_video_url, typing_names, chat_meta) = room.meta_snapshot();
+    let (rtc_ready, rtc_codec_count) = room.rtc_status();
     let connected = room.is_connected();
     let (status_text, status_kind) = match &v.status {
         RoomStatus::Connected if connected => (
@@ -1903,6 +1949,8 @@ fn sync_room(st: &mut ShellState, force: bool) {
             "pendingChat": v.pending_chat,
             "unconfirmedChat": v.unconfirmed_chat,
             "chatAccepting": v.chat_accepting,
+            "rtcReady": rtc_ready,
+            "rtcCodecCount": rtc_codec_count,
         }),
     );
 }

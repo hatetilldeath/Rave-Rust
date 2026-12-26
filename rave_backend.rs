@@ -60,6 +60,7 @@ struct SharedState {
     dur_ms: u64,
     speed: f64,
     rtt_ms: u64,
+    rtc_codec_count: usize,
     last_video_url: Option<String>,
 }
 
@@ -92,6 +93,7 @@ impl SharedState {
             dur_ms: 0,
             speed: 1.0,
             rtt_ms: 0,
+            rtc_codec_count: 0,
             last_video_url: None,
         }
     }
@@ -389,6 +391,11 @@ impl RaveRoomBackend {
 
     pub fn version(&self) -> u64 {
         self.version.load(Ordering::Acquire)
+    }
+
+    pub fn rtc_status(&self) -> (bool, usize) {
+        let count = self.shared.lock().unwrap().rtc_codec_count;
+        (count > 0, count)
     }
 
     pub fn meta_snapshot(&self) -> (RoomView, Option<String>, Vec<String>, HashMap<u64, ChatLineMeta>) {
@@ -775,6 +782,17 @@ fn run_worker(
             }
             WaitOutcome::Action(NotifAction::Continue) => unreachable!(),
         };
+
+        let rtc_codec_count = router_caps
+            .get("codecs")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        {
+            let mut st = shared.lock().unwrap();
+            st.rtc_codec_count = rtc_codec_count;
+            version.fetch_add(1, Ordering::Release);
+        }
 
         let join_payload = json!({
             "rtpCapabilities": build_join_rtp_capabilities(&router_caps),

@@ -98,6 +98,7 @@
   const ICO_CROWN_SM = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 14.5l1.2-8 4 3.5L10 5l1.8 5 4-3.5 1.2 8H3z"/></svg>';
   const ICO_REPLY = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6L4 10l4 4"/><path d="M4.5 10H12a4 4 0 0 1 4 4v1"/></svg>';
   const ICO_COPY = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7.5" y="7.5" width="9" height="9" rx="1.8"/><path d="M4.5 12.5H4a1.5 1.5 0 0 1-1.5-1.5V4A1.5 1.5 0 0 1 4 2.5h7A1.5 1.5 0 0 1 12.5 4v.5"/></svg>';
+  const ICO_BAN = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10" cy="10" r="6.8"/><path d="M5.2 14.8l9.6-9.6"/></svg>';
   const ICON_PLAY = '<path d="M6.5 4.5l10 5.5-10 5.5z" fill="currentColor"/>';
   const ICON_PAUSE = '<rect x="5.5" y="4.5" width="3.5" height="11" rx="1" fill="currentColor"/><rect x="11" y="4.5" width="3.5" height="11" rx="1" fill="currentColor"/>';
   const PLAY_SVG_SM = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.5l8 4.5-8 4.5z" fill="currentColor"/></svg>';
@@ -636,7 +637,7 @@
       </div>`;
     }).join('');
     sectionsEl.innerHTML = `<section data-section="history">
-      <div class="lobby-section-header"><span>История просмотров</span><span class="section-count">${items.length}</span></div>
+      <div class="lobby-section-header"><span>История просмотров</span><span class="section-count">${items.length}</span><button type="button" id="btn-clear-history" class="history-clear-btn" data-confirm="0">Очистить</button></div>
       <div class="lobby-grid">${cards}</div>
     </section>`;
   }
@@ -1153,6 +1154,16 @@
     $('player-thumb').classList.toggle('host', isHost);
     $('btn-room-settings').classList.toggle('hidden', !isHost);
 
+    // Live Mercury SFU readiness indicator on mic button
+    const micBtn = $('btn-room-mic');
+    if (micBtn) {
+      const codecN = Number(r.rtcCodecCount || 0);
+      micBtn.classList.toggle('mic-sfu-ready', Boolean(r.rtcReady));
+      micBtn.title = r.rtcReady
+        ? `Микрофон (SFU готов · ${codecN} кодеков)`
+        : 'Микрофон (локальный тест WebRTC · ожидание SFU)';
+    }
+
     // Members
     const members = r.members || [];
     const leaderIds = new Set(members.filter((u) => u.host).map((u) => u.id));
@@ -1164,18 +1175,24 @@
         .map((u) => avatarHtml(u.name, u.avatar, 'avatar-md', u.host)).join('');
       $('room-member-count').textContent = `${members.length} в комнате`;
       $('room-members-panel').innerHTML = members.map((u) => {
-        const canMod = isHost && Number(u.id) !== Number(myUid);
-        const modHtml = canMod
-          ? `<div class="member-actions">
-               <button type="button" class="friend-icon-btn" data-promote-uid="${esc(u.id)}" title="Передать лидерство" aria-label="Передать лидерство">${ICO_CROWN_SM}</button>
-               <button type="button" class="friend-icon-btn danger" data-kick-uid="${esc(u.id)}" title="Исключить" aria-label="Исключить из комнаты">${ICO_CLOSE}</button>
-             </div>`
-          : (u.host ? '<span class="member-role">Лидер</span>' : '');
+        const isSelf = Number(u.id) === Number(myUid);
+        const canMod = isHost && !isSelf;
+        const actions = [];
+        if (u.host && !canMod) actions.push('<span class="member-role">Лидер</span>');
+        if (canMod) {
+          actions.push(`<button type="button" class="friend-icon-btn" data-promote-uid="${esc(u.id)}" title="Передать лидерство" aria-label="Передать лидерство">${ICO_CROWN_SM}</button>`);
+          actions.push(`<button type="button" class="friend-icon-btn danger" data-kick-uid="${esc(u.id)}" title="Исключить" aria-label="Исключить из комнаты">${ICO_CLOSE}</button>`);
+        }
+        if (!isSelf) {
+          actions.push(`<button type="button" class="friend-icon-btn danger" data-block-uid="${esc(u.id)}" data-confirm="0" title="Заблокировать" aria-label="Заблокировать пользователя">${ICO_BAN}</button>`);
+        }
         return `
         <div class="member-row">
-          ${avatarHtml(u.name, u.avatar, 'avatar-md', u.host)}
-          <span>${esc(u.name)}</span>
-          ${modHtml}
+          <button type="button" class="member-prof-btn" data-profile-uid="${esc(u.id)}" data-profile-name="${esc(u.name)}" data-profile-av="${esc(u.avatar || '')}" title="Открыть профиль">
+            ${avatarHtml(u.name, u.avatar, 'avatar-md', u.host)}
+            <span>${esc(u.name)}</span>
+          </button>
+          <div class="member-actions">${actions.join('')}</div>
         </div>
       `;
       }).join('');
@@ -1490,6 +1507,28 @@
       else state.collapsedSections.add(key);
       saveCollapsedSections();
       renderLobby();
+      return;
+    }
+    const clearH = e.target.closest('#btn-clear-history');
+    if (clearH) {
+      e.stopPropagation();
+      if (clearH.dataset.confirm !== '1') {
+        clearH.dataset.confirm = '1';
+        clearH.textContent = 'Точно очистить?';
+        clearH.classList.add('confirming');
+        setTimeout(() => {
+          if (clearH.isConnected && clearH.dataset.confirm === '1') {
+            clearH.dataset.confirm = '0';
+            clearH.textContent = 'Очистить';
+            clearH.classList.remove('confirming');
+          }
+        }, 3500);
+        return;
+      }
+      const ids = (state.historyItems || []).map((x) => String(x.id)).filter(Boolean);
+      state.historyItems = [];
+      renderLobby();
+      if (ids.length) send({ cmd: 'clear_history', ids });
       return;
     }
     const delH = e.target.closest('[data-del-history-id]');
@@ -1948,7 +1987,10 @@
       state.micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
       $('btn-room-mic').classList.add('mic-live');
       $('btn-room-mic').setAttribute('aria-pressed', 'true');
-      showToast('Микрофон активен (локальный WebRTC)', 'ok');
+      const sfuHint = state.room?.rtcReady
+        ? `SFU готов (${Number(state.room.rtcCodecCount || 0)} кодеков)`
+        : 'локальный WebRTC';
+      showToast(`Микрофон активен (${sfuHint})`, 'ok');
     } catch {
       showToast('Доступ к микрофону отклонён', 'err');
     }
@@ -2029,7 +2071,25 @@
     const pr = e.target.closest('[data-promote-uid]');
     if (pr) { send({ cmd: 'transfer_leadership', userId: Number(pr.dataset.promoteUid) }); return; }
     const kk = e.target.closest('[data-kick-uid]');
-    if (kk) { send({ cmd: 'kick_user', userId: Number(kk.dataset.kickUid) }); }
+    if (kk) { send({ cmd: 'kick_user', userId: Number(kk.dataset.kickUid) }); return; }
+    const bk = e.target.closest('[data-block-uid]');
+    if (bk) {
+      e.stopPropagation();
+      if (bk.dataset.confirm !== '1') {
+        bk.dataset.confirm = '1';
+        bk.title = 'Нажмите ещё раз для блокировки';
+        bk.classList.add('confirming');
+        setTimeout(() => {
+          if (bk.isConnected && bk.dataset.confirm === '1') {
+            bk.dataset.confirm = '0';
+            bk.title = 'Заблокировать';
+            bk.classList.remove('confirming');
+          }
+        }, 3500);
+        return;
+      }
+      send({ cmd: 'block_user', userId: Number(bk.dataset.blockUid) });
+    }
   });
 
   // YouTube search inside + create-room popover (#2)

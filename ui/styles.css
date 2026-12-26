@@ -1108,7 +1108,27 @@ section.collapsed .lobby-grid { display: none; }
   border-radius: 10px; font-size: 13.5px; contain: layout style paint;
 }
 .member-row:hover { background: hsla(0, 0%, 100%, 0.06); }
-.member-role { margin-left: auto; font-size: 11px; color: var(--amber); font-weight: 600; }
+.member-prof-btn {
+  display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0;
+  border: 0; background: transparent; color: inherit; font: inherit;
+  padding: 0; cursor: pointer; text-align: left;
+}
+.member-prof-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.member-role { font-size: 11px; color: var(--amber); font-weight: 600; margin-right: 4px; }
+.history-clear-btn {
+  margin-left: auto; border: 1px solid hsla(0, 0%, 100%, 0.14);
+  background: hsla(0, 0%, 100%, 0.05); color: var(--subtle);
+  border-radius: 999px; padding: 3px 10px; font-size: 11.5px; cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.history-clear-btn:hover { background: hsla(351, 83%, 50%, 0.22); color: #fff; border-color: hsla(351, 83%, 60%, 0.45); }
+.history-clear-btn.confirming { background: #c4182e; color: #fff; border-color: #ff4d63; }
+.friend-icon-btn.confirming { background: #c4182e !important; color: #fff !important; }
+.nav-icon.mic-sfu-ready::after {
+  content: ''; position: absolute; right: 6px; bottom: 6px;
+  width: 6px; height: 6px; border-radius: 50%;
+  background: #22c55e; border: 1.5px solid rgba(10, 12, 16, 0.92);
+}
 
 /* Flat Rave Chat Rows with Consecutive Grouping */
 .chat-scroll {
