@@ -29,6 +29,7 @@
     historyError: null,
     blockedUsers: [],
     soundNotify: true,
+    viewingProfileUid: null,
     friendsError: null,
     friendsLoading: false,
     friendsFilter: '',
@@ -409,6 +410,57 @@
       const m = u.pathname.match(/\/(\d{6,14})/);
       return m ? m[1] : null;
     } catch { return null; }
+  }
+
+  function parseVkVideoEmbed(raw) {
+    const safe = safeHttpUrl(raw);
+    if (!safe) return null;
+    try {
+      const u = new URL(safe);
+      const h = u.hostname.toLowerCase();
+      if (!h.includes('vk.com') && !h.includes('vkvideo.ru')) return null;
+      if (u.pathname.includes('video_ext.php')) return safe;
+      const m = safe.match(/video(-?\d+)_(\d+)/i);
+      if (m) return `https://vk.com/video_ext.php?oid=${m[1]}&id=${m[2]}&hd=2`;
+      return null;
+    } catch { return null; }
+  }
+
+  function parseTwitchEmbed(raw) {
+    const safe = safeHttpUrl(raw);
+    if (!safe) return null;
+    try {
+      const u = new URL(safe);
+      const h = u.hostname.toLowerCase();
+      if (!h.includes('twitch.tv')) return null;
+      const segs = u.pathname.split('/').filter(Boolean);
+      if (segs[0] === 'videos' && segs[1] && /^\d+$/.test(segs[1])) {
+        return `https://player.twitch.tv/?video=${segs[1]}&parent=rave-rust.local`;
+      }
+      if (segs[0] && /^[a-zA-Z0-9_]{2,32}$/.test(segs[0]) && !['directory', 'settings', 'downloads'].includes(segs[0])) {
+        return `https://player.twitch.tv/?channel=${encodeURIComponent(segs[0])}&parent=rave-rust.local`;
+      }
+      return null;
+    } catch { return null; }
+  }
+
+  function openUserProfile(uid, fallbackName, fallbackAvatar) {
+    if (!uid) return;
+    state.viewingProfileUid = Number(uid);
+    setSingleAvatar($('upm-avatar'), fallbackName || 'R', fallbackAvatar || '');
+    $('upm-name').textContent = fallbackName || `User ${uid}`;
+    $('upm-handle').textContent = `ID ${uid}`;
+    $('upm-country').textContent = '';
+    $('upm-bio').textContent = 'Загрузка…';
+    const isSelf = Number(uid) === Number(state.auth?.session?.userId);
+    $('btn-upm-dm').classList.toggle('hidden', isSelf);
+    $('btn-upm-block').classList.toggle('hidden', isSelf);
+    $('user-profile-modal').classList.remove('hidden');
+    send({ cmd: 'get_profile', userId: Number(uid) });
+  }
+  function closeUserProfile() {
+    state.viewingProfileUid = null;
+    $('user-profile-modal').classList.add('hidden');
   }
 
   function parseRutubeId(raw) {
@@ -968,10 +1020,12 @@
           : (f.is_online ? `<span class="friend-badge online">Онлайн</span>` : ''));
       return `
         <div class="friend-card${joinable ? ' joinable' : ''}"${joinable ? ` role="button" tabindex="0" data-mesh-id="${esc(activeMesh.id)}"` : ''} data-fid="${esc(f.id)}">
-          <div class="friend-av-wrap">
-            ${avatarHtml(f.name, f.avatar, 'avatar-md', false)}
-            <span class="friend-dot ${dotCls}" title="${statusText}"></span>
-          </div>
+          <button type="button" class="friend-av-btn" data-profile-uid="${esc(f.id)}" data-profile-name="${esc(f.name)}" data-profile-av="${esc(f.avatar || '')}" title="Открыть профиль" aria-label="Открыть профиль">
+            <div class="friend-av-wrap">
+              ${avatarHtml(f.name, f.avatar, 'avatar-md', false)}
+              <span class="friend-dot ${dotCls}" title="${statusText}"></span>
+            </div>
+          </button>
           <div class="friend-meta">
             <div class="friend-name">${esc(f.name)}</div>
             <div class="friend-sub">${esc(subBits.join(' · ') || statusText)}</div>
@@ -1061,6 +1115,14 @@
       } else if (parseRutubeId(safeVideoUrl)) {
         const rid = parseRutubeId(safeVideoUrl);
         stage.innerHTML = `<iframe src="https://rutube.ru/play/embed/${encodeURIComponent(rid)}" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
+        overlay.classList.add('hidden');
+      } else if (parseVkVideoEmbed(safeVideoUrl)) {
+        const vkSrc = parseVkVideoEmbed(safeVideoUrl);
+        stage.innerHTML = `<iframe src="${esc(vkSrc)}&autoplay=${r.play ? 1 : 0}" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>`;
+        overlay.classList.add('hidden');
+      } else if (parseTwitchEmbed(safeVideoUrl)) {
+        const twSrc = parseTwitchEmbed(safeVideoUrl);
+        stage.innerHTML = `<iframe src="${esc(twSrc)}&autoplay=${r.play ? 'true' : 'false'}" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
         overlay.classList.add('hidden');
       } else if (safeVideoUrl && safeVideoUrl.toLowerCase().includes('soundcloud.com/')) {
         stage.innerHTML = `<iframe src="https://w.soundcloud.com/player/?url=${encodeURIComponent(safeVideoUrl)}&auto_play=${r.play ? 'true' : 'false'}&visual=true" allow="autoplay"></iframe>`;
@@ -1280,6 +1342,21 @@
     } else if (evt.type === 'blocked') {
       state.blockedUsers = evt.items || [];
       renderBlocked();
+    } else if (evt.type === 'profileData') {
+      if (Number(evt.userId) !== Number(state.viewingProfileUid)) return;
+      if (!evt.ok) {
+        $('upm-bio').textContent = evt.error || 'Не удалось загрузить профиль.';
+        return;
+      }
+      const p = evt.profile || {};
+      const name = p.displayName || p.name || $('upm-name').textContent;
+      const handle = p.handle ? `@${String(p.handle).replace(/^@/, '')}` : `ID ${evt.userId}`;
+      const av = p.avatar || p.avatars?.medium || p.avatars?.small || '';
+      setSingleAvatar($('upm-avatar'), name, av);
+      $('upm-name').textContent = name;
+      $('upm-handle').textContent = handle;
+      $('upm-country').textContent = p.country ? String(p.country).toUpperCase() : '';
+      $('upm-bio').textContent = p.bio || p.about || 'Нет описания профиля';
     } else if (evt.type === 'unblocked') {
       if (evt.ok) {
         state.blockedUsers = state.blockedUsers.filter((u) => Number(u.id) !== Number(evt.userId));
@@ -1483,6 +1560,13 @@
       send({ cmd: 'open_external', url: link.dataset.extUrl });
       return;
     }
+    const profBtn = e.target.closest('[data-profile-uid]');
+    if (profBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      openUserProfile(profBtn.dataset.profileUid, profBtn.dataset.profileName, profBtn.dataset.profileAv);
+      return;
+    }
     const img = e.target.closest('.chat-media-img');
     if (img && img.src) {
       openLightbox(img.src);
@@ -1491,6 +1575,20 @@
   $('btn-lightbox-close').addEventListener('click', closeLightbox);
   $('media-lightbox').addEventListener('click', (e) => {
     if (e.target === $('media-lightbox')) closeLightbox();
+  });
+  $('btn-upm-close').addEventListener('click', closeUserProfile);
+  $('user-profile-modal').addEventListener('click', (e) => {
+    if (e.target === $('user-profile-modal')) closeUserProfile();
+  });
+  $('btn-upm-dm').addEventListener('click', () => {
+    const uid = state.viewingProfileUid;
+    closeUserProfile();
+    if (uid) send({ cmd: 'open_dm', userId: uid });
+  });
+  $('btn-upm-block').addEventListener('click', () => {
+    const uid = state.viewingProfileUid;
+    closeUserProfile();
+    if (uid) send({ cmd: 'block_user', userId: uid });
   });
   sectionsRoot.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -1568,6 +1666,10 @@
   document.addEventListener('keydown', (e) => {
     const inInput = ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName || '');
     if (e.key === 'Escape') {
+      if (!$('user-profile-modal').classList.contains('hidden')) {
+        closeUserProfile();
+        return;
+      }
       if (!$('media-lightbox').classList.contains('hidden')) {
         closeLightbox();
         return;

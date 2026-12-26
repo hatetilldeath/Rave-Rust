@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://rave-rust.local; img-src 'self' https: data:; media-src 'self' https:; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com https://rutube.ru https://w.soundcloud.com; style-src 'self' 'unsafe-inline'; script-src 'self';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://rave-rust.local; img-src 'self' https: data:; media-src 'self' https:; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com https://rutube.ru https://w.soundcloud.com https://vk.com https://vkvideo.ru https://player.twitch.tv; style-src 'self' 'unsafe-inline'; script-src 'self';" />
   <title>Rave-Rust</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -396,7 +396,7 @@
           </label>
         </section>
 
-        <div class="settings-footer">Rave-Rust v0.30.0 · нативный протокол Rave 1.19.1</div>
+        <div class="settings-footer">Rave-Rust v0.31.0 · нативный протокол Rave 1.19.1</div>
       </div>
     </main>
 
@@ -584,6 +584,28 @@
       <button id="btn-pop-settings" class="pill-btn pill-primary">Настройки и 18+</button>
       <button id="btn-pop-verify" class="pill-btn">Проверить сессию</button>
       <button id="btn-pop-logout" class="pill-btn pill-danger">Выйти из аккаунта</button>
+    </div>
+  </div>
+
+  <!-- USER PROFILE VIEWER MODAL -->
+  <div id="user-profile-modal" class="media-lightbox hidden" role="dialog" aria-label="Профиль пользователя">
+    <div class="profile-modal-card">
+      <div class="pop-head">
+        <div id="upm-avatar" class="avatar avatar-lg"><span class="avatar-fallback">?</span></div>
+        <div class="pop-meta">
+          <div id="upm-name" class="pop-name">—</div>
+          <div id="upm-handle" class="pop-sub">—</div>
+          <div id="upm-country" class="pop-sub"></div>
+        </div>
+        <button id="btn-upm-close" type="button" class="chat-reply-cancel" title="Закрыть" aria-label="Закрыть профиль">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div id="upm-bio" class="upm-bio"></div>
+      <div class="upm-actions">
+        <button id="btn-upm-dm" type="button" class="pill-btn pill-primary">Написать</button>
+        <button id="btn-upm-block" type="button" class="pill-btn pill-danger">Заблокировать</button>
+      </div>
     </div>
   </div>
 

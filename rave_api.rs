@@ -1293,6 +1293,26 @@ impl RaveApi {
             .map_err(ApiError::into_message)
     }
 
+    pub fn get_profile(
+        &self,
+        session: &RaveSession,
+        target_user_id: u64,
+    ) -> Result<Value, String> {
+        let resp = self
+            .auth
+            .gatekeeper_request(
+                "GET",
+                &format!("profiles/{target_user_id}?clientVersion=1"),
+                Some(session.bearer_token()),
+                None,
+                10_000,
+            )
+            .map_err(ApiError::into_message)?;
+        let json: Value = serde_json::from_slice(&resp.body)
+            .map_err(|e| format!("profiles JSON error: {e}"))?;
+        Ok(json.get("data").cloned().unwrap_or(json))
+    }
+
     // ---- #2: Like/Skip, Queue & Switch Video ----
 
     pub fn send_like_skip(

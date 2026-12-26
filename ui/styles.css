@@ -787,6 +787,23 @@ section.collapsed .lobby-grid { display: none; }
 }
 .lightbox-close:hover { background: hsla(0, 0%, 100%, 0.18); }
 .lightbox-close svg { width: 18px; height: 18px; }
+
+.profile-modal-card {
+  width: min(380px, 92vw);
+  padding: 20px; border-radius: 20px;
+  background: var(--acrylic-fallback);
+  border: 1px solid hsla(0, 0%, 100%, 0.14);
+  box-shadow: var(--popup-shadow);
+  display: flex; flex-direction: column; gap: 14px;
+}
+.profile-modal-card .pop-head { align-items: center; }
+.profile-modal-card .pop-meta { flex: 1; }
+.upm-bio {
+  font-size: 13px; color: hsla(0, 0%, 100%, 0.84); line-height: 1.45;
+  white-space: pre-wrap; word-break: break-word; min-height: 12px;
+}
+.upm-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.friend-av-btn { border: none; background: transparent; padding: 0; cursor: pointer; border-radius: 50%; display: inline-flex; }
 .dm-send-form {
   display: flex; gap: 8px; padding: 10px 12px;
   border-top: 1px solid hsla(0, 0%, 100%, 0.08);

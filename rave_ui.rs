@@ -926,6 +926,21 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                 let _ = tx.send(out);
             });
         }
+        "get_profile" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let uid = msg.get("userId").and_then(|x| x.as_u64()).unwrap_or(0);
+            if uid == 0 { return }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                let payload = match RaveApi::new(auth_client).get_profile(&session, uid) {
+                    Ok(profile) => json!({ "type": "profileData", "ok": true, "userId": uid, "profile": profile }),
+                    Err(e) => json!({ "type": "profileData", "ok": false, "userId": uid, "error": e }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
         "unblock_user" => {
             let Some(session) = st.auth.snapshot().session else { return };
             let uid = msg.get("userId").and_then(|x| x.as_u64()).unwrap_or(0);
