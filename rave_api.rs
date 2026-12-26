@@ -138,6 +138,52 @@ fn valid_yt_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+fn extract_resource_id(json: &Value) -> Option<String> {
+    json.pointer("/data/id")
+        .or_else(|| json.get("id"))
+        .and_then(|x| {
+            x.as_str()
+                .map(ToOwned::to_owned)
+                .or_else(|| x.as_u64().map(|n| n.to_string()))
+        })
+        .filter(|s| !s.is_empty())
+}
+
+pub fn detect_provider_from_host(host: &str) -> &'static str {
+    let h = host.to_ascii_lowercase();
+    if h == "youtu.be" || h.ends_with("youtube.com") {
+        "youtube"
+    } else if h.ends_with("vkvideo.ru") || h.ends_with("vk.com") || h.ends_with("vk.ru") {
+        "vk"
+    } else if h.ends_with("rutube.ru") {
+        "rutube"
+    } else if h.ends_with("twitch.tv") {
+        "twitch"
+    } else if h.ends_with("soundcloud.com") {
+        "soundcloud"
+    } else if h.ends_with("vimeo.com") {
+        "vimeo"
+    } else if h == "x.com" || h.ends_with("twitter.com") {
+        "x"
+    } else if h.ends_with("netflix.com") {
+        "netflix"
+    } else if h.ends_with("primevideo.com") || h.ends_with("amazon.com") {
+        "prime"
+    } else if h.ends_with("max.com") || h.ends_with("hbomax.com") {
+        "hbo"
+    } else if h.ends_with("crunchyroll.com") {
+        "crunchyroll"
+    } else if h.ends_with("tubitv.com") {
+        "tubi"
+    } else if h == "drive.google.com" {
+        "drive"
+    } else if h.ends_with("rave.dj") {
+        "rave-dj"
+    } else {
+        "web"
+    }
+}
+
 fn non_empty_str(v: &Value, keys: &[&str]) -> Option<String> {
     for k in keys {
         if let Some(s) = v.get(*k).and_then(|x| x.as_str()) {
@@ -1031,75 +1077,27 @@ impl RaveApi {
         session: &RaveSession,
         raw_url: &str,
     ) -> Result<MeshSummary, String> {
-        let yt_id = parse_youtube_video_id(raw_url)
-            .ok_or_else(|| "Вставьте корректную ссылку YouTube.".to_string())?;
-        let canonical_url = format!("https://www.youtube.com/watch?v={yt_id}");
-        let oembed_url = format!(
-            "https://www.youtube.com/oembed?url={}&format=json",
-            url::form_urlencoded::byte_serialize(canonical_url.as_bytes()).collect::<String>()
-        );
-        let oembed = self.auth.http_get_json(&oembed_url, 4_000);
-        let title = oembed
-            .as_ref()
-            .and_then(|j| j.get("title").and_then(|x| x.as_str()))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("YouTube Video")
-            .to_owned();
-        let author = oembed
-            .as_ref()
-            .and_then(|j| j.get("author_name").and_then(|x| x.as_str()))
-            .map(str::trim)
-            .unwrap_or("")
-            .to_owned();
-        let thumb_hq = format!("https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg");
-        let thumb_mq = format!("https://i.ytimg.com/vi/{yt_id}/mqdefault.jpg");
-        let thumb_def = format!("https://i.ytimg.com/vi/{yt_id}/default.jpg");
-        let thumb_sd = format!("https://i.ytimg.com/vi/{yt_id}/sddefault.jpg");
-        let thumb_max = format!("https://i.ytimg.com/vi/{yt_id}/maxresdefault.jpg");
+        let (resource_url, canonical_url, title, thumb_hq) =
+            self.create_youtube_resource_url(session, raw_url)?;
+        self.create_mesh_from_resource_url(
+            session,
+            &resource_url,
+            Some(title),
+            Some(canonical_url),
+            Some(thumb_hq),
+            Some("youtube".into()),
+        )
+    }
 
-        let res_body = serde_json::json!({
-            "author": author,
-            "duration": "PT0M0S",
-            "isLive": false,
-            "providerId": yt_id,
-            "title": title,
-            "url": canonical_url,
-            "thumbnail": thumb_hq,
-            "thumbnails": {
-                "animated": "",
-                "channel": "",
-                "default": thumb_def,
-                "high": thumb_hq,
-                "maxres": thumb_max,
-                "medium": thumb_mq,
-                "standard": thumb_sd,
-            }
-        });
-        let res_resp = self
-            .auth
-            .gatekeeper_request(
-                "POST",
-                "videos/youtube",
-                Some(session.bearer_token()),
-                Some(&res_body),
-                12_000,
-            )
-            .map_err(ApiError::into_message)?;
-        let res_json: Value = serde_json::from_slice(&res_resp.body)
-            .map_err(|e| format!("videos/youtube JSON error: {e}"))?;
-        let resource_id = res_json
-            .pointer("/data/id")
-            .or_else(|| res_json.get("id"))
-            .and_then(|x| {
-                x.as_str()
-                    .map(ToOwned::to_owned)
-                    .or_else(|| x.as_u64().map(|n| n.to_string()))
-            })
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Сервер Rave не вернул ID ресурса YouTube.".to_string())?;
-
-        let resource_url = format!("https://api.red.wemesh.ca/videos/youtube/{resource_id}");
+    fn create_mesh_from_resource_url(
+        &self,
+        session: &RaveSession,
+        resource_url: &str,
+        fallback_title: Option<String>,
+        fallback_url: Option<String>,
+        fallback_thumb: Option<String>,
+        fallback_provider: Option<String>,
+    ) -> Result<MeshSummary, String> {
         let time_s = (now_ms() as f64 / 1000.0) + self.auth.clock_offset_secs();
         let mesh_body = serde_json::json!({
             "url": resource_url,
@@ -1119,24 +1117,171 @@ impl RaveApi {
         let mesh_json: Value = serde_json::from_slice(&mesh_resp.body)
             .map_err(|e| format!("POST meshes JSON error: {e}"))?;
         let data = mesh_json.get("data").unwrap_or(&mesh_json);
-        let mut summary = parse_mesh_summary(data).or_else(|| {
-            data.get("id")
-                .and_then(|x| x.as_str())
-                .and_then(|id| self.get_mesh(session, id).ok())
-        }).ok_or_else(|| "Сервер Rave не вернул данные новой комнаты.".to_string())?;
+        let mut summary = parse_mesh_summary(data)
+            .or_else(|| {
+                data.get("id")
+                    .and_then(|x| x.as_str())
+                    .and_then(|id| self.get_mesh(session, id).ok())
+            })
+            .ok_or_else(|| "Сервер Rave не вернул данные новой комнаты.".to_string())?;
         if summary.video_title.is_none() {
-            summary.video_title = Some(title);
+            summary.video_title = fallback_title;
         }
         if summary.video_url.is_none() {
-            summary.video_url = Some(canonical_url);
+            summary.video_url = fallback_url;
         }
         if summary.video_thumbnail.is_none() {
-            summary.video_thumbnail = Some(thumb_hq);
+            summary.video_thumbnail = fallback_thumb;
         }
         if summary.video_provider.is_none() {
-            summary.video_provider = Some("youtube".into());
+            summary.video_provider = fallback_provider;
         }
         Ok(summary)
+    }
+
+    pub fn create_provider_mesh(
+        &self,
+        session: &RaveSession,
+        provider: &str,
+        raw_url: &str,
+    ) -> Result<MeshSummary, String> {
+        let trimmed = raw_url.trim();
+        if trimmed.is_empty() {
+            return Err("Вставьте ссылку на видео или откройте поиск.".into());
+        }
+        let normalized_url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            trimmed.to_owned()
+        } else {
+            format!("https://{trimmed}")
+        };
+        if parse_youtube_video_id(&normalized_url).is_some() {
+            return self.create_youtube_mesh(session, &normalized_url);
+        }
+        let parsed = url::Url::parse(&normalized_url)
+            .map_err(|_| "Некорректная ссылка. Вставьте полный URL (https://…).".to_string())?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err("Поддерживаются только http:// и https:// ссылки.".into());
+        }
+        let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+        let prov = provider.trim().to_ascii_lowercase();
+
+        // Try direct dedicated endpoints for Vimeo and Google Drive first.
+        let mut dedicated: Option<(String, Option<String>, Option<String>)> = None;
+        if (prov == "vimeo" || host.ends_with("vimeo.com")) && !parsed.path().trim_matches('/').is_empty() {
+            let vid = parsed
+                .path_segments()
+                .and_then(|s| s.rev().find(|seg| seg.chars().all(|c| c.is_ascii_digit()) && !seg.is_empty()));
+            if let Some(vid) = vid {
+                let body = serde_json::json!({ "url": normalized_url, "providerId": vid });
+                if let Ok(resp) = self.auth.gatekeeper_request("POST", "videos/vimeo", Some(session.bearer_token()), Some(&body), 12_000) {
+                    if let Ok(j) = serde_json::from_slice::<Value>(&resp.body) {
+                        if let Some(rid) = extract_resource_id(&j) {
+                            let t = j.pointer("/data/title").or_else(|| j.get("title")).and_then(|x| x.as_str()).map(ToOwned::to_owned);
+                            let th = j.pointer("/data/thumbnail").or_else(|| j.get("thumbnail")).and_then(|x| x.as_str()).map(ToOwned::to_owned);
+                            dedicated = Some((format!("https://api.red.wemesh.ca/videos/vimeo/{rid}"), t, th));
+                        }
+                    }
+                }
+            }
+        } else if prov == "drive" || prov == "gdrive" || host == "drive.google.com" {
+            let body = serde_json::json!({ "url": normalized_url });
+            if let Ok(resp) = self.auth.gatekeeper_request("POST", "videos/gdrive", Some(session.bearer_token()), Some(&body), 12_000) {
+                if let Ok(j) = serde_json::from_slice::<Value>(&resp.body) {
+                    if let Some(rid) = extract_resource_id(&j) {
+                        let t = j.pointer("/data/title").or_else(|| j.get("title")).and_then(|x| x.as_str()).map(ToOwned::to_owned);
+                        let th = j.pointer("/data/thumbnail").or_else(|| j.get("thumbnail")).and_then(|x| x.as_str()).map(ToOwned::to_owned);
+                        dedicated = Some((format!("https://api.red.wemesh.ca/videos/gdrive/{rid}"), t, th));
+                    }
+                }
+            }
+        }
+
+        let (resource_url, title, thumb, resolved_prov) = if let Some((ru, t, th)) = dedicated {
+            (ru, t, th, if prov.is_empty() { host.clone() } else { prov.clone() })
+        } else {
+            // Standard Rave Desktop web scrape flow (used for WEB, VK Видео, Rutube, Twitch, SoundCloud, X, etc.).
+            let scrape_body = serde_json::json!({
+                "url": normalized_url,
+                "country": "US",
+            });
+            let scrape_resp = self
+                .auth
+                .gatekeeper_request(
+                    "POST",
+                    "videos/web/scrape",
+                    Some(session.bearer_token()),
+                    Some(&scrape_body),
+                    25_000,
+                )
+                .map_err(|e| match e {
+                    ApiError::Http(403 | 422 | 451, _) => {
+                        "Rave не смог открыть эту страницу напрямую. Откройте страницу конкретного видео и попробуйте снова.".to_string()
+                    }
+                    _ => e.into_message(),
+                })?;
+            let scrape_json: Value = serde_json::from_slice(&scrape_resp.body)
+                .map_err(|e| format!("videos/web/scrape JSON error: {e}"))?;
+            let scrape_data = scrape_json.get("data").unwrap_or(&scrape_json);
+            let scrape_id = scrape_data
+                .get("id")
+                .and_then(|x| {
+                    x.as_str()
+                        .map(ToOwned::to_owned)
+                        .or_else(|| x.as_u64().map(|n| n.to_string()))
+                })
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "На этой странице не найдено видео, подходящее для комнаты Rave.".to_string())?;
+            let s_title = scrape_data
+                .pointer("/context/title")
+                .or_else(|| scrape_data.get("title"))
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .or_else(|| Some(host.clone()));
+            let s_thumb = scrape_data
+                .pointer("/context/thumbnail")
+                .or_else(|| scrape_data.get("thumbnail"))
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let res_body = serde_json::json!({ "webScrapeId": scrape_id });
+            let res_resp = self
+                .auth
+                .gatekeeper_request(
+                    "POST",
+                    "videos/web",
+                    Some(session.bearer_token()),
+                    Some(&res_body),
+                    25_000,
+                )
+                .map_err(ApiError::into_message)?;
+            let res_json: Value = serde_json::from_slice(&res_resp.body)
+                .map_err(|e| format!("videos/web JSON error: {e}"))?;
+            let resource_id = extract_resource_id(&res_json)
+                .ok_or_else(|| "Сервер Rave не вернул ID веб-ресурса.".to_string())?;
+            let detected = if prov.is_empty() || prov == "web" {
+                detect_provider_from_host(&host).to_owned()
+            } else {
+                prov.clone()
+            };
+            (
+                format!("https://api.red.wemesh.ca/videos/web/{resource_id}"),
+                s_title,
+                s_thumb,
+                detected,
+            )
+        };
+
+        self.create_mesh_from_resource_url(
+            session,
+            &resource_url,
+            title,
+            Some(normalized_url),
+            thumb,
+            Some(resolved_prov),
+        )
     }
 
     // ---- #4: Profile edit & unfriend ----
@@ -2386,6 +2531,26 @@ mod tests {
         assert_eq!(
             pick_avatar(&fallback_only).as_deref(),
             Some("https://lh3.googleusercontent.com/google.jpg")
+        );
+    }
+
+    #[test]
+    fn detects_providers_and_extracts_resource_ids() {
+        assert_eq!(detect_provider_from_host("www.youtube.com"), "youtube");
+        assert_eq!(detect_provider_from_host("vkvideo.ru"), "vk");
+        assert_eq!(detect_provider_from_host("rutube.ru"), "rutube");
+        assert_eq!(detect_provider_from_host("www.twitch.tv"), "twitch");
+        assert_eq!(detect_provider_from_host("soundcloud.com"), "soundcloud");
+        assert_eq!(detect_provider_from_host("x.com"), "x");
+        assert_eq!(detect_provider_from_host("drive.google.com"), "drive");
+        assert_eq!(detect_provider_from_host("example.org"), "web");
+        assert_eq!(
+            extract_resource_id(&serde_json::json!({ "data": { "id": "abc-123" } })).as_deref(),
+            Some("abc-123")
+        );
+        assert_eq!(
+            extract_resource_id(&serde_json::json!({ "id": 42 })).as_deref(),
+            Some("42")
         );
     }
 }

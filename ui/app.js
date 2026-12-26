@@ -19,6 +19,7 @@
     ytSearchReqId: 0,
     ytSearchItems: [],
     ytSearchTarget: 'create',
+    createProvider: 'youtube',
     dmThreads: [],
     activeDmThreadId: null,
     dmMessages: [],
@@ -1742,7 +1743,7 @@
     } else if (evt.type === 'createRoomDone') {
       state.creatingRoom = false;
       $('btn-create-room-submit').disabled = false;
-      $('btn-create-room-submit').textContent = 'Создать';
+      $('btn-create-room-submit').textContent = state.createProvider === 'web' ? 'Создать по URL' : 'Создать';
       if (evt.ok) {
         $('create-room-popover').classList.add('hidden');
         $('btn-create-room').setAttribute('aria-expanded', 'false');
@@ -2058,11 +2059,152 @@
     const mesh = state.meshMap.get(card.dataset.id);
     if (mesh) send({ cmd: 'join_mesh', id: mesh.id, meta: mesh });
   });
-  $('lobby-chips').addEventListener('click', (e) => {
-    const chip = e.target.closest('.chip');
-    if (!chip) return;
-    const clicked = chip.dataset.chip || 'all';
-    state.activeChip = (state.activeChip === clicked && clicked !== 'all') ? 'all' : clicked;
+  const PROVIDER_META = {
+    youtube: {
+      title: 'YouTube',
+      homeUrl: 'https://www.youtube.com',
+      searchUrl: (q) => 'https://www.youtube.com/results?search_query=' + encodeURIComponent(q),
+      placeholder: 'Поиск видео YouTube или вставьте ссылку…',
+      hint: 'Найдите видео ниже или вставьте ссылку YouTube.',
+      browseLabel: 'Открыть YouTube',
+      filterable: true,
+    },
+    web: {
+      title: 'WEB',
+      homeUrl: 'https://www.google.com',
+      searchUrl: (q) => 'https://www.google.com/search?q=' + encodeURIComponent(q),
+      placeholder: 'Поиск в Google или вставьте ссылку (https://…)…',
+      hint: 'Откройте Google во встроенном окне, выберите видео на любом сайте и нажмите «Создать комнату».',
+      browseLabel: 'Найти в Google',
+      filterable: false,
+    },
+    vk: {
+      title: 'VK Видео',
+      homeUrl: 'https://vkvideo.ru',
+      searchUrl: (q) => 'https://vkvideo.ru/?q=' + encodeURIComponent(q),
+      placeholder: 'Ссылка vkvideo.ru/video-… или поиск…',
+      hint: 'Вставьте ссылку на видео ВК или откройте VK Видео во встроенном окне.',
+      browseLabel: 'Открыть VK Видео',
+      filterable: true,
+    },
+    rutube: {
+      title: 'Rutube',
+      homeUrl: 'https://rutube.ru',
+      searchUrl: (q) => 'https://rutube.ru/search/?query=' + encodeURIComponent(q),
+      placeholder: 'Ссылка rutube.ru/video/… или поиск…',
+      hint: 'Вставьте ссылку Rutube или найдите видео во встроенном окне.',
+      browseLabel: 'Открыть Rutube',
+      filterable: true,
+    },
+    soundcloud: {
+      title: 'SoundCloud',
+      homeUrl: 'https://soundcloud.com/discover',
+      searchUrl: (q) => 'https://soundcloud.com/search?q=' + encodeURIComponent(q),
+      placeholder: 'Ссылка soundcloud.com/… или поиск трека…',
+      hint: 'Вставьте ссылку на трек/сет или откройте SoundCloud.',
+      browseLabel: 'Открыть SoundCloud',
+      filterable: true,
+    },
+    twitch: {
+      title: 'Twitch',
+      homeUrl: 'https://www.twitch.tv',
+      searchUrl: (q) => 'https://www.twitch.tv/search?term=' + encodeURIComponent(q),
+      placeholder: 'Ссылка twitch.tv/… или поиск стрима…',
+      hint: 'Вставьте ссылку на канал/VOD или откройте Twitch.',
+      browseLabel: 'Открыть Twitch',
+      filterable: true,
+    },
+    x: {
+      title: 'X',
+      homeUrl: 'https://x.com/explore',
+      searchUrl: (q) => 'https://x.com/search?q=' + encodeURIComponent(q),
+      placeholder: 'Ссылка x.com/… с видео…',
+      hint: 'Вставьте ссылку на пост с видео или откройте X.',
+      browseLabel: 'Открыть X',
+      filterable: false,
+    },
+    netflix: {
+      title: 'Netflix',
+      homeUrl: 'https://www.netflix.com',
+      searchUrl: (q) => 'https://www.netflix.com/search?q=' + encodeURIComponent(q),
+      placeholder: 'Ссылка netflix.com/watch/…',
+      hint: 'Вставьте ссылку или откройте Netflix во встроенном окне.',
+      browseLabel: 'Открыть Netflix',
+      filterable: false,
+    },
+    prime: {
+      title: 'Prime Video',
+      homeUrl: 'https://www.primevideo.com',
+      searchUrl: (q) => 'https://www.primevideo.com/search?phrase=' + encodeURIComponent(q),
+      placeholder: 'Ссылка primevideo.com/…',
+      hint: 'Вставьте ссылку или откройте Prime Video во встроенном окне.',
+      browseLabel: 'Открыть Prime Video',
+      filterable: false,
+    },
+    hbo: {
+      title: 'HBO Max',
+      homeUrl: 'https://www.max.com',
+      searchUrl: (q) => 'https://www.max.com/search?q=' + encodeURIComponent(q),
+      placeholder: 'Ссылка max.com/…',
+      hint: 'Вставьте ссылку или откройте Max во встроенном окне.',
+      browseLabel: 'Открыть Max',
+      filterable: false,
+    },
+    crunchyroll: {
+      title: 'Crunchyroll',
+      homeUrl: 'https://www.crunchyroll.com',
+      searchUrl: (q) => 'https://www.crunchyroll.com/search?q=' + encodeURIComponent(q),
+      placeholder: 'Ссылка crunchyroll.com/watch/…',
+      hint: 'Вставьте ссылку на серию или откройте Crunchyroll.',
+      browseLabel: 'Открыть Crunchyroll',
+      filterable: false,
+    },
+    tubi: {
+      title: 'Tubi',
+      homeUrl: 'https://tubitv.com',
+      searchUrl: (q) => 'https://tubitv.com/search/' + encodeURIComponent(q),
+      placeholder: 'Ссылка tubitv.com/movies/…',
+      hint: 'Вставьте ссылку или откройте Tubi во встроенном окне.',
+      browseLabel: 'Открыть Tubi',
+      filterable: false,
+    },
+    playlist: {
+      title: 'Playlist',
+      homeUrl: 'https://www.youtube.com',
+      searchUrl: (q) => 'https://www.youtube.com/results?search_query=' + encodeURIComponent(q),
+      placeholder: 'Ссылка на YouTube плейлист или видео…',
+      hint: 'Вставьте ссылку или откройте YouTube, чтобы выбрать плейлист.',
+      browseLabel: 'Открыть YouTube',
+      filterable: false,
+    },
+    drive: {
+      title: 'Google Drive',
+      homeUrl: 'https://drive.google.com',
+      searchUrl: (q) => 'https://drive.google.com/drive/search?q=' + encodeURIComponent(q),
+      placeholder: 'Ссылка drive.google.com/file/d/…',
+      hint: 'Вставьте ссылку на видеофайл или откройте Google Drive.',
+      browseLabel: 'Открыть Drive',
+      filterable: false,
+    },
+    'rave-dj': {
+      title: 'rave DJ',
+      homeUrl: 'https://rave.dj',
+      searchUrl: (q) => 'https://rave.dj',
+      placeholder: 'Ссылка rave.dj/…',
+      hint: 'Создайте микс в rave.dj и нажмите «Создать комнату».',
+      browseLabel: 'Открыть rave.dj',
+      filterable: false,
+    },
+  };
+
+  function isLikelyUrl(val) {
+    const t = String(val || '').trim();
+    if (/^https?:\/\//i.test(t)) return true;
+    return !t.includes(' ') && /^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(t);
+  }
+
+  function applyLobbyChip(clicked) {
+    state.activeChip = clicked || 'all';
     const shelf = $('lobby-chips');
     if (shelf) shelf.classList.toggle('has-filter', state.activeChip !== 'all');
     document.querySelectorAll('#lobby-chips .chip').forEach((el) => {
@@ -2070,12 +2212,95 @@
       el.classList.toggle('active', active);
       el.setAttribute('aria-selected', active ? 'true' : 'false');
     });
+    const clearBtn = $('btn-clear-chip');
+    if (clearBtn) {
+      const showClear = state.activeChip !== 'all';
+      clearBtn.classList.toggle('hidden', !showClear);
+      if (showClear) {
+        const meta = PROVIDER_META[state.activeChip];
+        $('chip-clear-label').textContent = state.activeChip === 'fav' ? 'Likes'
+          : state.activeChip === 'history' ? 'History'
+          : state.activeChip === 'live' ? 'LIVE'
+          : (meta ? meta.title : state.activeChip);
+      }
+    }
     if (state.activeChip === 'history') {
       state.historyLoading = true;
       state.historyError = null;
       send({ cmd: 'list_history' });
     }
     renderLobby();
+  }
+
+  function closeCreatePopover() {
+    $('create-room-popover').classList.add('hidden');
+    $('btn-create-room').setAttribute('aria-expanded', 'false');
+  }
+
+  function openCreatePopover(provider, tileEl) {
+    const key = PROVIDER_META[provider] ? provider : 'youtube';
+    const meta = PROVIDER_META[key];
+    state.createProvider = key;
+    state.ytSearchReqId += 1;
+    state.ytSearchItems = [];
+    renderYtSearch();
+    const logoBox = $('create-room-logo');
+    const srcSvg = (tileEl || document.querySelector(`#lobby-chips .chip[data-chip="${key}"]`))?.querySelector('svg');
+    logoBox.innerHTML = srcSvg ? srcSvg.outerHTML : '';
+    logoBox.classList.toggle('hidden', !srcSvg);
+    $('create-room-title').textContent = `Новая комната • ${meta.title}`;
+    const hintEl = $('create-room-hint');
+    hintEl.textContent = meta.hint || '';
+    hintEl.classList.toggle('hidden', !meta.hint);
+    const inp = $('create-room-url');
+    inp.value = '';
+    inp.placeholder = meta.placeholder;
+    const filterBtn = $('btn-create-room-filter');
+    filterBtn.classList.toggle('hidden', !meta.filterable);
+    filterBtn.textContent = meta.filterable ? `Комнаты ${meta.title}` : 'Комнаты';
+    const browseBtn = $('btn-create-room-browse');
+    browseBtn.classList.remove('hidden');
+    browseBtn.textContent = meta.browseLabel;
+    const submitBtn = $('btn-create-room-submit');
+    submitBtn.disabled = false;
+    submitBtn.textContent = key === 'web' ? 'Создать по URL' : 'Создать';
+    $('create-room-popover').classList.remove('hidden');
+    $('btn-create-room').setAttribute('aria-expanded', 'true');
+    inp.focus();
+  }
+
+  function openPickerForCurrent(queryOrUrl) {
+    const key = state.createProvider || 'web';
+    const meta = PROVIDER_META[key] || PROVIDER_META.web;
+    const q = String(queryOrUrl || '').trim();
+    const target = q
+      ? (isLikelyUrl(q) ? (/^https?:\/\//i.test(q) ? q : 'https://' + q) : meta.searchUrl(q))
+      : meta.homeUrl;
+    closeCreatePopover();
+    send({ cmd: 'open_provider_picker', provider: key, title: meta.title, url: target });
+  }
+
+  $('btn-clear-chip')?.addEventListener('click', () => applyLobbyChip('all'));
+  $('btn-create-room-filter')?.addEventListener('click', () => {
+    const key = state.createProvider || 'all';
+    closeCreatePopover();
+    applyLobbyChip(key);
+  });
+  $('btn-create-room-browse')?.addEventListener('click', () => {
+    openPickerForCurrent($('create-room-url').value);
+  });
+
+  $('lobby-chips').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const chip = e.target.closest('.chip');
+    if (!chip) return;
+    const clicked = chip.dataset.chip || 'all';
+    if (clicked === 'fav' || clicked === 'history' || clicked === 'live') {
+      closeCreatePopover();
+      applyLobbyChip(state.activeChip === clicked ? 'all' : clicked);
+      return;
+    }
+    openCreatePopover(clicked, chip);
   });
   $('btn-load-more').addEventListener('click', () => {
     if (!state.publicCursor || state.loadingMore) return;
@@ -2985,12 +3210,12 @@
     }
   });
 
-  // YouTube search inside + create-room popover (#2)
+  // YouTube live search inside create-room popover; other providers use the built-in browser picker
   let ytSearchTimer = null;
   $('create-room-url').addEventListener('input', (e) => {
     clearTimeout(ytSearchTimer);
     const val = e.target.value.trim();
-    if (parseYouTubeId(val) || val.length < 2) {
+    if (state.createProvider !== 'youtube' || parseYouTubeId(val) || val.length < 2) {
       state.ytSearchReqId += 1;
       state.ytSearchItems = [];
       renderYtSearch();
@@ -3013,32 +3238,51 @@
     send({ cmd: 'create_youtube_room', url });
   });
 
-  // Create official YouTube room popover
+  // Create room popover (+)
   $('btn-create-room').addEventListener('click', (e) => {
     e.stopPropagation();
     const pop = $('create-room-popover');
-    const hidden = pop.classList.toggle('hidden');
-    $('btn-create-room').setAttribute('aria-expanded', hidden ? 'false' : 'true');
-    if (!hidden) $('create-room-url').focus();
+    if (pop.classList.contains('hidden')) {
+      openCreatePopover(state.createProvider || 'youtube');
+    } else {
+      closeCreatePopover();
+    }
   });
-  $('btn-create-room-cancel').addEventListener('click', () => {
-    $('create-room-popover').classList.add('hidden');
-    $('btn-create-room').setAttribute('aria-expanded', 'false');
-  });
+  $('btn-create-room-cancel').addEventListener('click', closeCreatePopover);
   $('create-room-form').addEventListener('submit', (e) => {
     e.preventDefault();
     if (state.creatingRoom) return;
-    const url = $('create-room-url').value.trim();
-    if (!url) return;
-    state.creatingRoom = true;
-    $('btn-create-room-submit').disabled = true;
-    $('btn-create-room-submit').textContent = 'Создание…';
-    send({ cmd: 'create_youtube_room', url });
+    const val = $('create-room-url').value.trim();
+    const prov = state.createProvider || 'youtube';
+    if (!val) {
+      openPickerForCurrent('');
+      return;
+    }
+    if (parseYouTubeId(val)) {
+      state.creatingRoom = true;
+      $('btn-create-room-submit').disabled = true;
+      $('btn-create-room-submit').textContent = 'Создание…';
+      send({ cmd: 'create_youtube_room', url: val });
+      return;
+    }
+    if (isLikelyUrl(val)) {
+      state.creatingRoom = true;
+      $('btn-create-room-submit').disabled = true;
+      $('btn-create-room-submit').textContent = 'Создание…';
+      send({ cmd: 'create_provider_room', provider: prov, url: val });
+      return;
+    }
+    if (prov === 'youtube') {
+      state.ytSearchTarget = 'create';
+      state.ytSearchReqId += 1;
+      send({ cmd: 'search_youtube', query: val, reqId: state.ytSearchReqId });
+      return;
+    }
+    openPickerForCurrent(val);
   });
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('#create-room-popover, #btn-create-room')) {
-      $('create-room-popover').classList.add('hidden');
-      $('btn-create-room').setAttribute('aria-expanded', 'false');
+    if (!e.target.closest('#create-room-popover, #btn-create-room, #lobby-chips .chip')) {
+      closeCreatePopover();
     }
   });
   $('friends-requests-list').addEventListener('click', (e) => {
@@ -3115,7 +3359,7 @@
     box.classList.toggle('hidden', items.length === 0);
     box.innerHTML = items.map((it) => `
       <div class="yt-res-row queue-yt-row">
-        <img class="yt-res-thumb" src="${esc(safeHttpUrl(it.thumbnail) || '')}" alt="" loading="lazy" />
+        ${safeHttpUrl(it.thumbnail) ? `<img class="yt-res-thumb" src="${esc(safeHttpUrl(it.thumbnail))}" alt="" loading="lazy" />` : `<span class="yt-res-thumb" aria-hidden="true"></span>`}
         <div class="yt-res-meta">
           <div class="yt-res-title">${esc(it.title)}</div>
           <div class="yt-res-sub">${esc([it.author, it.duration].filter(Boolean).join(' · '))}</div>
@@ -3205,7 +3449,7 @@
     box.classList.toggle('hidden', items.length === 0);
     box.innerHTML = items.map((it) => `
       <button type="button" class="yt-res-row" data-yt-url="${esc(it.url)}">
-        <img class="yt-res-thumb" src="${esc(safeHttpUrl(it.thumbnail) || '')}" alt="" loading="lazy" />
+        ${safeHttpUrl(it.thumbnail) ? `<img class="yt-res-thumb" src="${esc(safeHttpUrl(it.thumbnail))}" alt="" loading="lazy" />` : `<span class="yt-res-thumb" aria-hidden="true"></span>`}
         <div class="yt-res-meta">
           <div class="yt-res-title">${esc(it.title)}</div>
           <div class="yt-res-sub">${esc([it.author, it.duration].filter(Boolean).join(' · '))}</div>

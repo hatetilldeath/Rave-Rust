@@ -226,6 +226,10 @@
         </div>
       </div>
       <div class="lobby-toolbar-mini">
+        <button id="btn-clear-chip" type="button" class="chip-clear-pill hidden" title="Сбросить фильтр источника" aria-label="Сбросить фильтр источника">
+          <span id="chip-clear-label"></span>
+          <span aria-hidden="true">×</span>
+        </button>
         <select id="lobby-sort" class="lobby-sort" aria-label="Сортировка комнат">
           <option value="default">По умолчанию</option>
           <option value="viewers">Больше зрителей</option>
@@ -728,16 +732,23 @@
     </div>
   </div>
 
-  <!-- CREATE OFFICIAL YOUTUBE ROOM POPOVER (URL or Search) -->
-  <div id="create-room-popover" class="popover create-room-popover hidden" role="dialog" aria-label="Создать комнату с YouTube">
-    <div class="invite-head">
-      <span>Новая комната YouTube</span>
+  <!-- CREATE ROOM POPOVER (provider-aware: YouTube search, WEB/Google browser picker, URL create) -->
+  <div id="create-room-popover" class="popover create-room-popover hidden" role="dialog" aria-label="Создать комнату">
+    <div class="invite-head create-room-head">
+      <div class="create-room-brand">
+        <span id="create-room-logo" class="create-room-logo" aria-hidden="true"></span>
+        <span id="create-room-title">Новая комната YouTube</span>
+      </div>
+      <button id="btn-create-room-cancel" type="button" class="settings-close-x" title="Закрыть" aria-label="Закрыть">×</button>
     </div>
+    <p id="create-room-hint" class="create-room-hint hidden"></p>
     <form id="create-room-form" class="create-room-form">
-      <input id="create-room-url" type="text" placeholder="Ссылка YouTube или поиск видео…" aria-label="Ссылка или поиск YouTube" autocomplete="off" required />
+      <input id="create-room-url" type="text" placeholder="Ссылка YouTube или поиск видео…" aria-label="Ссылка или поиск" autocomplete="off" />
       <div id="yt-search-results" class="yt-search-results hidden"></div>
       <div class="create-room-actions">
-        <button id="btn-create-room-cancel" type="button" class="pill-btn">Отмена</button>
+        <button id="btn-create-room-filter" type="button" class="pill-btn hidden">Комнаты</button>
+        <span class="create-room-spacer"></span>
+        <button id="btn-create-room-browse" type="button" class="pill-btn hidden">Открыть</button>
         <button id="btn-create-room-submit" type="submit" class="pill-btn pill-primary">Создать</button>
       </div>
     </form>
