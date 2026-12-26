@@ -1387,10 +1387,53 @@ fn verify_security(invfile: &Path, file: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+fn register_rave_protocol() -> Result<(), String> {
+    let exe = env::current_exe().map_err(err)?;
+    let exe_str = exe.to_string_lossy();
+    let cmd_val = format!("\"{exe_str}\" \"%1\"");
+    let icon_val = format!("\"{exe_str}\",0");
+    let calls: &[(&[&str], &str)] = &[
+        (
+            &["add", r"HKCU\Software\Classes\rave", "/ve", "/d", "URL:Rave Protocol", "/f"],
+            "root",
+        ),
+        (
+            &["add", r"HKCU\Software\Classes\rave", "/v", "URL Protocol", "/d", "", "/f"],
+            "protocol",
+        ),
+        (
+            &["add", r"HKCU\Software\Classes\rave\DefaultIcon", "/ve", "/d", &icon_val, "/f"],
+            "icon",
+        ),
+        (
+            &["add", r"HKCU\Software\Classes\rave\shell\open\command", "/ve", "/d", &cmd_val, "/f"],
+            "command",
+        ),
+    ];
+    for (args, label) in calls {
+        let status = std::process::Command::new("reg")
+            .args(*args)
+            .status()
+            .map_err(|e| format!("reg {label}: {e}"))?;
+        if !status.success() {
+            return Err(format!("reg {label} failed with {status}"));
+        }
+    }
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().collect();
     match args.get(1).and_then(|x| x.to_str()) {
         None => return rave_ui::run(),
+        Some("--register-protocol") => {
+            register_rave_protocol()?;
+            println!("Registered rave:// protocol handler for current user.");
+            return Ok(());
+        }
+        Some(s) if s.starts_with("rave://") || s.starts_with("RAVE://") => {
+            return rave_ui::run_with_link(Some(s.to_owned()));
+        }
         Some("--legacy-ui") => App::new(false)?.run(),
         Some("--review") if args.len() == 4 || args.len() == 6 => {
             let size = if args.len() == 6 {

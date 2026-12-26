@@ -57,7 +57,7 @@ use windows::{
             Input::KeyboardAndMouse::ReleaseCapture,
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
-                GetWindowRect, IsZoomed, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW,
+                GetWindowRect, IsZoomed, KillTimer, LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassW,
                 SendMessageW, SetTimer, ShowWindow, TranslateMessage, CW_USEDEFAULT, HTBOTTOM,
                 HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
                 HTTOPRIGHT, IDC_ARROW, MINMAXINFO, MSG, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
@@ -156,6 +156,7 @@ struct ShellState {
     ipc_rx: Receiver<String>,
     ipc_tx: Sender<String>,
     cmd_buf: Vec<String>,
+    pending_mesh_link: Option<String>,
     initialized: bool,
 }
 
@@ -276,6 +277,11 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
             }
             sync_auth(st, true);
             sync_room(st, true);
+            if let Some(link) = st.pending_mesh_link.take() {
+                if let Some(wv) = &st.webview {
+                    push_event(wv, &json!({ "type": "openMeshLink", "link": link }));
+                }
+            }
         }
         "win_min" => unsafe {
             let _ = ShowWindow(st.hwnd, SW_MINIMIZE);
@@ -1990,6 +1996,10 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
 }
 
 pub fn run() -> Result<(), String> {
+    run_with_link(None)
+}
+
+pub fn run_with_link(initial_link: Option<String>) -> Result<(), String> {
     let base_dir = ui_base_dir()?;
     let ui_dir = materialize_ui_assets(&base_dir)?;
     let data_dir = base_dir.join("webview2");
@@ -2009,9 +2019,11 @@ pub fn run() -> Result<(), String> {
     };
     let bg_brush: HBRUSH = unsafe { CreateSolidBrush(COLORREF(0x0014_0c0e)) };
     let class_name = w!("RaveRustWebView2V1");
+    let app_icon = unsafe { LoadIconW(Some(hinst), PCWSTR(1 as *const u16)).unwrap_or_default() };
     let wc = WNDCLASSW {
         lpfnWndProc: Some(wnd_proc),
         hInstance: hinst,
+        hIcon: app_icon,
         hCursor: unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() },
         hbrBackground: bg_brush,
         lpszClassName: class_name,
@@ -2107,6 +2119,7 @@ pub fn run() -> Result<(), String> {
             ipc_rx,
             ipc_tx,
             cmd_buf: Vec::with_capacity(8),
+            pending_mesh_link: initial_link,
             initialized: false,
         });
     });

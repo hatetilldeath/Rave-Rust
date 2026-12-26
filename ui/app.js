@@ -30,6 +30,7 @@
     blockedUsers: [],
     soundNotify: true,
     viewingProfileUid: null,
+    micStream: null,
     friendsError: null,
     friendsLoading: false,
     friendsFilter: '',
@@ -1066,6 +1067,7 @@
       renderTyping([]);
       $('emoji-popover').classList.add('hidden');
       setReplyTarget(null);
+      stopLocalMic();
       $('room-invite-panel').classList.add('hidden');
       $('btn-room-invite').setAttribute('aria-expanded', 'false');
       $('create-room-popover').classList.add('hidden');
@@ -1275,7 +1277,14 @@
     } else if (evt.type === 'auth') {
       const wasSignedIn = !!state.auth?.signedIn;
       renderAuth(evt);
-      if (evt.signedIn && !wasSignedIn) requestAllMeshes();
+      if (evt.signedIn && !wasSignedIn) {
+        requestAllMeshes();
+        if (state.pendingMeshLink) {
+          const link = state.pendingMeshLink;
+          state.pendingMeshLink = null;
+          send({ cmd: 'join_mesh', id: link });
+        }
+      }
     } else if (evt.type === 'meshesAll') {
       if (evt.reqId && evt.reqId !== state.meshReqId) return;
       state.loadingMeshes = false;
@@ -1452,6 +1461,11 @@
         state.lastRoomClockAt = Date.now();
         updateRoomClock(evt.posMs, evt.durMs, evt.play, evt.rtt);
         if (Array.isArray(evt.typing)) renderTyping(evt.typing);
+      }
+    } else if (evt.type === 'openMeshLink') {
+      if (evt.link) {
+        if (state.auth?.signedIn) send({ cmd: 'join_mesh', id: evt.link });
+        else state.pendingMeshLink = evt.link;
       }
     } else if (evt.type === 'toast') {
       showToast(evt.text, evt.kind || 'info');
@@ -1883,6 +1897,43 @@
     if (!btn) return;
     btn.disabled = true;
     send({ cmd: 'unblock_user', userId: Number(btn.dataset.unblockUid) });
+  });
+
+  function stopLocalMic() {
+    if (state.micStream) {
+      try { state.micStream.getTracks().forEach((t) => t.stop()); } catch {}
+      state.micStream = null;
+    }
+    const btn = $('btn-room-mic');
+    if (btn) {
+      btn.classList.remove('mic-live');
+      btn.setAttribute('aria-pressed', 'false');
+    }
+  }
+  $('btn-room-mic').addEventListener('click', async () => {
+    if (state.micStream) {
+      stopLocalMic();
+      showToast('Микрофон выключен', 'info');
+      return;
+    }
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showToast('WebRTC микрофон недоступен в этой среде', 'err');
+        return;
+      }
+      state.micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      $('btn-room-mic').classList.add('mic-live');
+      $('btn-room-mic').setAttribute('aria-pressed', 'true');
+      showToast('Микрофон активен (локальный WebRTC)', 'ok');
+    } catch {
+      showToast('Доступ к микрофону отклонён', 'err');
+    }
+  });
+  $('dm-send-input').addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      $('dm-send-form').requestSubmit();
+    }
   });
 
   // In-room Like / Skip / Queue / Switch Video (#2)
