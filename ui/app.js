@@ -743,6 +743,12 @@
     if ($('upm-stat-friends')) $('upm-stat-friends').textContent = '—';
     if ($('upm-stat-watch')) $('upm-stat-watch').textContent = '—';
     if ($('upm-stat-likes')) $('upm-stat-likes').textContent = '—';
+    for (const id of ['upm-keywords', 'upm-gallery-sec', 'upm-providers-sec', 'upm-links-sec', 'upm-videos-sec']) {
+      $(id)?.classList.add('hidden');
+    }
+    for (const id of ['upm-keywords', 'upm-gallery', 'upm-providers', 'upm-links', 'upm-videos']) {
+      if ($(id)) $(id).innerHTML = '';
+    }
     $('upm-bio').textContent = 'Загрузка…';
     const isSelf = Number(uid) === Number(state.auth?.session?.userId);
     const isFriend = state.friends.some((f) => Number(f.id) === Number(uid));
@@ -1406,9 +1412,11 @@
       const sub = f.handle ? `@${f.handle.replace(/^@/, '')}` : (f.country ? f.country.toUpperCase() : 'Хочет добавить вас');
       return `
         <div class="friend-card" data-req-uid="${esc(f.id)}">
-          <div class="friend-av-wrap">
-            ${avatarHtml(f.name, f.avatar, 'avatar-md', false)}
-          </div>
+          <button type="button" class="friend-av-btn" data-profile-uid="${esc(f.id)}" data-profile-name="${esc(f.name)}" data-profile-av="${esc(f.avatar || '')}" title="Открыть профиль">
+            <div class="friend-av-wrap">
+              ${avatarHtml(f.name, f.avatar, 'avatar-md', false)}
+            </div>
+          </button>
           <div class="friend-meta">
             <div class="friend-name">${esc(f.name)}</div>
             <div class="friend-sub">${esc(sub)}</div>
@@ -1436,9 +1444,11 @@
       const sub = f.handle ? `@${f.handle.replace(/^@/, '')}` : (f.country ? f.country.toUpperCase() : 'Пользователь Rave');
       return `
         <div class="friend-card">
-          <div class="friend-av-wrap">
-            ${avatarHtml(f.name, f.avatar, 'avatar-md', false)}
-          </div>
+          <button type="button" class="friend-av-btn" data-profile-uid="${esc(f.id)}" data-profile-name="${esc(f.name)}" data-profile-av="${esc(f.avatar || '')}" title="Открыть профиль">
+            <div class="friend-av-wrap">
+              ${avatarHtml(f.name, f.avatar, 'avatar-md', false)}
+            </div>
+          </button>
           <div class="friend-meta">
             <div class="friend-name">${esc(f.name)}</div>
             <div class="friend-sub">${esc(sub)}</div>
@@ -1731,10 +1741,10 @@
         div.dataset.msgKey = String(c.extId || c.id);
         div.innerHTML = `
           ${actionsHtml}
-          <div class="chat-avatar-lane">${grouped ? '' : avatarHtml(c.name, c.avatar, 'avatar-md', leaderIds.has(c.from))}</div>
+          <div class="chat-avatar-lane">${grouped ? '' : `<button type="button" class="chat-prof-btn" data-profile-uid="${esc(c.from)}" data-profile-name="${esc(c.name)}" data-profile-av="${esc(c.avatar || '')}" title="Открыть профиль">${avatarHtml(c.name, c.avatar, 'avatar-md', leaderIds.has(c.from))}</button>`}</div>
           <div class="chat-msg-body">
             <div class="chat-msg-head">
-              <span class="chat-msg-name">${esc(c.name)}</span>
+              <button type="button" class="chat-prof-btn" data-profile-uid="${esc(c.from)}" data-profile-name="${esc(c.name)}" data-profile-av="${esc(c.avatar || '')}" title="Открыть профиль"><span class="chat-msg-name">${esc(c.name)}</span></button>
               <span class="chat-time">${fmtClockNow()}</span>
             </div>
             ${replyHtml}${textHtml}${mediaHtml}${grouped ? `<span class="chat-time chat-time-inline">${fmtClockNow()}</span>` : ''}
@@ -1916,6 +1926,64 @@
       if ($('upm-stat-watch')) $('upm-stat-watch').textContent = watchHrs != null ? `${watchHrs} ч` : '—';
       if ($('upm-stat-likes')) $('upm-stat-likes').textContent = likesN != null ? String(likesN) : '—';
       $('upm-bio').textContent = p.bio || p.about || 'Нет описания профиля';
+
+      // Keywords / interests
+      const kws = Array.isArray(p.keywords) ? p.keywords : (Array.isArray(p.interests) ? p.interests : []);
+      const kwClean = kws.map((k) => typeof k === 'string' ? k : (k?.name || k?.label || '')).filter(Boolean).slice(0, 14);
+      if (kwClean.length && $('upm-keywords')) {
+        $('upm-keywords').innerHTML = kwClean.map((k) => `<span class="pv-chip">${esc(k)}</span>`).join('');
+        $('upm-keywords').classList.remove('hidden');
+      }
+
+      // Gallery photos
+      const rawGal = Array.isArray(p.gallery) ? p.gallery : (Array.isArray(p.gallery?.items) ? p.gallery.items : (Array.isArray(p.gallery?.data) ? p.gallery.data : []));
+      const galUrls = rawGal.map((g) => safeHttpUrl(typeof g === 'string' ? g : (g?.url || g?.image || g?.galleryItem || g?.large || g?.medium || ''))).filter(Boolean).slice(0, 12);
+      if (galUrls.length && $('upm-gallery') && $('upm-gallery-sec')) {
+        $('upm-gallery').innerHTML = galUrls.map((u) => `<img class="pv-gallery-img" src="${esc(u)}" alt="" loading="lazy" data-lightbox-url="${esc(u)}" />`).join('');
+        $('upm-gallery-sec').classList.remove('hidden');
+      }
+
+      // Top providers / platforms
+      const rawProv = p.categoriesAndProviders?.providers || p.topProviders || p.providers || p.statistics?.providers || [];
+      const provList = (Array.isArray(rawProv) ? rawProv : (rawProv && typeof rawProv === 'object' ? Object.keys(rawProv) : []))
+        .map((x) => typeof x === 'string' ? x : (x?.name || x?.provider || x?.key || '')).filter(Boolean).slice(0, 10);
+      if (provList.length && $('upm-providers') && $('upm-providers-sec')) {
+        $('upm-providers').innerHTML = provList.map((k) => `<span class="pv-chip">${esc(k)}</span>`).join('');
+        $('upm-providers-sec').classList.remove('hidden');
+      }
+
+      // Social links / connections
+      const rawLinks = Array.isArray(p.connections) ? p.connections : (Array.isArray(p.links) ? p.links : (Array.isArray(p.socials) ? p.socials : []));
+      const linksClean = rawLinks.map((l) => {
+        if (typeof l === 'string') { const u = safeHttpUrl(l); return u ? { label: u.replace(/^https?:\/\/(www\.)?/, '').split('/')[0], url: u } : null; }
+        const u = safeHttpUrl(l?.url || l?.href || l?.link || '');
+        if (!u) return null;
+        return { label: l?.title || l?.site || l?.name || u.replace(/^https?:\/\/(www\.)?/, '').split('/')[0], url: u };
+      }).filter(Boolean).slice(0, 8);
+      if (linksClean.length && $('upm-links') && $('upm-links-sec')) {
+        $('upm-links').innerHTML = linksClean.map((l) => `<button type="button" class="pv-link-btn" data-ext-url="${esc(l.url)}">${esc(l.label)}</button>`).join('');
+        $('upm-links-sec').classList.remove('hidden');
+      }
+
+      // Recent / top videos
+      const rawVids = (p.videos && (p.videos.history || p.videos.topVideos || p.videos.likes || p.videos.data))
+        || p.recentVideos || p.history || [];
+      const vidsList = (Array.isArray(rawVids) ? rawVids : []).map((v) => {
+        const inner = v?.video || v || {};
+        const url = safeHttpUrl(inner.url || inner.videoUrl || '');
+        const title = inner.title || inner.videoTitle || '';
+        const thumb = safeHttpUrl(inner.thumbnail || inner.videoThumbnail || inner.thumbnails?.high || inner.thumbnails?.medium || '');
+        const prov = inner.provider || inner.videoProvider || 'web';
+        if (!url && !title) return null;
+        return { url, title: title || url, thumb, prov };
+      }).filter(Boolean).slice(0, 6);
+      if (vidsList.length && $('upm-videos') && $('upm-videos-sec')) {
+        $('upm-videos').innerHTML = vidsList.map((v) => `<button type="button" class="pv-video-row" data-pv-url="${esc(v.url || '')}" data-pv-prov="${esc(v.prov)}">
+          ${v.thumb ? `<img class="pv-video-thumb" src="${esc(v.thumb)}" alt="" loading="lazy" />` : ''}
+          <span class="pv-video-title">${esc(v.title)}</span>
+        </button>`).join('');
+        $('upm-videos-sec').classList.remove('hidden');
+      }
     } else if (evt.type === 'unblocked') {
       if (evt.ok) {
         state.blockedUsers = state.blockedUsers.filter((u) => Number(u.id) !== Number(evt.userId));
@@ -2587,7 +2655,7 @@
   }, { passive: true });
   // Global delegated link click + media lightbox
   document.addEventListener('click', (e) => {
-    const link = e.target.closest('a[data-ext-url]');
+    const link = e.target.closest('[data-ext-url]');
     if (link) {
       e.preventDefault();
       send({ cmd: 'open_external', url: link.dataset.extUrl });
@@ -3702,7 +3770,9 @@
     listEl.innerHTML = items.map((f) => {
       const sub = f.handle ? `@${f.handle.replace(/^@/, '')}` : (f.country ? f.country.toUpperCase() : 'Недавний просмотр');
       return `<div class="friend-card">
-        <div class="friend-av-wrap">${avatarHtml(f.name, f.avatar, 'avatar-md', false)}</div>
+        <button type="button" class="friend-av-btn" data-profile-uid="${esc(f.id)}" data-profile-name="${esc(f.name)}" data-profile-av="${esc(f.avatar || '')}" title="Открыть профиль">
+          <div class="friend-av-wrap">${avatarHtml(f.name, f.avatar, 'avatar-md', false)}</div>
+        </button>
         <div class="friend-meta">
           <div class="friend-name">${esc(f.name)}</div>
           <div class="friend-sub">${esc(sub)}</div>
@@ -3734,6 +3804,24 @@
   function renderDmChat() {
     const thr = state.dmThreads.find((t) => t.thread_id === state.activeDmThreadId);
     $('dm-chat-head').textContent = thr ? thr.peer_name : 'Выберите диалог или напишите другу';
+    const hBtn = $('dm-chat-head-btn');
+    const hAv = $('dm-chat-head-av');
+    if (hBtn) {
+      const canOpen = !!(thr && thr.peer_id);
+      hBtn.disabled = !canOpen;
+      hBtn.dataset.profileUid = canOpen ? String(thr.peer_id) : '';
+      hBtn.dataset.profileName = thr?.peer_name || '';
+      hBtn.dataset.profileAv = thr?.peer_avatar || '';
+    }
+    if (hAv) {
+      if (thr) {
+        hAv.innerHTML = avatarHtml(thr.peer_name, thr.peer_avatar, 'avatar-sm', false);
+        hAv.classList.remove('hidden');
+      } else {
+        hAv.innerHTML = '';
+        hAv.classList.add('hidden');
+      }
+    }
     const invBtn = $('btn-dm-invite');
     if (invBtn) invBtn.classList.toggle('hidden', !(thr && state.room?.active && thr.peer_id));
     $('dm-send-form').classList.toggle('hidden', !thr);
@@ -4303,4 +4391,27 @@
     }
   });
   setTimeout(() => { send({ cmd: 'check_updates', silent: true }); }, 2500);
+
+  // v0.64.0: My Profile button + ProfileView gallery lightbox & video launch
+  $('btn-pop-profile')?.addEventListener('click', () => {
+    $('popover-profile')?.classList.add('hidden');
+    $('btn-profile')?.setAttribute('aria-expanded', 'false');
+    const uid = state.auth?.session?.userId;
+    if (uid) openUserProfile(uid, state.auth?.session?.displayName || 'Профиль', state.auth?.session?.avatar || '');
+  });
+  $('upm-gallery')?.addEventListener('click', (e) => {
+    const img = e.target.closest('[data-lightbox-url]');
+    if (img) openLightbox(img.dataset.lightboxUrl);
+  });
+  $('upm-videos')?.addEventListener('click', (e) => {
+    const row = e.target.closest('[data-pv-url]');
+    if (!row || !row.dataset.pvUrl || state.creatingRoom) return;
+    const url = row.dataset.pvUrl;
+    const prov = row.dataset.pvProv || 'web';
+    closeUserProfile();
+    state.creatingRoom = true;
+    showToast('Открываем видео в комнате…', 'info');
+    if (parseYouTubeId(url)) send({ cmd: 'create_youtube_room', url });
+    else send({ cmd: 'create_provider_room', provider: prov, url });
+  });
 })();

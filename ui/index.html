@@ -346,7 +346,10 @@
           </div>
           <div class="dm-chat-col">
             <div class="dm-chat-head-row">
-              <div id="dm-chat-head" class="dm-chat-head">Выберите диалог или напишите другу</div>
+              <button id="dm-chat-head-btn" type="button" class="dm-chat-head-btn" title="Открыть профиль собеседника" disabled>
+                <span id="dm-chat-head-av" class="dm-head-av hidden"></span>
+                <span id="dm-chat-head" class="dm-chat-head">Выберите диалог или напишите другу</span>
+              </button>
               <button id="btn-dm-invite" type="button" class="settings-button dm-invite-btn hidden">Пригласить</button>
             </div>
             <div id="dm-messages-scroll" class="dm-messages-scroll">
@@ -631,7 +634,7 @@
                     <div class="settings-action-row">
                       <div class="settings-action-text-wrap">
                         <span class="settings-action-text">Обновления (GitHub Releases)</span>
-                        <span id="update-status-text" class="settings-row-sub">Rave-Rust v0.63.0</span>
+                        <span id="update-status-text" class="settings-row-sub">Rave-Rust v0.64.0</span>
                       </div>
                       <div class="settings-button-group">
                         <button id="btn-check-updates" type="button" class="settings-button">Проверить</button>
@@ -640,7 +643,7 @@
                     </div>
                     <div class="settings-action-row">
                       <div class="settings-action-text-wrap">
-                        <span class="settings-action-text settings-version-row">Версия 0.63.0 · протокол Rave 1.19.1</span>
+                        <span class="settings-action-text settings-version-row">Версия 0.64.0 · протокол Rave 1.19.1</span>
                       </div>
                     </div>
                   </section>
@@ -859,6 +862,7 @@
     </div>
     <div id="pop-notice" class="pop-notice"></div>
     <div class="pop-actions">
+      <button id="btn-pop-profile" class="pill-btn">Мой профиль</button>
       <button id="btn-pop-settings" class="pill-btn pill-primary">Настройки и 18+</button>
       <button id="btn-pop-logout" class="pill-btn pill-danger">Выйти из аккаунта</button>
     </div>
@@ -894,6 +898,7 @@
           </div>
         </div>
         <div id="upm-bio" class="upm-bio"></div>
+        <div id="upm-keywords" class="pv-chips hidden"></div>
         <div id="upm-stats" class="pv-stats-grid">
           <div class="pv-stat-tile">
             <div id="upm-stat-friends" class="pv-stat-val">—</div>
@@ -907,6 +912,22 @@
             <div id="upm-stat-likes" class="pv-stat-val">—</div>
             <div class="pv-stat-lbl">Лайков</div>
           </div>
+        </div>
+        <div id="upm-gallery-sec" class="pv-sec hidden">
+          <div class="pv-sec-title">Галерея</div>
+          <div id="upm-gallery" class="pv-gallery"></div>
+        </div>
+        <div id="upm-providers-sec" class="pv-sec hidden">
+          <div class="pv-sec-title">Платформы</div>
+          <div id="upm-providers" class="pv-chips"></div>
+        </div>
+        <div id="upm-links-sec" class="pv-sec hidden">
+          <div class="pv-sec-title">Ссылки</div>
+          <div id="upm-links" class="pv-links"></div>
+        </div>
+        <div id="upm-videos-sec" class="pv-sec hidden">
+          <div class="pv-sec-title">Недавно смотрел</div>
+          <div id="upm-videos" class="pv-videos"></div>
         </div>
       </div>
     </div>
