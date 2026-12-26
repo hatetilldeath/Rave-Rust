@@ -45,7 +45,7 @@ use windows::{
         System::{
             Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
             DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
-            LibraryLoader::GetModuleHandleW,
+            LibraryLoader::{GetModuleHandleW, GetProcAddress},
             Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
         },
         UI::{
@@ -112,6 +112,21 @@ struct PointW {
     y: i32,
 }
 
+#[repr(C)]
+struct AccentPolicy {
+    accent_state: u32,
+    accent_flags: u32,
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+#[repr(C)]
+struct WindowCompositionAttribData {
+    attrib: u32,
+    pv_data: *mut AccentPolicy,
+    cb_data: usize,
+}
+
 #[link(name = "shell32")]
 extern "system" {
     fn Shell_NotifyIconW(dw_message: u32, lp_data: *const NotifyIconDataW) -> i32;
@@ -126,6 +141,29 @@ extern "system" {
     fn GetCursorPos(lp_point: *mut PointW) -> i32;
     fn SetForegroundWindow(hwnd: isize) -> i32;
     fn SetWindowPos(hwnd: isize, hwnd_insert_after: isize, x: i32, y: i32, cx: i32, cy: i32, u_flags: u32) -> i32;
+}
+
+unsafe fn enable_acrylic_composition(hwnd: HWND) -> bool {
+    type SetWcaFn = unsafe extern "system" fn(isize, *mut WindowCompositionAttribData) -> i32;
+    let Ok(hmod) = GetModuleHandleW(w!("user32.dll")) else {
+        return false;
+    };
+    let Some(proc_ptr) = GetProcAddress(hmod, windows::core::s!("SetWindowCompositionAttribute")) else {
+        return false;
+    };
+    let set_wca: SetWcaFn = std::mem::transmute(proc_ptr);
+    let mut policy = AccentPolicy {
+        accent_state: 4, // ACCENT_ENABLE_ACRYLICBLURBEHIND
+        accent_flags: 2,
+        gradient_color: 0x6206_0608, // deep obsidian ~38% tint over live blurred desktop
+        animation_id: 0,
+    };
+    let mut attrib = WindowCompositionAttribData {
+        attrib: 19, // WCA_ACCENT_POLICY
+        pv_data: &mut policy,
+        cb_data: std::mem::size_of::<AccentPolicy>(),
+    };
+    set_wca(hwnd.0 as isize, &mut attrib) != 0
 }
 
 fn set_window_topmost(hwnd: HWND, topmost: bool) {
@@ -2598,7 +2636,7 @@ pub fn run_with_link(initial_link: Option<String>) -> Result<(), String> {
             .map(|h| HINSTANCE(h.0))
             .map_err(|e| e.to_string())?
     };
-    let bg_brush: HBRUSH = unsafe { CreateSolidBrush(COLORREF(0x0014_0c0e)) };
+    let bg_brush: HBRUSH = unsafe { CreateSolidBrush(COLORREF(0x0000_0000)) };
     let class_name = w!("RaveRustWebView2V1");
     let app_icon = unsafe { LoadIconW(Some(hinst), PCWSTR(1 as *const u16)).unwrap_or_default() };
     let wc = WNDCLASSW {
@@ -2653,7 +2691,7 @@ pub fn run_with_link(initial_link: Option<String>) -> Result<(), String> {
             (&corner as *const i32).cast(),
             std::mem::size_of::<i32>() as u32,
         );
-        // Win11 DWM Acrylic backdrop (matches Rave Desktop 1.19.1 native windows-acrylic)
+        // Deep dark translucent Acrylic via SetWindowCompositionAttribute (matches Rave Desktop's windows-acrylic)
         let margins = MARGINS {
             cxLeftWidth: -1,
             cxRightWidth: -1,
@@ -2661,14 +2699,18 @@ pub fn run_with_link(initial_link: Option<String>) -> Result<(), String> {
             cyBottomHeight: -1,
         };
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
-        let backdrop_type: i32 = 3; // DWMSBT_TRANSIENTWINDOW (Acrylic)
-        DwmSetWindowAttribute(
-            hwnd,
-            windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(38),
-            (&backdrop_type as *const i32).cast(),
-            std::mem::size_of::<i32>() as u32,
-        )
-        .is_ok()
+        if enable_acrylic_composition(hwnd) {
+            true
+        } else {
+            let backdrop_type: i32 = 3; // fallback: DWMSBT_TRANSIENTWINDOW
+            DwmSetWindowAttribute(
+                hwnd,
+                windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(38),
+                (&backdrop_type as *const i32).cast(),
+                std::mem::size_of::<i32>() as u32,
+            )
+            .is_ok()
+        }
     };
 
     let (ipc_tx, ipc_rx) = mpsc::channel::<String>();
