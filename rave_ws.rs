@@ -274,8 +274,10 @@ impl MercurySocket {
 
         let key = random_ws_key();
         let expected_accept = ws_accept_key(&key);
+        let q_room: String = url::form_urlencoded::byte_serialize(room_id.as_bytes()).collect();
+        let q_peer: String = url::form_urlencoded::byte_serialize(peer_id.as_bytes()).collect();
         let req = format!(
-            "GET /?roomId={room_id}&peerId={peer_id} HTTP/1.1\r\n\
+            "GET /?roomId={q_room}&peerId={q_peer} HTTP/1.1\r\n\
              Host: {server}:443\r\n\
              Upgrade: websocket\r\n\
              Connection: Upgrade\r\n\
@@ -310,7 +312,7 @@ impl MercurySocket {
             }
         }
         let first_line = hdr_text.lines().next().unwrap_or("");
-        if !first_line.contains(" 101 ") {
+        if !(first_line.starts_with("HTTP/1.1 101 ") || first_line.starts_with("HTTP/1.0 101 ")) {
             return Err(format!("Mercury WS upgrade rejected: {first_line}"));
         }
         let accept_ok = hdr_text.lines().any(|line| {

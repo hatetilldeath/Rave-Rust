@@ -2105,21 +2105,134 @@ impl RaveApi {
         Ok(msgs)
     }
 
+    fn normalize_image_mime(mime: &str, bytes: &[u8]) -> Result<&'static str, String> {
+        if bytes.is_empty() || bytes.len() > 5 * 1024 * 1024 {
+            return Err("Размер изображения должен быть до 5 МБ.".into());
+        }
+        match mime.trim().to_ascii_lowercase().as_str() {
+            "image/jpeg" | "image/jpg" => Ok("image/jpeg"),
+            "image/png" => Ok("image/png"),
+            "image/webp" => Ok("image/webp"),
+            _ => Err("Поддерживаются только JPG, PNG и WebP.".into()),
+        }
+    }
+
+    fn extract_signed_upload_url(json: &Value) -> Option<String> {
+        let candidates = [
+            json.pointer("/data/0/uploadUrl"),
+            json.pointer("/data/media/0/uploadUrl"),
+            json.pointer("/data/uploadUrl"),
+            json.pointer("/media/0/uploadUrl"),
+            json.get("uploadUrl"),
+        ];
+        for c in candidates {
+            if let Some(s) = c.and_then(|x| x.as_str()).map(str::trim) {
+                if s.starts_with("https://") {
+                    return Some(s.to_owned());
+                }
+            }
+        }
+        None
+    }
+
+    fn upload_signed_image(
+        &self,
+        upload_url: &str,
+        clean_mime: &str,
+        bytes: &[u8],
+    ) -> Result<String, String> {
+        let put_status = self
+            .auth
+            .http_put_bytes(upload_url, clean_mime, bytes, 25_000)?;
+        if !(200..300).contains(&put_status) {
+            return Err(format!("Ошибка загрузки изображения (HTTP {put_status})."));
+        }
+        Ok(upload_url.split('?').next().unwrap_or(upload_url).to_owned())
+    }
+
+    pub fn upload_chat_image(
+        &self,
+        session: &RaveSession,
+        mesh_id: &str,
+        mime: &str,
+        bytes: &[u8],
+    ) -> Result<String, String> {
+        let clean = parse_mesh_id(mesh_id).ok_or_else(|| "Некорректный ID комнаты.".to_string())?;
+        let clean_mime = Self::normalize_image_mime(mime, bytes)?;
+        let req_body = serde_json::json!({
+            "media": [{ "index": 0, "mime": clean_mime, "isExplicit": false }]
+        });
+        let resp = self
+            .auth
+            .gatekeeper_request(
+                "POST",
+                &format!("meshes/{clean}/images/upload"),
+                Some(session.bearer_token()),
+                Some(&req_body),
+                15_000,
+            )
+            .map_err(ApiError::into_message)?;
+        let json: Value = serde_json::from_slice(&resp.body)
+            .map_err(|e| format!("images/upload JSON error: {e}"))?;
+        let upload_url = Self::extract_signed_upload_url(&json)
+            .ok_or_else(|| "Сервер не вернул uploadUrl для фото.".to_string())?;
+        self.upload_signed_image(&upload_url, clean_mime, bytes)
+    }
+
+    pub fn upload_dm_image(
+        &self,
+        session: &RaveSession,
+        mime: &str,
+        bytes: &[u8],
+    ) -> Result<String, String> {
+        let clean_mime = Self::normalize_image_mime(mime, bytes)?;
+        let req_body = serde_json::json!({
+            "media": [{ "index": 0, "mime": clean_mime, "isExplicit": false }]
+        });
+        let resp = self.wallace_request_authed(
+            session,
+            "POST",
+            "dms/thread/upload",
+            Some(&req_body),
+            15_000,
+        )?;
+        let json: Value = serde_json::from_slice(&resp.body)
+            .map_err(|e| format!("dms/thread/upload JSON error: {e}"))?;
+        let upload_url = Self::extract_signed_upload_url(&json)
+            .ok_or_else(|| "Сервер не вернул uploadUrl для фото в ЛС.".to_string())?;
+        self.upload_signed_image(&upload_url, clean_mime, bytes)
+    }
+
     pub fn send_dm_message(
         &self,
         session: &RaveSession,
         thread_id: &str,
         text: &str,
     ) -> Result<DmMessage, String> {
+        self.send_dm_message_with_media(session, thread_id, text, None)
+    }
+
+    pub fn send_dm_message_with_media(
+        &self,
+        session: &RaveSession,
+        thread_id: &str,
+        text: &str,
+        media_url: Option<&str>,
+    ) -> Result<DmMessage, String> {
         let tid = validate_path_segment(thread_id, "Некорректный ID диалога.")?;
         let clean_text = text.trim();
-        if clean_text.is_empty() {
+        let clean_media = media_url.map(str::trim).filter(|s| s.starts_with("https://"));
+        if clean_text.is_empty() && clean_media.is_none() {
             return Err("Пустое сообщение.".into());
         }
         let correlate = format!("rave-rust-{}", now_ms());
+        let mut msg_body = serde_json::json!({ "chat": clean_text });
+        if let Some(mu) = clean_media {
+            msg_body["media"] = serde_json::json!([mu]);
+        }
         let body = serde_json::json!({
             "messageType": "MESSAGE",
-            "messageBody": { "chat": clean_text },
+            "messageBody": msg_body,
             "correlateId": correlate,
         });
         let resp = self.wallace_request_authed(session, "POST", &format!("dms/thread/{tid}"), Some(&body), 12_000)?;
@@ -2142,7 +2255,7 @@ impl RaveApi {
             from: session.user_id.unwrap_or(0),
             text: clean_text.to_owned(),
             ts_ms: now_ms(),
-            media_url: None,
+            media_url: clean_media.map(ToOwned::to_owned),
         })
     }
 
@@ -2551,6 +2664,19 @@ mod tests {
         assert_eq!(
             extract_resource_id(&serde_json::json!({ "id": 42 })).as_deref(),
             Some("42")
+        );
+        assert_eq!(
+            RaveApi::extract_signed_upload_url(&serde_json::json!({
+                "data": [{ "uploadUrl": "https://storage.googleapis.com/bucket/img.png?sig=1" }]
+            }))
+            .as_deref(),
+            Some("https://storage.googleapis.com/bucket/img.png?sig=1")
+        );
+        assert_eq!(
+            RaveApi::extract_signed_upload_url(&serde_json::json!({
+                "data": { "uploadUrl": "http://insecure.example/x" }
+            })),
+            None
         );
     }
 }

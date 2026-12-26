@@ -2069,6 +2069,83 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                 let _ = tx.send(DmEventResult { payload });
             });
         }
+        "send_dm_image" => {
+            let Some(session) = st.auth.snapshot().session else {
+                toast(st, "Сначала войдите в аккаунт Rave.", "err");
+                return;
+            };
+            let tid = msg.get("threadId").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+            let text = msg.get("text").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+            let mime = msg.get("mime").and_then(|x| x.as_str()).unwrap_or("").to_owned();
+            let b64 = msg.get("data").and_then(|x| x.as_str()).unwrap_or("");
+            if tid.is_empty() { return }
+            use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+            let Ok(bytes) = B64.decode(b64) else {
+                toast(st, "Некорректные данные изображения.", "err");
+                return;
+            };
+            toast(st, "Загрузка фото в диалог…", "info");
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                let api = RaveApi::new(auth_client);
+                let payload = match api
+                    .upload_dm_image(&session, &mime, &bytes)
+                    .and_then(|url| api.send_dm_message_with_media(&session, &tid, &text, Some(&url)))
+                {
+                    Ok(m) => json!({ "type": "dmSent", "threadId": tid, "message": m, "error": null }),
+                    Err(e) => json!({ "type": "dmSent", "threadId": tid, "message": null, "error": e }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
+        "send_chat_image" => {
+            let Some(session) = st.auth.snapshot().session else {
+                toast(st, "Сначала войдите в аккаунт Rave.", "err");
+                return;
+            };
+            let Some(mesh_id) = st.room_meta.as_ref().map(|m| m.mesh_id.clone()) else {
+                toast(st, "Вы не в комнате.", "err");
+                return;
+            };
+            let text = msg.get("text").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+            let reply_id = msg.get("replyId").and_then(|x| x.as_str()).map(ToOwned::to_owned);
+            let mime = msg.get("mime").and_then(|x| x.as_str()).unwrap_or("").to_owned();
+            let b64 = msg.get("data").and_then(|x| x.as_str()).unwrap_or("");
+            use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+            let Ok(bytes) = B64.decode(b64) else {
+                toast(st, "Некорректные данные изображения.", "err");
+                return;
+            };
+            toast(st, "Загрузка фото в чат…", "info");
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                let payload = match RaveApi::new(auth_client).upload_chat_image(&session, &mesh_id, &mime, &bytes) {
+                    Ok(url) => json!({
+                        "type": "chatImageReady",
+                        "ok": true,
+                        "meshId": mesh_id,
+                        "url": url,
+                        "text": text,
+                        "replyId": reply_id,
+                    }),
+                    Err(e) => json!({ "type": "chatImageReady", "ok": false, "error": e }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
+        "deliver_chat_image" => {
+            let Some(room) = st.room.as_ref() else { return };
+            let url = msg.get("url").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+            let text = msg.get("text").and_then(|x| x.as_str()).unwrap_or("").to_owned();
+            let reply_id = msg.get("replyId").and_then(|x| x.as_str());
+            if let Err(e) = room.send_chat_with_media(&text, url, reply_id) {
+                toast(st, &format!("Не удалось отправить фото: {e:?}"), "err");
+            }
+        }
         "invite_friend" => {
             let Some(session) = st.auth.snapshot().session else {
                 toast(st, "Сначала войдите в аккаунт Rave.", "err");

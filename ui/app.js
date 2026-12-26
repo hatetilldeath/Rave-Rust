@@ -117,7 +117,7 @@
     },
   ];
 
-  const CROWN_SVG = `<svg class="crown" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 12l1-7 3.5 3L8 3.5 9.5 8 13 5l1 7H2z" fill="#ffc936"/></svg>`;
+  const CROWN_SVG = `<svg class="crown" viewBox="0 0 100 100" aria-hidden="true"><g fill="#ffc936"><path d="M67.5,9.2c0.1-0.1,0.1-0.1,0.2-0.2c2.1-2,2.1-5.4,0-7.4c-2-2.1-5.4-2.1-7.4,0c-2.1,2-2.1,5.4,0,7.4c1,1.1,2.4,1.6,3.8,1.6l0.3,26.1L19.7,18.3c0.8-1.9,0.4-4.2-1.1-5.7c-2-2.1-5.4-2.1-7.4,0c-2.1,2-2.1,5.4,0,7.4c1.5,1.6,3.8,1.9,5.7,1.2l18.9,45.7l-24.9-0.1c0-1.3-0.5-2.7-1.5-3.7c-2-2.1-5.4-2.1-7.4,0c-2.1,2-2.1,5.4,0,7.4c2,2.1,5.4,2.1,7.4,0c0,0,0.1-0.1,0.1-0.1l21.7,20.4c13.6-24.6,34.7-44,59.8-55.5L67.5,9.2z"/><path d="M40.9,100c13.7-23.6,34.1-42.9,58.7-55l-5.8-6.5c-24.5,12.6-45.1,32-59.2,55.6L40.9,100z"/></g></svg>`;
   const CHEVRON_SVG = `<svg class="section-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
   const ICO_MAIL = '<svg viewBox="-10 -10 120 120" fill="currentColor" aria-hidden="true"><path d="M10,0h80c5.5,0,10,4.4,10,9.9c0,0,0,0,0,0.1v90L80,80H10c-5.5,0-10-4.4-10-9.9c0,0,0,0,0-0.1V10 C0,4.5,4.4,0,10,0C10,0,10,0,10,0z M70,60h10V50H70V60z M70,45h10V35H70V45z M70,30h10V20H70V30z M35,60h25V50H35V60z M20,45h40V35 H20V45z M20,30h40V20H20V30z"/></svg>';
   const ICO_CLOSE = '<svg viewBox="-10 -10 120 120" fill="currentColor" aria-hidden="true"><path d="M98.1,87.2c2.7,2.7,2.4,7.3-0.6,10.3C96,99.1,94,100,91.8,100c-1.7,0-3.4-0.6-4.6-1.9L50,60.9L12.8,98.1 c-1.2,1.2-2.9,1.9-4.6,1.9C6,100,4,99.1,2.5,97.5c-3-3-3.3-7.6-0.6-10.3L39.1,50L1.9,12.8c-2.7-2.7-2.4-7.3,0.6-10.3 C4,0.9,6,0.1,8.2,0c1.7,0,3.4,0.6,4.6,1.9L50,39.1L87.2,1.9C88.4,0.7,90.1,0,91.8,0C94,0,96,0.9,97.5,2.5c3,3,3.3,7.6,0.6,10.3 L60.9,50L98.1,87.2z"/></svg>';
@@ -1838,6 +1838,11 @@
         if (state.activeChip === 'fav') renderLobby();
       } else if (evt.error) {
         showToast(evt.error, 'err');
+      }
+    } else if (evt.type === 'chatImageReady') {
+      if (!evt.ok) { showToast(evt.error || 'Не удалось загрузить фото', 'err'); return; }
+      if (state.room?.active && (!evt.meshId || evt.meshId === state.room.mesh_id)) {
+        send({ cmd: 'deliver_chat_image', url: evt.url, text: evt.text || '', replyId: evt.replyId || null });
       }
     } else if (evt.type === 'recents') {
       state.recents = evt.items || [];
@@ -3780,4 +3785,69 @@
   });
 
   send({ cmd: 'init' });
+
+  // Wave 5: Login legal/help links
+  document.addEventListener('click', (e) => {
+    const ext = e.target.closest('[data-ext-url]');
+    if (!ext) return;
+    const url = ext.dataset.extUrl;
+    if (url) send({ cmd: 'open_external', url });
+  });
+
+  // Wave 5: Shared image file -> base64 helper (JPEG/PNG/WebP up to 5 MB)
+  function readImageFileBase64(file, cb) {
+    if (!file) return;
+    const mime = String(file.type || '').toLowerCase();
+    if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(mime)) {
+      showToast('Поддерживаются только JPG, PNG и WebP.', 'err');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      showToast('Файл слишком большой (макс. 5 МБ).', 'err');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = String(reader.result || '');
+      const comma = res.indexOf(',');
+      if (comma < 0) return;
+      cb(mime === 'image/jpg' ? 'image/jpeg' : mime, res.slice(comma + 1));
+    };
+    reader.readAsDataURL(file);
+  }
+
+  $('btn-chat-img')?.addEventListener('click', () => {
+    if (!state.room?.active) return;
+    $('chat-img-file')?.click();
+  });
+  $('chat-img-file')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    readImageFileBase64(file, (mime, data) => {
+      const caption = $('chat-input')?.value.trim() || '';
+      const replyId = state.replyTarget?.id || null;
+      send({ cmd: 'send_chat_image', mime, data, text: caption, replyId });
+      if ($('chat-input')) $('chat-input').value = '';
+      if (state.replyTarget) {
+        state.replyTarget = null;
+        $('chat-reply-bar')?.classList.add('hidden');
+      }
+    });
+  });
+
+  $('btn-dm-img')?.addEventListener('click', () => {
+    if (!state.activeDmThreadId) return;
+    $('dm-img-file')?.click();
+  });
+  $('dm-img-file')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    const tid = state.activeDmThreadId;
+    if (!tid) return;
+    readImageFileBase64(file, (mime, data) => {
+      const caption = $('dm-send-input')?.value.trim() || '';
+      send({ cmd: 'send_dm_image', threadId: tid, mime, data, text: caption });
+      if ($('dm-send-input')) $('dm-send-input').value = '';
+    });
+  });
 })();

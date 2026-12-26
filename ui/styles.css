@@ -150,8 +150,8 @@ body.room-fullscreen .video-frame { border-radius: 0; }
   gap: 10px; width: min(500px, 90vw); padding: 24px;
 }
 .login-logo {
-  font-size: 82px; font-weight: 800; letter-spacing: -0.05em; line-height: 1;
-  color: #fff; filter: drop-shadow(1px 2px 4px #00000060); margin-bottom: 4px;
+  font-size: 7.2em; font-weight: 800; letter-spacing: -0.05em; line-height: 1;
+  color: #fff; filter: drop-shadow(1px 2px 4px #00000060); margin-bottom: 6px;
 }
 .login-heading {
   color: hsla(0, 0%, 100%, 0.84); font-size: 16px; line-height: 1.5;
@@ -1673,6 +1673,19 @@ div.settings-action-row { cursor: default; }
   display: flex; align-items: center; justify-content: center;
 }
 .emoji-item:hover { background: hsla(0, 0%, 100%, 0.16); transform: scale(1.12); }
+.login-legal {
+  margin-top: 20px; display: flex; align-items: center; gap: 8px;
+  font-size: 11.5px; color: hsla(0, 0%, 100%, 0.48);
+}
+.login-legal-link {
+  border: none; background: transparent; color: hsla(0, 0%, 100%, 0.6);
+  font-size: 11.5px; cursor: pointer; padding: 2px 4px;
+  transition: color 0.15s ease;
+}
+.login-legal-link:hover { color: #fff; text-decoration: underline; }
+.chat-emoji-btn#btn-chat-img svg,
+.chat-emoji-btn#btn-dm-img svg { fill: none; stroke: currentColor; }
+.dm-img-btn { flex-shrink: 0; }
 .chat-emoji-btn {
   width: 28px; height: 28px; border: none; border-radius: 50%;
   background: transparent; color: hsla(0, 0%, 100%, 0.72);

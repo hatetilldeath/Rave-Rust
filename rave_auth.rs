@@ -317,11 +317,146 @@ pub fn default_store_path() -> Option<PathBuf> {
         .map(|p| p.join("Rave-Rust").join("rave_auth.json"))
 }
 
+#[cfg(windows)]
+mod dpapi {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct DataBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
+    }
+
+    extern "system" {
+        fn CryptProtectData(
+            data_in: *const DataBlob,
+            sz_data_descr: *const u16,
+            optional_entropy: *const DataBlob,
+            reserved: *mut c_void,
+            prompt_struct: *mut c_void,
+            flags: u32,
+            data_out: *mut DataBlob,
+        ) -> i32;
+        fn CryptUnprotectData(
+            data_in: *const DataBlob,
+            sz_data_descr: *mut *mut u16,
+            optional_entropy: *const DataBlob,
+            reserved: *mut c_void,
+            prompt_struct: *mut c_void,
+            flags: u32,
+            data_out: *mut DataBlob,
+        ) -> i32;
+        fn LocalFree(hmem: *mut c_void) -> *mut c_void;
+    }
+
+    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
+    const PREFIX: &str = "dpapi:";
+
+    pub fn protect(plain: &str) -> String {
+        if plain.is_empty() || plain.starts_with(PREFIX) {
+            return plain.to_owned();
+        }
+        let mut bytes = plain.as_bytes().to_vec();
+        let in_blob = DataBlob {
+            cb_data: bytes.len() as u32,
+            pb_data: bytes.as_mut_ptr(),
+        };
+        let mut out_blob = DataBlob {
+            cb_data: 0,
+            pb_data: std::ptr::null_mut(),
+        };
+        let ok = unsafe {
+            CryptProtectData(
+                &in_blob,
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok != 0 && !out_blob.pb_data.is_null() && out_blob.cb_data > 0 {
+            let enc = unsafe { std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize) };
+            let out = format!("{PREFIX}{}", B64.encode(enc));
+            unsafe {
+                let _ = LocalFree(out_blob.pb_data.cast());
+            }
+            out
+        } else {
+            plain.to_owned()
+        }
+    }
+
+    pub fn unprotect(stored: &str) -> String {
+        let Some(b64) = stored.strip_prefix(PREFIX) else {
+            return stored.to_owned();
+        };
+        let Ok(mut raw) = B64.decode(b64) else {
+            return String::new();
+        };
+        let in_blob = DataBlob {
+            cb_data: raw.len() as u32,
+            pb_data: raw.as_mut_ptr(),
+        };
+        let mut out_blob = DataBlob {
+            cb_data: 0,
+            pb_data: std::ptr::null_mut(),
+        };
+        let ok = unsafe {
+            CryptUnprotectData(
+                &in_blob,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok != 0 && !out_blob.pb_data.is_null() && out_blob.cb_data > 0 {
+            let dec = unsafe { std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize) };
+            let out = String::from_utf8_lossy(dec).into_owned();
+            unsafe {
+                let _ = LocalFree(out_blob.pb_data.cast());
+            }
+            out
+        } else {
+            String::new()
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod dpapi {
+    pub fn protect(plain: &str) -> String {
+        plain.to_owned()
+    }
+    pub fn unprotect(stored: &str) -> String {
+        stored.to_owned()
+    }
+}
+
 fn load_or_create_store(path: Option<&Path>) -> StoredAuthFile {
     if let Some(p) = path {
         if let Ok(raw) = fs::read_to_string(p) {
             if let Ok(mut parsed) = serde_json::from_str::<StoredAuthFile>(&raw) {
+                let mut migrated_plain = false;
+                if let Some(sess) = parsed.session.as_mut() {
+                    if sess.parse_session_token.starts_with("dpapi:") {
+                        sess.parse_session_token = dpapi::unprotect(&sess.parse_session_token);
+                        if sess.parse_session_token.is_empty() {
+                            parsed.session = None;
+                        }
+                    } else if !sess.parse_session_token.is_empty() {
+                        migrated_plain = true;
+                    }
+                }
                 if parsed.device_id.starts_with("ravedesktop-") && parsed.device_id.len() >= 20 {
+                    if migrated_plain {
+                        let _ = save_store(path, &parsed);
+                    }
                     return parsed;
                 }
                 parsed.device_id = format!("ravedesktop-{}", generate_uuid_v4());
@@ -351,7 +486,11 @@ fn save_store(path: Option<&Path>, data: &StoredAuthFile) -> Result<(), String> 
     if let Some(parent) = p.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let json = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
+    let mut to_save = data.clone();
+    if let Some(sess) = to_save.session.as_mut() {
+        sess.parse_session_token = dpapi::protect(&sess.parse_session_token);
+    }
+    let json = serde_json::to_string_pretty(&to_save).map_err(|e| e.to_string())?;
     let tmp = p.with_extension(format!("json.tmp.{}", std::process::id()));
     fs::write(&tmp, json).map_err(|e| e.to_string())?;
     if let Err(e) = fs::rename(&tmp, p) {
@@ -1376,12 +1515,25 @@ impl AuthController {
                     };
                 }
                 Err(AuthFailure::Message(msg)) => {
-                    *st = AuthSnapshot {
-                        seq: next_seq,
-                        status: AuthStatus::Error(msg.clone()),
-                        session: Some(saved),
-                        notice: format!("Не удалось подтвердить сессию: {msg}"),
-                    };
+                    let expired = msg.contains("401")
+                        || msg.contains("403")
+                        || msg.to_ascii_lowercase().contains("invalid session token");
+                    if expired {
+                        let _ = client.persist_session(None);
+                        *st = AuthSnapshot {
+                            seq: next_seq,
+                            status: AuthStatus::SignedOut,
+                            session: None,
+                            notice: "Сессия истекла — войдите снова.".into(),
+                        };
+                    } else {
+                        *st = AuthSnapshot {
+                            seq: next_seq,
+                            status: AuthStatus::Error(msg.clone()),
+                            session: Some(saved),
+                            notice: format!("Не удалось подтвердить сессию: {msg}"),
+                        };
+                    }
                 }
             }
         });
@@ -1777,5 +1929,16 @@ mod tests {
             }
             other => panic!("Expected Challenge, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn dpapi_roundtrip_and_plaintext_compat() {
+        let plain = "r:test-session-token-12345";
+        assert_eq!(dpapi::unprotect(plain), plain);
+        let enc = dpapi::protect(plain);
+        #[cfg(windows)]
+        assert!(enc.starts_with("dpapi:"));
+        assert_eq!(dpapi::unprotect(&enc), plain);
+        assert_eq!(dpapi::protect(&enc), enc);
     }
 }

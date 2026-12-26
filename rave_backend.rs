@@ -56,6 +56,7 @@ fn push_rtc_event(st: &mut SharedState, version: &AtomicU64, event: Value) {
 enum BackendCmd {
     SetPlayback { pos: u64, play: bool },
     SendChat { text: String, reply_id: Option<String> },
+    SendChatMedia { text: String, media_url: String, reply_id: Option<String> },
     Typing(bool),
     RtcRequest { req_id: u64, method: String, data: Value },
     Stop,
@@ -503,6 +504,47 @@ impl RaveRoomBackend {
             .tx
             .send(BackendCmd::SendChat {
                 text: trimmed,
+                reply_id: clean_reply,
+            })
+            .is_err()
+        {
+            let mut st = self.shared.lock().unwrap();
+            st.view.pending_chat = st.view.pending_chat.saturating_sub(1);
+            self.version.fetch_add(1, Ordering::Release);
+            return Err(ChatSendError::SessionEnded);
+        }
+        Ok(())
+    }
+
+    pub fn send_chat_with_media(
+        &self,
+        text: &str,
+        media_url: String,
+        reply_id: Option<&str>,
+    ) -> Result<(), ChatSendError> {
+        let trimmed = text.trim().to_owned();
+        if !media_url.starts_with("https://") {
+            return Err(ChatSendError::InvalidText);
+        }
+        {
+            let mut st = self.shared.lock().unwrap();
+            if st.view.status != RoomStatus::Connected {
+                return Err(ChatSendError::NotConnected);
+            }
+            if st.view.pending_chat >= CHAT_CAPACITY {
+                return Err(ChatSendError::Full);
+            }
+            st.view.pending_chat += 1;
+            self.version.fetch_add(1, Ordering::Release);
+        }
+        let clean_reply = reply_id
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        if self
+            .tx
+            .send(BackendCmd::SendChatMedia {
+                text: trimmed,
+                media_url,
                 reply_id: clean_reply,
             })
             .is_err()
@@ -1129,6 +1171,33 @@ fn run_worker(
                                 from_user_id: my_user_id,
                                 text,
                                 media_url: None,
+                                reply_id,
+                            };
+                            let _ = apply_chat_event(&mut st, &version, &ev, Instant::now());
+                        } else {
+                            st.view.unconfirmed_chat = st.view.unconfirmed_chat.saturating_add(1);
+                            version.fetch_add(1, Ordering::Release);
+                        }
+                    }
+                    BackendCmd::SendChatMedia { text, media_url, reply_id } => {
+                        let msg_id = generate_uuid_v4();
+                        let mut payload = json!({
+                            "id": msg_id,
+                            "chat": text,
+                            "media": [{ "url": media_url }],
+                        });
+                        if let Some(rid) = &reply_id {
+                            payload["reply"] = json!(rid);
+                        }
+                        let send_res = ws.send_protoo_notify("chatMessage", payload);
+                        let mut st = shared.lock().unwrap();
+                        st.view.pending_chat = st.view.pending_chat.saturating_sub(1);
+                        if send_res.is_ok() {
+                            let ev = ChatMessageEvent {
+                                id: msg_id,
+                                from_user_id: my_user_id,
+                                text,
+                                media_url: Some(media_url),
                                 reply_id,
                             };
                             let _ = apply_chat_event(&mut st, &version, &ev, Instant::now());

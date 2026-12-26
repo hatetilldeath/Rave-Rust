@@ -32,6 +32,39 @@ extern "C" int win_machine_guid(wchar_t* out, int cap) {
     return chars;
 }
 
+static HINTERNET g_winhttp_session = nullptr;
+static SRWLOCK g_winhttp_lock = SRWLOCK_INIT;
+static const unsigned long long MAX_HTTP_BODY_BYTES = 16ULL * 1024ULL * 1024ULL;
+
+static HINTERNET get_pooled_session() {
+    AcquireSRWLockExclusive(&g_winhttp_lock);
+    if (!g_winhttp_session) {
+        g_winhttp_session = WinHttpOpen(
+            L"Rave-Desktop/1.19.1",
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            WINHTTP_NO_PROXY_NAME,
+            WINHTTP_NO_PROXY_BYPASS,
+            0
+        );
+        if (!g_winhttp_session) {
+            g_winhttp_session = WinHttpOpen(
+                L"Rave-Desktop/1.19.1",
+                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                WINHTTP_NO_PROXY_NAME,
+                WINHTTP_NO_PROXY_BYPASS,
+                0
+            );
+        }
+        if (g_winhttp_session) {
+            DWORD decomp = WINHTTP_DECOMPRESSION_FLAG_ALL;
+            WinHttpSetOption(g_winhttp_session, WINHTTP_OPTION_DECOMPRESSION, &decomp, sizeof(decomp));
+        }
+    }
+    HINTERNET s = g_winhttp_session;
+    ReleaseSRWLockExclusive(&g_winhttp_lock);
+    return s;
+}
+
 extern "C" int win_http_request(
     const wchar_t* method,
     const wchar_t* url,
@@ -72,35 +105,14 @@ extern "C" int win_http_request(
         return fail(L"WinHttpCrackUrl failed", GetLastError());
     }
 
-    HINTERNET hSession = WinHttpOpen(
-        L"Rave-Desktop/1.19.1",
-        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_NO_PROXY_NAME,
-        WINHTTP_NO_PROXY_BYPASS,
-        0
-    );
-    if (!hSession) {
-        hSession = WinHttpOpen(
-            L"Rave-Desktop/1.19.1",
-            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-            WINHTTP_NO_PROXY_NAME,
-            WINHTTP_NO_PROXY_BYPASS,
-            0
-        );
-    }
+    HINTERNET hSession = get_pooled_session();
     if (!hSession) return fail(L"WinHttpOpen failed", GetLastError());
 
     int t = timeout_ms > 0 ? timeout_ms : 15000;
-    WinHttpSetTimeouts(hSession, t, t, t, t);
-
-    DWORD decomp = WINHTTP_DECOMPRESSION_FLAG_ALL;
-    WinHttpSetOption(hSession, WINHTTP_OPTION_DECOMPRESSION, &decomp, sizeof(decomp));
 
     HINTERNET hConnect = WinHttpConnect(hSession, host, uc.nPort, 0);
     if (!hConnect) {
-        DWORD e = GetLastError();
-        WinHttpCloseHandle(hSession);
-        return fail(L"WinHttpConnect failed", e);
+        return fail(L"WinHttpConnect failed", GetLastError());
     }
 
     DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
@@ -117,9 +129,9 @@ extern "C" int win_http_request(
     if (!hReq) {
         DWORD e = GetLastError();
         WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
         return fail(L"WinHttpOpenRequest failed", e);
     }
+    WinHttpSetTimeouts(hReq, t, t, t, t);
 
     if (headers && *headers) {
         WinHttpAddRequestHeaders(hReq, headers, (DWORD)-1L, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
@@ -138,7 +150,6 @@ extern "C" int win_http_request(
         DWORD e = GetLastError();
         WinHttpCloseHandle(hReq);
         WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
         return fail(L"WinHttpSendRequest failed", e);
     }
 
@@ -146,7 +157,6 @@ extern "C" int win_http_request(
         DWORD e = GetLastError();
         WinHttpCloseHandle(hReq);
         WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
         return fail(L"WinHttpReceiveResponse failed", e);
     }
 
@@ -175,6 +185,7 @@ extern "C" int win_http_request(
 
     unsigned char buf[16384];
     DWORD avail = 0;
+    unsigned long long total_read = 0;
     while (WinHttpQueryDataAvailable(hReq, &avail)) {
         if (avail == 0) break;
         DWORD to_read = avail > sizeof(buf) ? (DWORD)sizeof(buf) : avail;
@@ -183,15 +194,19 @@ extern "C" int win_http_request(
             DWORD e = GetLastError();
             WinHttpCloseHandle(hReq);
             WinHttpCloseHandle(hConnect);
-            WinHttpCloseHandle(hSession);
             return fail(L"WinHttpReadData failed", e);
         }
         if (read_now == 0) break;
+        total_read += read_now;
+        if (total_read > MAX_HTTP_BODY_BYTES) {
+            WinHttpCloseHandle(hReq);
+            WinHttpCloseHandle(hConnect);
+            return fail(L"HTTP response exceeded size limit", ERROR_NOT_ENOUGH_MEMORY);
+        }
         if (on_data) on_data(ctx, buf, read_now);
     }
 
     WinHttpCloseHandle(hReq);
     WinHttpCloseHandle(hConnect);
-    WinHttpCloseHandle(hSession);
     return 0;
 }
