@@ -1061,6 +1061,7 @@ section.collapsed .lobby-grid { display: none; }
 .chat-list { display: flex; flex-direction: column; }
 
 .chat-msg {
+  position: relative;
   display: flex; gap: 8px; align-items: flex-start;
   padding: 8px 10px 2px;
   border-radius: 6px;
@@ -1068,6 +1069,46 @@ section.collapsed .lobby-grid { display: none; }
   transition: background 0.14s ease;
 }
 .chat-msg:hover { background: hsla(0, 0%, 100%, 0.06); }
+.chat-msg-actions {
+  position: absolute; top: 4px; right: 8px;
+  display: flex; gap: 2px; opacity: 0; pointer-events: none;
+  padding: 2px; border-radius: 8px;
+  background: rgba(16, 15, 24, 0.88);
+  border: 1px solid hsla(0, 0%, 100%, 0.12);
+  transition: opacity 0.12s ease;
+}
+.chat-msg.own .chat-msg-actions { right: auto; left: 8px; }
+.chat-msg:hover .chat-msg-actions { opacity: 1; pointer-events: auto; }
+.chat-act-btn {
+  width: 24px; height: 24px; border: none; border-radius: 6px;
+  background: transparent; color: hsla(0, 0%, 100%, 0.82);
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; transition: background 0.12s ease, color 0.12s ease;
+}
+.chat-act-btn:hover { background: hsla(0, 0%, 100%, 0.14); color: #fff; }
+.chat-act-btn svg { width: 13px; height: 13px; }
+.chat-reply-bar {
+  pointer-events: auto;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 6px; padding: 6px 10px;
+  border-radius: 12px;
+  background: rgba(16, 15, 24, 0.88);
+  border: 1px solid hsla(0, 0%, 100%, 0.14);
+  backdrop-filter: blur(18px);
+}
+.chat-reply-bar-meta { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.chat-reply-bar-author { font-size: 11px; font-weight: 700; color: var(--amber); }
+.chat-reply-bar-text {
+  font-size: 12px; color: hsla(0, 0%, 100%, 0.82);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.chat-reply-cancel {
+  width: 22px; height: 22px; border: none; border-radius: 50%;
+  background: hsla(0, 0%, 100%, 0.1); color: #fff; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.chat-reply-cancel:hover { background: hsla(0, 0%, 100%, 0.22); }
+.chat-reply-cancel svg { width: 12px; height: 12px; }
 .chat-msg.group-cont { padding-top: 2px; }
 .chat-msg.own { flex-direction: row-reverse; text-align: right; }
 .chat-msg.own .crown { right: auto; left: -12%; transform: scaleX(-1) rotate(10deg); }

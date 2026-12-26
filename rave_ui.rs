@@ -1207,8 +1207,14 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
             if text.is_empty() {
                 return;
             }
+            let reply_id = msg
+                .get("replyId")
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
             if let Some(room) = &st.room {
-                if let Err(e) = room.try_send_chat(text) {
+                if let Err(e) = room.try_send_chat_reply(text, reply_id) {
                     toast(st, &format!("Чат: {e}"), "err");
                 }
             }
@@ -1615,6 +1621,7 @@ fn sync_room(st: &mut ShellState, force: bool) {
                         "name": c.name,
                         "avatar": avatar,
                         "text": c.text,
+                        "extId": cm.and_then(|x| x.ext_id.as_deref()),
                         "mediaUrl": cm.and_then(|x| x.media_url.as_deref()),
                         "replyText": cm.and_then(|x| x.reply_text.as_deref()),
                     })

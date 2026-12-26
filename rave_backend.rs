@@ -30,13 +30,14 @@ const MAX_BACKOFF_SECS: u64 = 25;
 
 enum BackendCmd {
     SetPlayback { pos: u64, play: bool },
-    SendChat { text: String },
+    SendChat { text: String, reply_id: Option<String> },
     Typing(bool),
     Stop,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct ChatLineMeta {
+    pub ext_id: Option<String>,
     pub media_url: Option<String>,
     pub reply_text: Option<String>,
 }
@@ -281,10 +282,12 @@ fn apply_chat_event(
         .reply_id
         .as_deref()
         .and_then(|rid| st.chat_ext_to_text.get(rid).cloned());
-    if ev.media_url.is_some() || reply_text.is_some() {
+    let ext_id = (!ev.id.is_empty()).then(|| ev.id.clone());
+    if ext_id.is_some() || ev.media_url.is_some() || reply_text.is_some() {
         st.chat_meta.insert(
             id,
             ChatLineMeta {
+                ext_id,
                 media_url: ev.media_url.clone(),
                 reply_text,
             },
@@ -417,6 +420,48 @@ impl RaveRoomBackend {
             let _ = self.tx.send(BackendCmd::Typing(active));
         }
     }
+
+    pub fn try_send_chat_reply(
+        &self,
+        text: String,
+        reply_id: Option<String>,
+    ) -> Result<(), ChatSendError> {
+        if !self.is_connected() {
+            return Err(ChatSendError::NotConnected);
+        }
+        let trimmed = text.trim().to_owned();
+        if !text_ok(&trimmed, 180) {
+            return Err(ChatSendError::InvalidText);
+        }
+        {
+            let mut st = self.shared.lock().unwrap();
+            if !st.view.chat_accepting {
+                return Err(ChatSendError::NotConnected);
+            }
+            if st.view.pending_chat >= CHAT_CAPACITY {
+                return Err(ChatSendError::Full);
+            }
+            st.view.pending_chat += 1;
+            self.version.fetch_add(1, Ordering::Release);
+        }
+        let clean_reply = reply_id
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        if self
+            .tx
+            .send(BackendCmd::SendChat {
+                text: trimmed,
+                reply_id: clean_reply,
+            })
+            .is_err()
+        {
+            let mut st = self.shared.lock().unwrap();
+            st.view.pending_chat = st.view.pending_chat.saturating_sub(1);
+            self.version.fetch_add(1, Ordering::Release);
+            return Err(ChatSendError::SessionEnded);
+        }
+        Ok(())
+    }
 }
 
 impl RoomBackend for RaveRoomBackend {
@@ -442,31 +487,7 @@ impl RoomBackend for RaveRoomBackend {
     }
 
     fn try_send_chat(&self, text: String) -> Result<(), ChatSendError> {
-        if !self.is_connected() {
-            return Err(ChatSendError::NotConnected);
-        }
-        let trimmed = text.trim().to_owned();
-        if !text_ok(&trimmed, 180) {
-            return Err(ChatSendError::InvalidText);
-        }
-        {
-            let mut st = self.shared.lock().unwrap();
-            if !st.view.chat_accepting {
-                return Err(ChatSendError::NotConnected);
-            }
-            if st.view.pending_chat >= CHAT_CAPACITY {
-                return Err(ChatSendError::Full);
-            }
-            st.view.pending_chat += 1;
-            self.version.fetch_add(1, Ordering::Release);
-        }
-        if self.tx.send(BackendCmd::SendChat { text: trimmed }).is_err() {
-            let mut st = self.shared.lock().unwrap();
-            st.view.pending_chat = st.view.pending_chat.saturating_sub(1);
-            self.version.fetch_add(1, Ordering::Release);
-            return Err(ChatSendError::SessionEnded);
-        }
-        Ok(())
+        self.try_send_chat_reply(text, None)
     }
 }
 
@@ -955,12 +976,13 @@ fn run_worker(
                             }
                         });
                     }
-                    BackendCmd::SendChat { text } => {
+                    BackendCmd::SendChat { text, reply_id } => {
                         let msg_id = generate_uuid_v4();
-                        let send_res = ws.send_protoo_notify(
-                            "chatMessage",
-                            json!({ "id": msg_id, "chat": text }),
-                        );
+                        let mut payload = json!({ "id": msg_id, "chat": text });
+                        if let Some(rid) = &reply_id {
+                            payload["reply"] = json!(rid);
+                        }
+                        let send_res = ws.send_protoo_notify("chatMessage", payload);
                         let mut st = shared.lock().unwrap();
                         st.view.pending_chat = st.view.pending_chat.saturating_sub(1);
                         if send_res.is_ok() {
@@ -969,7 +991,7 @@ fn run_worker(
                                 from_user_id: my_user_id,
                                 text,
                                 media_url: None,
-                                reply_id: None,
+                                reply_id,
                             };
                             let _ = apply_chat_event(&mut st, &version, &ev, Instant::now());
                         } else {

@@ -51,6 +51,7 @@
     lastYtPosMs: 0,
     lastTypingSent: 0,
     typingStopTimer: null,
+    replyTarget: null,
     serverSearchActive: false,
     lastRoomClockAt: 0,
     renderedChatIds: new Set(),
@@ -90,6 +91,8 @@
   const ICO_MAIL = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="15" height="11" rx="2"/><path d="M3 5.5l7 5 7-5"/></svg>';
   const ICO_CLOSE = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>';
   const ICO_CROWN_SM = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 14.5l1.2-8 4 3.5L10 5l1.8 5 4-3.5 1.2 8H3z"/></svg>';
+  const ICO_REPLY = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6L4 10l4 4"/><path d="M4.5 10H12a4 4 0 0 1 4 4v1"/></svg>';
+  const ICO_COPY = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7.5" y="7.5" width="9" height="9" rx="1.8"/><path d="M4.5 12.5H4a1.5 1.5 0 0 1-1.5-1.5V4A1.5 1.5 0 0 1 4 2.5h7A1.5 1.5 0 0 1 12.5 4v.5"/></svg>';
   const ICON_PLAY = '<path d="M6.5 4.5l10 5.5-10 5.5z" fill="currentColor"/>';
   const ICON_PAUSE = '<rect x="5.5" y="4.5" width="3.5" height="11" rx="1" fill="currentColor"/><rect x="11" y="4.5" width="3.5" height="11" rx="1" fill="currentColor"/>';
   const PLAY_SVG_SM = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.5l8 4.5-8 4.5z" fill="currentColor"/></svg>';
@@ -628,6 +631,31 @@
     tooltip.classList.add('hidden');
   }
 
+  function setReplyTarget(target) {
+    state.replyTarget = target;
+    const bar = $('chat-reply-bar');
+    if (!target) {
+      bar.classList.add('hidden');
+      return;
+    }
+    $('chat-reply-bar-author').textContent = `Ответ: ${target.name}`;
+    $('chat-reply-bar-text').textContent = target.text;
+    bar.classList.remove('hidden');
+    $('chat-input').focus();
+  }
+
+  function loadRoomDraft(meshId) {
+    if (!meshId) return '';
+    try { return localStorage.getItem(`rave_draft_${meshId}`) || ''; } catch { return ''; }
+  }
+  function saveRoomDraft(meshId, text) {
+    if (!meshId) return;
+    try {
+      if (text) localStorage.setItem(`rave_draft_${meshId}`, text);
+      else localStorage.removeItem(`rave_draft_${meshId}`);
+    } catch {}
+  }
+
   function renderTyping(names) {
     const el = $('room-typing');
     const arr = Array.isArray(names) ? names.filter(Boolean) : [];
@@ -907,6 +935,7 @@
       state.unseenCount = 0;
       renderTyping([]);
       $('emoji-popover').classList.add('hidden');
+      setReplyTarget(null);
       $('room-invite-panel').classList.add('hidden');
       $('btn-room-invite').setAttribute('aria-expanded', 'false');
       $('create-room-popover').classList.add('hidden');
@@ -936,6 +965,8 @@
     const videoKey = `${r.meshId}|${safeVideoUrl || ''}`;
     if (videoKey !== state.lastVideoKey) {
       state.lastVideoKey = videoKey;
+      setReplyTarget(null);
+      $('chat-input').value = loadRoomDraft(r.meshId);
       const stage = $('video-stage');
       const overlay = $('video-overlay');
       if (ytId) {
@@ -1031,7 +1062,13 @@
           ? `<img class="chat-media-img" src="${esc(safeMedia)}" alt="" loading="lazy" decoding="async" />`
           : '';
         const textHtml = c.text ? `<div class="chat-msg-text">${linkifyEscaped(c.text)}</div>` : '';
+        const canReply = !!c.extId && !!c.text;
+        const actionsHtml = `<div class="chat-msg-actions">
+          ${canReply ? `<button type="button" class="chat-act-btn" data-reply-ext="${esc(c.extId)}" data-reply-name="${esc(c.name)}" data-reply-text="${esc(c.text)}" title="Ответить" aria-label="Ответить">${ICO_REPLY}</button>` : ''}
+          ${c.text ? `<button type="button" class="chat-act-btn" data-copy-text="${esc(c.text)}" title="Копировать" aria-label="Копировать">${ICO_COPY}</button>` : ''}
+        </div>`;
         div.innerHTML = `
+          ${actionsHtml}
           <div class="chat-avatar-lane">${grouped ? '' : avatarHtml(c.name, c.avatar, 'avatar-md', leaderIds.has(c.from))}</div>
           <div class="chat-msg-body">
             <div class="chat-msg-head">
@@ -1410,6 +1447,10 @@
     if (e.key === 'Escape') {
       if (!$('media-lightbox').classList.contains('hidden')) {
         closeLightbox();
+        return;
+      }
+      if (state.replyTarget) {
+        setReplyTarget(null);
         return;
       }
       if (document.body.classList.contains('room-fullscreen')) {
@@ -1971,9 +2012,33 @@
     if (!state.room?.chatAccepting) return;
     send({ cmd: 'typing', active });
   };
+  $('btn-reply-cancel').addEventListener('click', () => setReplyTarget(null));
+  $('room-chat-list').addEventListener('click', async (e) => {
+    const rBtn = e.target.closest('[data-reply-ext]');
+    if (rBtn) {
+      setReplyTarget({
+        extId: rBtn.dataset.replyExt,
+        name: rBtn.dataset.replyName,
+        text: rBtn.dataset.replyText,
+      });
+      return;
+    }
+    const cBtn = e.target.closest('[data-copy-text]');
+    if (cBtn) {
+      const txt = cBtn.dataset.copyText || '';
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast('Сообщение скопировано', 'ok');
+      } catch {
+        send({ cmd: 'copy_text', text: txt });
+      }
+    }
+  });
+
   $('chat-input').addEventListener('input', () => {
     updateChatSendBtn();
     const hasText = $('chat-input').value.trim().length > 0;
+    if (state.room?.meshId) saveRoomDraft(state.room.meshId, $('chat-input').value);
     clearTimeout(state.typingStopTimer);
     if (hasText) {
       const now = Date.now();
@@ -1997,7 +2062,10 @@
     clearTimeout(state.typingStopTimer);
     state.lastTypingSent = 0;
     emojiPop.classList.add('hidden');
-    send({ cmd: 'send_chat', text });
+    const replyId = state.replyTarget?.extId || null;
+    setReplyTarget(null);
+    if (state.room?.meshId) saveRoomDraft(state.room.meshId, '');
+    send({ cmd: 'send_chat', text, ...(replyId ? { replyId } : {}) });
     $('chat-input').value = '';
     updateChatSendBtn();
   });
