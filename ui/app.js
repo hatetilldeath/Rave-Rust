@@ -1870,7 +1870,31 @@
     btn.textContent = 'Отправлено';
     send({ cmd: 'request_friend', userId: uid });
   });
-  // Profile inline edit inside dedicated Settings view
+  // Profile inline edit + avatar upload inside dedicated Settings view
+  $('btn-change-avatar').addEventListener('click', () => $('avatar-file-input').click());
+  $('avatar-file-input').addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      showToast('Файл больше 5 МБ', 'err');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = String(reader.result || '');
+      const idx = res.indexOf(',');
+      if (idx < 0) return;
+      showToast('Загрузка аватара…', 'info');
+      send({
+        cmd: 'upload_avatar',
+        mime: file.type || 'image/jpeg',
+        data: res.slice(idx + 1),
+        aspectRatio: '1',
+      });
+    };
+    reader.readAsDataURL(file);
+  });
   $('set-profile-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const name = $('set-edit-name').value.trim();

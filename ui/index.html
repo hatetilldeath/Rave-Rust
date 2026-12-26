@@ -299,11 +299,13 @@
           <div class="settings-card-title">Аккаунт</div>
           <div class="settings-account-row">
             <div id="set-avatar" class="avatar avatar-lg"><span class="avatar-fallback">R</span></div>
-            <div class="pop-meta">
+            <div class="pop-meta" style="flex:1">
               <div id="set-name" class="pop-name">—</div>
               <div id="set-handle" class="pop-sub">—</div>
               <div id="set-id" class="pop-sub"></div>
             </div>
+            <input id="avatar-file-input" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" />
+            <button id="btn-change-avatar" type="button" class="pill-btn">Сменить аватар</button>
           </div>
           <form id="set-profile-form" class="settings-profile-form">
             <label class="settings-field">
@@ -399,7 +401,7 @@
           </label>
         </section>
 
-        <div class="settings-footer">Rave-Rust v0.32.0 · нативный протокол Rave 1.19.1</div>
+        <div class="settings-footer">Rave-Rust v0.33.0 · нативный протокол Rave 1.19.1</div>
       </div>
     </main>
 

@@ -1313,6 +1313,79 @@ impl RaveApi {
         Ok(json.get("data").cloned().unwrap_or(json))
     }
 
+    pub fn upload_avatar(
+        &self,
+        session: &RaveSession,
+        mime: &str,
+        bytes: &[u8],
+        aspect_ratio: &str,
+    ) -> Result<String, String> {
+        if bytes.is_empty() || bytes.len() > 5 * 1024 * 1024 {
+            return Err("Размер изображения должен быть до 5 МБ.".into());
+        }
+        let clean_mime = match mime.trim().to_ascii_lowercase().as_str() {
+            "image/jpeg" | "image/jpg" => "image/jpeg",
+            "image/png" => "image/png",
+            "image/webp" => "image/webp",
+            _ => return Err("Поддерживаются только JPG, PNG и WebP.".into()),
+        };
+        let req_body = serde_json::json!({ "mime": clean_mime });
+        let up_resp = self
+            .auth
+            .gatekeeper_request(
+                "POST",
+                "users/self/avatar/upload",
+                Some(session.bearer_token()),
+                Some(&req_body),
+                12_000,
+            )
+            .map_err(ApiError::into_message)?;
+        let up_json: Value = serde_json::from_slice(&up_resp.body)
+            .map_err(|e| format!("avatar/upload JSON error: {e}"))?;
+        let upload_url = up_json
+            .pointer("/data/uploadUrl")
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| s.starts_with("https://"))
+            .ok_or_else(|| "Сервер не вернул uploadUrl для аватара.".to_string())?
+            .to_owned();
+
+        let put_status = self
+            .auth
+            .http_put_bytes(&upload_url, clean_mime, bytes, 20_000)?;
+        if !(200..300).contains(&put_status) {
+            return Err(format!("Ошибка загрузки изображения (HTTP {put_status})."));
+        }
+
+        use sha2::{Digest, Sha256};
+        let hash_hex = hex::encode(Sha256::digest(bytes));
+        let clean_url = upload_url.split('?').next().unwrap_or(&upload_url).to_owned();
+        let disp_body = serde_json::json!({
+            "displayAvatar": clean_url,
+            "aspectRatio": aspect_ratio,
+            "contentHash": hash_hex,
+        });
+        let disp_resp = self
+            .auth
+            .gatekeeper_request(
+                "PUT",
+                "users/self/display",
+                Some(session.bearer_token()),
+                Some(&disp_body),
+                12_000,
+            )
+            .map_err(ApiError::into_message)?;
+        let final_url = serde_json::from_slice::<Value>(&disp_resp.body)
+            .ok()
+            .and_then(|j| {
+                j.pointer("/data/avatar")
+                    .and_then(|x| x.as_str())
+                    .map(ToOwned::to_owned)
+            })
+            .unwrap_or(clean_url);
+        Ok(final_url)
+    }
+
     // ---- #2: Like/Skip, Queue & Switch Video ----
 
     pub fn send_like_skip(

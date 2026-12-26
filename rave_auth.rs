@@ -484,6 +484,23 @@ impl RaveAuthClient {
         serde_json::from_slice(&resp.body).ok()
     }
 
+    pub(crate) fn http_put_bytes(
+        &self,
+        url: &str,
+        content_type: &str,
+        bytes: &[u8],
+        timeout_ms: i32,
+    ) -> Result<u16, String> {
+        let resp = self.http.request(
+            "PUT",
+            url,
+            &[("Content-Type", content_type)],
+            bytes,
+            timeout_ms,
+        )?;
+        Ok(resp.status)
+    }
+
     pub(crate) fn clear_dm_jwt_cache(&self) {
         *self.dm_jwt_cache.lock().unwrap() = None;
     }
@@ -1072,6 +1089,21 @@ impl RaveAuthClient {
         }
         self.persist_session(None)
     }
+
+    pub(crate) fn persist_avatar_update(
+        &self,
+        avatar_url: &str,
+    ) -> Result<Option<RaveSession>, String> {
+        let mut s = self.saved_session();
+        if let Some(sess) = s.as_mut() {
+            let clean = avatar_url.trim();
+            if !clean.is_empty() {
+                sess.avatar = Some(clean.to_owned());
+            }
+            self.persist_session(Some(sess.clone()))?;
+        }
+        Ok(s)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1192,6 +1224,16 @@ impl AuthController {
 
     pub fn seq(&self) -> u64 {
         self.seq.load(Ordering::Relaxed)
+    }
+
+    pub fn apply_avatar_update(&self, avatar_url: &str) {
+        if let Ok(Some(updated)) = self.client.persist_avatar_update(avatar_url) {
+            self.set_state(
+                AuthStatus::SignedIn(updated.clone()),
+                Some(updated),
+                "Аватар обновлён.",
+            );
+        }
     }
 
     pub fn apply_profile_update(&self, name: Option<&str>, handle: Option<&str>) {

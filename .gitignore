@@ -3,6 +3,7 @@
 /run-*/
 /test-pattern.mp4
 /Rave-Rust.exe
+/Rave-Rust-Setup.exe
 /*.obj
 /*.lib
 /*.pdb

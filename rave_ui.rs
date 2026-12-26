@@ -932,6 +932,30 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                 let _ = tx.send(out);
             });
         }
+        "upload_avatar" => {
+            let Some(session) = st.auth.snapshot().session else {
+                toast(st, "Сначала войдите в аккаунт Rave.", "err");
+                return;
+            };
+            let mime = msg.get("mime").and_then(|x| x.as_str()).unwrap_or("").to_owned();
+            let b64 = msg.get("data").and_then(|x| x.as_str()).unwrap_or("");
+            let aspect = msg.get("aspectRatio").and_then(|x| x.as_str()).unwrap_or("1").to_owned();
+            use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+            let Ok(bytes) = B64.decode(b64) else {
+                toast(st, "Некорректные данные изображения.", "err");
+                return;
+            };
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                let payload = match RaveApi::new(auth_client).upload_avatar(&session, &mime, &bytes, &aspect) {
+                    Ok(url) => json!({ "type": "avatarUpdated", "ok": true, "url": url }),
+                    Err(e) => json!({ "type": "avatarUpdated", "ok": false, "error": e }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
         "get_profile" => {
             let Some(session) = st.auth.snapshot().session else { return };
             let uid = msg.get("userId").and_then(|x| x.as_u64()).unwrap_or(0);
@@ -1575,6 +1599,19 @@ fn sync_dm_events(st: &mut ShellState) {
         Err(TryRecvError::Disconnected) => false,
     });
     for payload in ready {
+        if payload.get("type").and_then(|x| x.as_str()) == Some("avatarUpdated") {
+            if payload.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+                if let Some(url) = payload.get("url").and_then(|x| x.as_str()) {
+                    st.auth.apply_avatar_update(url);
+                    sync_auth(st, true);
+                }
+                toast(st, "Аватар обновлён", "ok");
+            } else {
+                let e = payload.get("error").and_then(|x| x.as_str()).unwrap_or("Не удалось обновить аватар");
+                toast(st, e, "err");
+            }
+            continue;
+        }
         if payload.get("type").and_then(|x| x.as_str()) == Some("profileUpdated") {
             if payload.get("ok").and_then(|x| x.as_bool()) == Some(true) {
                 let name = payload.get("name").and_then(|x| x.as_str());

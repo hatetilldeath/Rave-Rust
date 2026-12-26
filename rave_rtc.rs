@@ -31,6 +31,11 @@ impl RtcMediaKind {
 }
 
 #[allow(dead_code)]
+pub fn router_rtp_capabilities_request() -> (&'static str, Value) {
+    ("getRouterRtpCapabilities", json!({}))
+}
+
+#[allow(dead_code)]
 pub fn create_transport_request(
     producing: bool,
     consuming: bool,
@@ -98,6 +103,9 @@ mod tests {
 
     #[test]
     fn builds_mercury_transport_and_produce_requests() {
+        let (rm, rd) = router_rtp_capabilities_request();
+        assert_eq!(rm, "getRouterRtpCapabilities");
+        assert_eq!(rd, json!({}));
         let sctp = json!({ "numStreams": { "OS": 1024, "MIS": 1024 } });
         let (method, data) = create_transport_request(true, false, &sctp);
         assert_eq!(method, "createWebRtcTransport");
