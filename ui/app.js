@@ -280,28 +280,28 @@
     if (isLive) return '<span class="card-provider live">LIVE</span>';
     const p = String(provider || '').toLowerCase();
     if (p.includes('youtube')) {
-      return '<span class="card-provider icon-only" title="YouTube"><svg viewBox="0 0 24 24"><path fill="#ff3333" d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2 31 31 0 0 0 0 12a31 31 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1A31 31 0 0 0 24 12a31 31 0 0 0-.5-5.8z"/><path fill="#fff" d="M9.6 15.6V8.4l6.3 3.6-6.3 3.6z"/></svg></span>';
+      return '<span class="card-provider icon-only" title="YouTube"><svg viewBox="0 0 24 18"><path fill="#fff" d="M23.5 2.8A3 3 0 0 0 21.4.7C19.5.2 12 .2 12 .2S4.5.2 2.6.7A3 3 0 0 0 .5 2.8 31 31 0 0 0 0 9a31 31 0 0 0 .5 6.2 3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1A31 31 0 0 0 24 9a31 31 0 0 0-.5-6.2zM9.6 12.6V5.4L15.9 9l-6.3 3.6z"/></svg></span>';
     }
     if (p.includes('netflix')) {
-      return '<span class="card-provider icon-only" title="Netflix"><svg viewBox="0 0 24 24"><path fill="#e50914" d="M5 2h4l6 14.5V2h4v20h-4L9 7.5V22H5z"/></svg></span>';
+      return '<span class="card-provider icon-only" title="Netflix"><svg viewBox="0 0 24 24"><path fill="#fff" d="M5 2h4l6 14.5V2h4v20h-4L9 7.5V22H5z"/></svg></span>';
     }
     if (p.includes('twitch')) {
-      return '<span class="card-provider icon-only" title="Twitch"><svg viewBox="0 0 24 24"><path fill="#9146ff" d="M4 2L2 6v14h5v2h3l2-2h4l6-6V2zm16 11l-3 3h-5l-2 2v-2H6V4h14z"/><path fill="#fff" d="M15 7h2v5h-2zm-4 0h2v5h-2z"/></svg></span>';
+      return '<span class="card-provider icon-only" title="Twitch"><svg viewBox="0 0 24 24"><path fill="#fff" d="M4 2L2 6v14h5v2h3l2-2h4l6-6V2zm16 11l-3 3h-5l-2 2v-2H6V4h14zM15 7h2v5h-2zm-4 0h2v5h-2z"/></svg></span>';
     }
     if (p.includes('drive')) {
-      return '<span class="card-provider icon-only" title="Google Drive"><svg viewBox="0 0 24 24"><path fill="#4285f4" d="M8 2h8l6 10h-8z"/><path fill="#34a853" d="M2 12L8 2l4 7-6 10z"/><path fill="#fbbc05" d="M6 19l4-7h12l-4 7z"/></svg></span>';
+      return '<span class="card-provider icon-only" title="Google Drive"><svg viewBox="0 0 24 24"><path fill="#fff" d="M8 2h8l6 10h-8zM2 12L8 2l4 7-6 10zm4 7l4-7h12l-4 7z"/></svg></span>';
     }
     if (p.includes('vimeo')) {
-      return '<span class="card-provider icon-only" title="Vimeo"><svg viewBox="0 0 24 24"><path fill="#1ab7ea" d="M22 7.4c-.1 2.2-1.6 5.2-4.6 9-3.1 4-5.7 6-7.8 6-1.3 0-2.4-1.2-3.3-3.6L4.5 12c-.7-2.4-1.4-3.6-2.2-3.6-.2 0-.8.4-1.8 1.1L0 8.1c1.1-1 2.2-2 3.2-2.9 1.4-1.2 2.5-1.9 3.2-2 1.7-.2 2.7 1 3.1 3.5.4 2.7.7 4.4.9 5.1.5 2.2 1 3.3 1.6 3.3.5 0 1.2-.8 2.2-2.3s1.5-2.7 1.6-3.5c.1-1.3-.4-2-1.6-2-.6 0-1.1.1-1.7.4 1.1-3.7 3.3-5.5 6.4-5.4 2.3.1 3.4 1.6 3.1 4.5z"/></svg></span>';
+      return '<span class="card-provider icon-only" title="Vimeo"><svg viewBox="0 0 24 24"><path fill="#fff" d="M22 7.4c-.1 2.2-1.6 5.2-4.6 9-3.1 4-5.7 6-7.8 6-1.3 0-2.4-1.2-3.3-3.6L4.5 12c-.7-2.4-1.4-3.6-2.2-3.6-.2 0-.8.4-1.8 1.1L0 8.1c1.1-1 2.2-2 3.2-2.9 1.4-1.2 2.5-1.9 3.2-2 1.7-.2 2.7 1 3.1 3.5.4 2.7.7 4.4.9 5.1.5 2.2 1 3.3 1.6 3.3.5 0 1.2-.8 2.2-2.3s1.5-2.7 1.6-3.5c.1-1.3-.4-2-1.6-2-.6 0-1.1.1-1.7.4 1.1-3.7 3.3-5.5 6.4-5.4 2.3.1 3.4 1.6 3.1 4.5z"/></svg></span>';
     }
     if (p === 'vk' || p.includes('vkvideo') || p.includes('vk.')) {
-      return '<span class="card-provider icon-only" title="VK Видео"><svg viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#0077ff"/><path fill="#fff" d="M12.8 16.2c-4.7 0-7.4-3.2-7.5-8.5h2.4c.1 3.9 1.8 5.5 3.1 5.9V7.7h2.2v3.3c1.3-.1 2.7-1.7 3.2-3.3h2.2c-.4 2-1.9 3.6-3 4.2 1.1.5 2.8 1.9 3.4 4.3h-2.5c-.5-1.7-1.8-3-3.5-3.2v3.2h-.2z"/></svg></span>';
+      return '<span class="card-provider vk-word" title="VK Видео"><svg viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#fff"/><path fill="#141418" d="M12.8 16.2c-4.7 0-7.4-3.2-7.5-8.5h2.4c.1 3.9 1.8 5.5 3.1 5.9V7.7h2.2v3.3c1.3-.1 2.7-1.7 3.2-3.3h2.2c-.4 2-1.9 3.6-3 4.2 1.1.5 2.8 1.9 3.4 4.3h-2.5c-.5-1.7-1.8-3-3.5-3.2v3.2h-.2z"/></svg>Видео</span>';
     }
     if (p.includes('soundcloud')) {
-      return '<span class="card-provider icon-only" title="SoundCloud"><svg viewBox="0 0 24 24"><path fill="#ff5500" d="M17.5 10.5c-.4 0-.8.1-1.1.2-.5-2.6-2.7-4.5-5.4-4.5-1.4 0-2.7.5-3.7 1.4v9.4h10.2c1.9 0 3.5-1.5 3.5-3.3s-1.6-3.2-3.5-3.2zM5.6 9.3c-.4 0-.7.3-.7.7v6.3c0 .4.3.7.7.7s.7-.3.7-.7V10c0-.4-.3-.7-.7-.7zm-2.1 1.6c-.4 0-.7.3-.7.7v4.7c0 .4.3.7.7.7s.7-.3.7-.7v-4.7c0-.4-.3-.7-.7-.7z"/></svg></span>';
+      return '<span class="card-provider icon-only" title="SoundCloud"><svg viewBox="0 0 24 24"><path fill="#fff" d="M17.5 10.5c-.4 0-.8.1-1.1.2-.5-2.6-2.7-4.5-5.4-4.5-1.4 0-2.7.5-3.7 1.4v9.4h10.2c1.9 0 3.5-1.5 3.5-3.3s-1.6-3.2-3.5-3.2zM5.6 9.3c-.4 0-.7.3-.7.7v6.3c0 .4.3.7.7.7s.7-.3.7-.7V10c0-.4-.3-.7-.7-.7zm-2.1 1.6c-.4 0-.7.3-.7.7v4.7c0 .4.3.7.7.7s.7-.3.7-.7v-4.7c0-.4-.3-.7-.7-.7z"/></svg></span>';
     }
     if (p.includes('rutube')) {
-      return '<span class="card-provider icon-only" title="Rutube"><svg viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#0d1126"/><path fill="#fff" d="M6.5 7h7.3c2.4 0 3.8 1.2 3.8 3.2 0 1.6-.9 2.7-2.4 3l2.7 3.8h-3l-2.4-3.5H9.2V17H6.5V7zm2.7 4.4h4.2c1 0 1.6-.4 1.6-1.2s-.6-1.2-1.6-1.2H9.2v2.4z"/><circle cx="18.3" cy="6.4" r="1.8" fill="#ff2e4c"/></svg></span>';
+      return '<span class="card-provider" title="Rutube">RUTUBE</span>';
     }
     if (!p) return '';
     return `<span class="card-provider">${esc(p.toUpperCase())}</span>`;
@@ -664,6 +664,9 @@
     const p = String(m.video_provider || '').toLowerCase();
     if (chip === 'youtube') return p.includes('youtube');
     if (chip === 'vk') return p === 'vk' || p.includes('vkvideo') || p.includes('vk.');
+    if (chip === 'rutube') return p.includes('rutube');
+    if (chip === 'twitch') return p.includes('twitch');
+    if (chip === 'vimeo') return p.includes('vimeo');
     if (chip === 'soundcloud') return p.includes('soundcloud');
     return true;
   }
@@ -720,7 +723,6 @@
       const letter = esc((u.name || '?').replace(/^@/, '').slice(0, 1).toUpperCase() || '?');
       return `<div class="card-avatar-slot">
         <span class="avatar avatar-card" style="background:${avatarColor(u.name)}"><span class="avatar-fallback">${letter}</span>${safeAv ? `<img src="${esc(safeAv)}" alt="" loading="lazy" decoding="async" />` : ''}</span>
-        ${u.is_leader ? CROWN_SVG : ''}
       </div>`;
     }).join('') + (extra > 0 ? `<div class="card-avatar-more">+${extra}</div>` : '');
 
@@ -1886,9 +1888,12 @@
   $('lobby-chips').addEventListener('click', (e) => {
     const chip = e.target.closest('.chip');
     if (!chip) return;
-    state.activeChip = chip.dataset.chip || 'all';
+    const clicked = chip.dataset.chip || 'all';
+    state.activeChip = (state.activeChip === clicked && clicked !== 'all') ? 'all' : clicked;
+    const shelf = $('lobby-chips');
+    if (shelf) shelf.classList.toggle('has-filter', state.activeChip !== 'all');
     document.querySelectorAll('#lobby-chips .chip').forEach((el) => {
-      const active = el === chip;
+      const active = el.dataset.chip === state.activeChip;
       el.classList.toggle('active', active);
       el.setAttribute('aria-selected', active ? 'true' : 'false');
     });

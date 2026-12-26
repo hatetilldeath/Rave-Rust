@@ -193,22 +193,42 @@
           <button id="btn-refresh" type="button" class="search-refresh" title="Обновить" aria-label="Обновить комнаты">
             <svg viewBox="0 0 20 20"><path d="M15.8 10a5.8 5.8 0 1 1-1.7-4.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M15.8 3.8v3.4h-3.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
+          <button id="btn-create-room" type="button" class="search-refresh" title="Создать комнату с YouTube" aria-label="Создать комнату с YouTube" aria-expanded="false">
+            <svg viewBox="0 0 20 20"><path d="M10 4.5v11M4.5 10h11" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+          </button>
         </form>
-        <button id="btn-create-room" type="button" class="create-room-btn" title="Создать комнату с YouTube" aria-label="Создать комнату с YouTube" aria-expanded="false">
-          <svg viewBox="0 0 20 20"><path d="M10 4.5v11M4.5 10h11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-        </button>
       </div>
 
-      <div id="lobby-chips" class="lobby-chips" role="tablist" aria-label="Фильтр комнат">
-        <button type="button" class="chip active" data-chip="all" aria-selected="true">Все</button>
-        <button type="button" class="chip" data-chip="youtube" aria-selected="false">YouTube</button>
-        <button type="button" class="chip" data-chip="vk" aria-selected="false">VK Видео</button>
-        <button type="button" class="chip" data-chip="soundcloud" aria-selected="false">SoundCloud</button>
-        <button type="button" class="chip" data-chip="live" aria-selected="false">LIVE</button>
-        <span class="chip-sep" aria-hidden="true"></span>
-        <button type="button" class="chip" data-chip="history" aria-selected="false">История</button>
-        <button type="button" class="chip" data-chip="fav" aria-selected="false">Избранное</button>
-        <div class="chip-spacer"></div>
+      <div id="lobby-chips" class="provider-shelf" role="tablist" aria-label="Источники и разделы">
+        <button type="button" class="prov-tile chip" data-chip="youtube" aria-selected="false" title="YouTube">
+          <span class="prov-word prov-yt">You<span class="prov-yt-box">Tube</span></span>
+        </button>
+        <button type="button" class="prov-tile chip" data-chip="vk" aria-selected="false" title="VK Видео">
+          <span class="prov-word prov-vk"><svg viewBox="0 0 24 24" class="prov-ico"><rect width="24" height="24" rx="6" fill="#fff"/><path fill="#141418" d="M12.8 16.2c-4.7 0-7.4-3.2-7.5-8.5h2.4c.1 3.9 1.8 5.5 3.1 5.9V7.7h2.2v3.3c1.3-.1 2.7-1.7 3.2-3.3h2.2c-.4 2-1.9 3.6-3 4.2 1.1.5 2.8 1.9 3.4 4.3h-2.5c-.5-1.7-1.8-3-3.5-3.2v3.2h-.2z"/></svg>Видео</span>
+        </button>
+        <button type="button" class="prov-tile chip" data-chip="rutube" aria-selected="false" title="Rutube">
+          <span class="prov-word prov-rt">RUTUBE<span class="prov-dot-sm"></span></span>
+        </button>
+        <button type="button" class="prov-tile chip" data-chip="soundcloud" aria-selected="false" title="SoundCloud">
+          <span class="prov-word prov-sc"><svg viewBox="0 0 24 16" class="prov-ico-wide"><path fill="#fff" d="M17.5 6.5c-.4 0-.8.1-1.1.2-.5-2.6-2.7-4.5-5.4-4.5-1.4 0-2.7.5-3.7 1.4V13h10.2c1.9 0 3.5-1.5 3.5-3.3s-1.6-3.2-3.5-3.2zM5.6 5.3c-.4 0-.7.3-.7.7v6.3c0 .4.3.7.7.7s.7-.3.7-.7V6c0-.4-.3-.7-.7-.7zm-2.1 1.6c-.4 0-.7.3-.7.7v4.7c0 .4.3.7.7.7s.7-.3.7-.7V7.6c0-.4-.3-.7-.7-.7z"/></svg>SOUNDCLOUD</span>
+        </button>
+        <button type="button" class="prov-tile chip" data-chip="twitch" aria-selected="false" title="Twitch">
+          <span class="prov-word prov-tw">twitch</span>
+        </button>
+        <button type="button" class="prov-tile chip" data-chip="vimeo" aria-selected="false" title="Vimeo">
+          <span class="prov-word prov-vm">vimeo</span>
+        </button>
+        <button type="button" class="prov-tile chip" data-chip="fav" aria-selected="false" title="Избранное">
+          <span class="prov-word prov-likes">♥ Likes</span>
+        </button>
+        <button type="button" class="prov-tile chip" data-chip="history" aria-selected="false" title="История">
+          <span class="prov-word prov-hist">History</span>
+        </button>
+        <button type="button" class="prov-tile chip" data-chip="live" aria-selected="false" title="LIVE">
+          <span class="prov-word prov-live">L<span class="prov-live-i">I</span>VE</span>
+        </button>
+      </div>
+      <div class="lobby-toolbar-mini">
         <select id="lobby-sort" class="lobby-sort" aria-label="Сортировка комнат">
           <option value="default">По умолчанию</option>
           <option value="viewers">Больше зрителей</option>
@@ -457,7 +477,7 @@
           <div class="settings-card-title">Обновления</div>
           <div class="settings-row">
             <div class="settings-row-meta">
-              <span class="settings-row-label">Rave-Rust v0.47.0</span>
+              <span class="settings-row-label">Rave-Rust v0.48.0</span>
               <span id="update-status-text" class="settings-row-sub">Проверка новых сборок на GitHub Releases</span>
             </div>
             <div class="update-actions">
@@ -468,7 +488,7 @@
         </section>
 
           <div id="rtc-audio-bin" class="hidden" aria-hidden="true"></div>
-          <div class="settings-footer">Rave-Rust v0.47.0 · нативный протокол Rave 1.19.1</div>
+          <div class="settings-footer">Rave-Rust v0.48.0 · нативный протокол Rave 1.19.1</div>
         </div>
       </div>
     </main>

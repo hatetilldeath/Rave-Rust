@@ -71,7 +71,7 @@ body.no-acrylic .ambient.lobby-tint {
 }
 .ambient-tint {
   position: fixed; inset: 0; z-index: 1; pointer-events: none;
-  background: rgba(0, 0, 0, 0.14);
+  background: transparent;
 }
 body.no-acrylic .ambient-tint {
   background: rgba(9, 9, 9, 0.86);
@@ -414,17 +414,17 @@ body.compact-cards .room-card { aspect-ratio: 4.65; }
 .lobby-search-wrap {
   position: sticky; top: 0; z-index: 10;
   width: 100%; max-width: 1680px; margin: 0 auto;
-  padding: 2px 18px 6px;
+  padding: 2px 14px 4px;
   display: flex; align-items: center; gap: 8px;
   background: transparent;
 }
 .lobby-search {
   flex: 1; min-width: 0;
   display: flex; align-items: center; gap: 9px;
-  height: calc(var(--pill-radius) * 2);
+  height: 36px;
   padding: 0 8px 0 14px;
   border-radius: var(--pill-radius);
-  background: rgba(0, 0, 0, 0.14);
+  background: rgba(0, 0, 0, 0.22);
   border: none; box-shadow: none;
   backdrop-filter: none;
   transition: background 0.16s ease;
@@ -477,32 +477,58 @@ body.compact-cards .room-card { aspect-ratio: 4.65; }
   background: rgba(255, 0, 0, 0.28); color: #ffd4d9; font-size: 13px; text-shadow: none;
 }
 
-/* Quiet borderless Rave filter bar (keeps all filters working without white SaaS pills) */
-.lobby-chips {
-  display: flex; align-items: center; gap: 2px;
+/* Iconic Rave Desktop monochrome white provider logo shelf */
+.provider-shelf {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
   max-width: 1680px; margin: 0 auto; width: 100%;
-  padding: 0 18px 4px;
+  padding: 10px 18px 8px;
   overflow-x: auto; scrollbar-width: none;
-  opacity: 0.86;
 }
-.lobby-chips:hover { opacity: 1; }
-.lobby-chips::-webkit-scrollbar { display: none; }
-.chip {
-  height: 24px; padding: 0 9px;
-  border-radius: 8px;
-  border: none; background: transparent;
-  color: hsla(0, 0%, 100%, 0.56);
-  font-size: 12px; font-weight: 500; white-space: nowrap;
+.provider-shelf::-webkit-scrollbar { display: none; }
+.prov-tile {
+  border: none; background: transparent; color: #fff;
+  padding: 4px 8px; border-radius: 10px;
   cursor: pointer; flex-shrink: 0;
-  transition: background 0.14s ease, color 0.14s ease;
+  opacity: 0.92;
+  transition: opacity 0.16s ease, transform 0.16s ease;
 }
-.chip:hover { background: hsla(0, 0%, 100%, 0.08); color: hsla(0, 0%, 100%, 0.92); }
-.chip.active { background: hsla(0, 0%, 100%, 0.14); color: #fff; font-weight: 600; }
-.chip-sep {
-  width: 1px; height: 14px; margin: 0 5px;
-  background: hsla(0, 0%, 100%, 0.14); flex-shrink: 0;
+.prov-tile:hover { opacity: 1; transform: scale(1.06); }
+.prov-tile:active { transform: var(--click-transform); }
+.provider-shelf.has-filter .prov-tile { opacity: 0.36; }
+.provider-shelf.has-filter .prov-tile.active { opacity: 1; transform: scale(1.06); }
+.prov-word {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 19px; font-weight: 800; letter-spacing: -0.03em; line-height: 1;
+  color: #fff; filter: drop-shadow(1px 2px 2px #00000070);
+  white-space: nowrap;
 }
-.chip-spacer { flex: 1; min-width: 8px; }
+.prov-yt-box {
+  background: #fff; color: #16151c; border-radius: 6px;
+  padding: 2px 5px; margin-left: 2px; font-weight: 800; text-shadow: none;
+}
+.prov-vk { font-size: 16.5px; font-weight: 700; letter-spacing: -0.02em; }
+.prov-ico { width: 20px; height: 20px; display: block; flex-shrink: 0; }
+.prov-ico-wide { width: 28px; height: 18px; display: block; flex-shrink: 0; }
+.prov-rt { font-size: 15px; font-weight: 800; letter-spacing: 0.04em; }
+.prov-dot-sm { width: 5px; height: 5px; border-radius: 50%; background: #fff; margin-bottom: 10px; margin-left: -2px; }
+.prov-sc { flex-direction: column; gap: 1px; font-size: 11px; font-weight: 700; letter-spacing: 0.02em; }
+.prov-tw { font-size: 19px; font-weight: 900; letter-spacing: -0.04em; }
+.prov-vm { font-size: 20px; font-weight: 700; font-style: italic; letter-spacing: -0.03em; }
+.prov-likes { font-size: 17px; font-weight: 600; font-style: italic; }
+.prov-hist { font-size: 17px; font-weight: 500; letter-spacing: -0.01em; }
+.prov-live { font-size: 20px; font-weight: 900; letter-spacing: 0.02em; }
+.prov-live-i { position: relative; display: inline-block; }
+.prov-live-i::before {
+  content: ""; position: absolute; top: -3px; left: 50%; transform: translateX(-50%);
+  width: 6px; height: 6px; border-radius: 50%; background: #ff2b2b;
+}
+.lobby-toolbar-mini {
+  display: flex; justify-content: flex-end;
+  max-width: 1680px; margin: -2px auto -28px; width: 100%;
+  padding: 0 14px; position: relative; z-index: 4; pointer-events: none;
+}
+.lobby-toolbar-mini .lobby-sort { pointer-events: auto; opacity: 0.65; }
+.lobby-toolbar-mini .lobby-sort:hover { opacity: 1; }
 .lobby-sort {
   appearance: none; -webkit-appearance: none;
   height: 28px; padding: 0 26px 0 10px; border-radius: 0.7em;
@@ -532,19 +558,14 @@ body.compact-cards .room-card { aspect-ratio: 4.65; }
 }
 .lobby-section-header {
   display: flex; align-items: center; gap: 8px; width: 100%;
-  height: calc(var(--fixed-unit) * 1.8);
-  padding: 0 18px;
+  height: 40px;
+  padding: 0 14px;
   border: none; background: transparent;
-  font-size: calc(var(--fixed-unit) * 0.9);
+  font-size: 21px;
   font-weight: 400; color: #fff; text-align: left; cursor: pointer;
 }
-.lobby-section-header svg { width: 22px; height: 22px; opacity: 0.85; flex-shrink: 0; }
-.section-count {
-  background: transparent; padding: 0 2px;
-  font-size: 13px; font-weight: 400; color: hsla(0, 0%, 100%, 0.48);
-  font-variant-numeric: tabular-nums; text-shadow: none;
-}
-.section-chevron { margin-left: auto; width: 15px; height: 15px; transition: transform 0.22s ease; opacity: 0.55; }
+.lobby-section-header svg { width: 25px; height: 25px; opacity: 0.92; flex-shrink: 0; }
+.section-count, .section-chevron { display: none; }
 section.collapsed .section-chevron { transform: rotate(-90deg); }
 section.collapsed .lobby-grid { display: none; }
 .lobby-more-wrap { display: flex; justify-content: center; padding: 14px var(--meshthumb-gap) 6px; }
@@ -562,8 +583,8 @@ section.collapsed .lobby-grid { display: none; }
 .lobby-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--meshthumb-gap);
-  padding: 6px 18px 8px;
+  gap: 12px;
+  padding: 6px 14px 8px;
 }
 @media (max-width: 799px) { .lobby-grid { grid-template-columns: minmax(0, 1fr); } }
 @media (min-width: 1600px) { .lobby-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
@@ -610,7 +631,9 @@ section.collapsed .lobby-grid { display: none; }
   color: #fff; background: transparent;
   opacity: 0.88; filter: drop-shadow(0 0 3px #000);
 }
-.card-provider svg { width: 16px; height: 16px; display: block; }
+.card-provider svg { width: 18px; height: 18px; display: block; }
+.card-provider.vk-word { font-size: 11px; font-weight: 600; text-transform: none; letter-spacing: -0.01em; gap: 4px; }
+.card-provider.vk-word svg { width: 16px; height: 16px; }
 .card-provider.icon-only { padding: 0; background: transparent; }
 .card-provider.live {
   padding: 1px 6px; border-radius: 4px;
@@ -677,8 +700,8 @@ section.collapsed .lobby-grid { display: none; }
   min-width: 0;
 }
 .card-title {
-  font-size: clamp(12.5px, 14cqh, 19px);
-  font-weight: 500; line-height: 1.22; color: #fff;
+  font-size: clamp(13px, 14.5cqh, 19px);
+  font-weight: 400; line-height: 1.24; color: #fff;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
   overflow: hidden; word-break: break-word;
 }
@@ -709,14 +732,14 @@ section.collapsed .lobby-grid { display: none; }
 .card-avatar-slot .avatar { width: 100%; height: 100%; box-shadow: none; }
 .card-avatar-slot:hover .avatar { transform: scale(1.1); }
 .card-avatar-more {
-  height: 100%; aspect-ratio: 1 / 1;
-  margin: 0 2.6cqh; border-radius: 50%; flex-shrink: 0;
-  background: hsla(0, 0%, 100%, 0.16);
+  height: 100%;
+  margin: 0 4cqh; flex-shrink: 0;
+  background: transparent;
   display: flex; align-items: center; justify-content: center;
-  font-size: clamp(11px, 19cqh, 18px); font-weight: 500;
-  color: #fff; opacity: 0.65; transition: opacity 0.2s ease;
+  font-size: clamp(13px, 18cqh, 19px); font-weight: 400;
+  color: hsla(0, 0%, 100%, 0.62); transition: color 0.2s ease;
 }
-.card-avatar-more:hover { opacity: 0.9; }
+.card-avatar-more:hover { color: #fff; }
 
 /* Bottom 2%: borderless progress sliver, 88% width, zero background track */
 .card-progress-wrap {
