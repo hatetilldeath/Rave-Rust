@@ -121,7 +121,7 @@
         <div class="nav-spacer"></div>
         <button id="btn-nav-logo" type="button" class="nav-logo-center no-drag" title="На главную" aria-label="Rave — на главную">
           <svg viewBox="0 0 112 36" class="rave-wordmark" aria-hidden="true">
-            <text x="56" y="28" text-anchor="middle" fill="#ffffff" font-family="'Segoe UI Variable Display','Segoe UI',system-ui,sans-serif" font-weight="800" font-size="33" letter-spacing="-2.1">rave</text>
+            <text x="56" y="27" text-anchor="middle" fill="#ffffff" font-family="'Segoe UI Variable Display','Segoe UI',system-ui,sans-serif" font-weight="800" font-size="34" letter-spacing="-2.4">rave</text>
           </svg>
         </button>
         <div class="nav-spacer"></div>
@@ -447,7 +447,7 @@
         </section>
 
           <div id="rtc-audio-bin" class="hidden" aria-hidden="true"></div>
-  <div class="settings-footer">Rave-Rust v0.43.0 · нативный протокол Rave 1.19.1</div>
+  <div class="settings-footer">Rave-Rust v0.44.0 · нативный протокол Rave 1.19.1</div>
       </div>
     </main>
 
@@ -510,23 +510,25 @@
         <div class="chatbar-wrap">
           <div id="room-typing" class="chat-typing hidden" aria-live="polite"></div>
           <div id="room-chat-note" class="chat-note hidden" role="status"></div>
-          <div id="chat-reply-bar" class="chat-reply-bar hidden">
-            <div class="chat-reply-bar-meta">
-              <span id="chat-reply-bar-author" class="chat-reply-bar-author"></span>
-              <span id="chat-reply-bar-text" class="chat-reply-bar-text"></span>
-            </div>
-            <button id="btn-reply-cancel" type="button" class="chat-reply-cancel" title="Отменить ответ" aria-label="Отменить ответ">
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-            </button>
-          </div>
           <div id="emoji-popover" class="emoji-popover hidden" role="menu" aria-label="Эмодзи"></div>
-          <form id="chat-form" class="chatbar">
+          <div class="chatbar-shell">
+            <div id="chat-reply-bar" class="chat-reply-bar hidden">
+              <div class="chat-reply-bar-meta">
+                <span id="chat-reply-bar-author" class="chat-reply-bar-author"></span>
+                <span id="chat-reply-bar-text" class="chat-reply-bar-text"></span>
+              </div>
+              <button id="btn-reply-cancel" type="button" class="chat-reply-cancel" title="Отменить ответ" aria-label="Отменить ответ">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+              </button>
+            </div>
+            <form id="chat-form" class="chatbar">
             <button id="btn-emoji" type="button" class="chat-emoji-btn" title="Эмодзи" aria-label="Выбрать эмодзи">☺</button>
             <input id="chat-input" type="text" maxlength="180" placeholder="Сообщение…" aria-label="Сообщение в чат" autocomplete="off" />
             <button id="btn-chat-send" type="submit" class="chat-send" title="Отправить" aria-label="Отправить сообщение" disabled>
               <svg viewBox="0 0 20 20"><path d="M3 9.7l14-6-4.2 13-3.1-4.8z" fill="currentColor"/></svg>
             </button>
           </form>
+          </div>
         </div>
       </aside>
     </div>
