@@ -14,6 +14,7 @@ mod presence;
 mod rave_api;
 mod rave_auth;
 mod rave_backend;
+mod rave_rtc;
 mod rave_ui;
 mod rave_ws;
 mod room;

@@ -23,6 +23,7 @@
     dmMessages: [],
     lastDmSig: '',
     activeChip: 'all',
+    lobbySort: 'default',
     historyItems: [],
     historyLoading: false,
     historyError: null,
@@ -399,6 +400,38 @@
     $('media-lightbox-slot').innerHTML = '';
   }
 
+  function parseVimeoId(raw) {
+    const safe = safeHttpUrl(raw);
+    if (!safe) return null;
+    try {
+      const u = new URL(safe);
+      if (!u.hostname.toLowerCase().includes('vimeo.com')) return null;
+      const m = u.pathname.match(/\/(\d{6,14})/);
+      return m ? m[1] : null;
+    } catch { return null; }
+  }
+
+  function parseRutubeId(raw) {
+    const safe = safeHttpUrl(raw);
+    if (!safe) return null;
+    try {
+      const u = new URL(safe);
+      if (!u.hostname.toLowerCase().includes('rutube.ru')) return null;
+      const m = u.pathname.match(/\/(?:video|play\/embed)\/([a-zA-Z0-9_-]{10,48})/);
+      return m ? m[1] : null;
+    } catch { return null; }
+  }
+
+  function sortMeshes(items) {
+    if (state.lobbySort === 'viewers') {
+      return [...items].sort((a, b) => (b.users?.length || 0) - (a.users?.length || 0));
+    }
+    if (state.lobbySort === 'newest') {
+      return [...items].sort((a, b) => (Date.parse(b.created_at || '') || 0) - (Date.parse(a.created_at || '') || 0));
+    }
+    return items;
+  }
+
   function matchChip(m, chip) {
     if (!chip || chip === 'all') return true;
     if (chip === 'live') return !!m.is_live;
@@ -592,7 +625,7 @@
     const q = state.filter.trim().toLowerCase();
     let totalShown = 0;
     const html = SECTION_META.map((sec) => {
-      const items = (state.sections[sec.key] || []).filter((m) => matchFilter(m, q));
+      const items = sortMeshes((state.sections[sec.key] || []).filter((m) => matchFilter(m, q)));
       if (items.length === 0) return '';
       totalShown += items.length;
       const collapsed = state.collapsedSections.has(sec.key);
@@ -1021,6 +1054,17 @@
         state.lastYtPosMs = r.posMs || 0;
         stage.innerHTML = `<iframe src="https://www.youtube.com/embed/${encodeURIComponent(ytId)}?start=${startSec}&autoplay=${r.play ? 1 : 0}&rel=0&enablejsapi=1&origin=${originParam}" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>`;
         overlay.classList.add('hidden');
+      } else if (parseVimeoId(safeVideoUrl)) {
+        const vid = parseVimeoId(safeVideoUrl);
+        stage.innerHTML = `<iframe src="https://player.vimeo.com/video/${encodeURIComponent(vid)}?autoplay=${r.play ? 1 : 0}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>`;
+        overlay.classList.add('hidden');
+      } else if (parseRutubeId(safeVideoUrl)) {
+        const rid = parseRutubeId(safeVideoUrl);
+        stage.innerHTML = `<iframe src="https://rutube.ru/play/embed/${encodeURIComponent(rid)}" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
+        overlay.classList.add('hidden');
+      } else if (safeVideoUrl && safeVideoUrl.toLowerCase().includes('soundcloud.com/')) {
+        stage.innerHTML = `<iframe src="https://w.soundcloud.com/player/?url=${encodeURIComponent(safeVideoUrl)}&auto_play=${r.play ? 'true' : 'false'}&visual=true" allow="autoplay"></iframe>`;
+        overlay.classList.add('hidden');
       } else if (isDirect) {
         stage.innerHTML = `<video id="direct-video" src="${esc(safeVideoUrl)}" controls autoplay></video>`;
         overlay.classList.add('hidden');
@@ -1197,7 +1241,11 @@
           for (const m of state.sections[k]) state.meshMap.set(m.id, m);
         }
       }
-      state.publicCursor = evt.publicCursor || null;
+      if (evt.append && appendedPublic.length === 0) {
+        state.publicCursor = null;
+      } else {
+        state.publicCursor = evt.publicCursor || null;
+      }
       state.meshError = evt.error || null;
       updateFriendsBadge();
 
@@ -1405,11 +1453,20 @@
     $('btn-load-more').textContent = 'Загрузка…';
     send({ cmd: 'load_more_public', cursor: state.publicCursor, reqId: state.meshReqId });
   });
-  // Smooth infinite scroll in Lobby
+  $('lobby-sort').addEventListener('change', (e) => {
+    state.lobbySort = e.target.value || 'default';
+    renderLobby();
+  });
+  $('btn-scroll-top').addEventListener('click', () => {
+    $('stage-lobby').scrollTo({ top: 0, behavior: 'smooth' });
+  });
+
+  // Smooth infinite scroll in Lobby + Back-to-top button
   $('stage-lobby').addEventListener('scroll', () => {
     hideTooltip();
-    if (state.activeChip === 'history' || !state.publicCursor || state.loadingMore || state.loadingMeshes || state.filter.trim()) return;
     const sc = $('stage-lobby');
+    $('btn-scroll-top').classList.toggle('hidden', sc.scrollTop < 420);
+    if (state.activeChip === 'history' || !state.publicCursor || state.loadingMore || state.loadingMeshes || state.filter.trim()) return;
     if (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 260) {
       state.loadingMore = true;
       state.meshReqId += 1;

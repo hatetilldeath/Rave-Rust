@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://rave-rust.local; img-src 'self' https: data:; media-src 'self' https:; frame-src https://www.youtube.com https://www.youtube-nocookie.com; style-src 'self' 'unsafe-inline'; script-src 'self';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://rave-rust.local; img-src 'self' https: data:; media-src 'self' https:; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com https://rutube.ru https://w.soundcloud.com; style-src 'self' 'unsafe-inline'; script-src 'self';" />
   <title>Rave-Rust</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -200,6 +200,12 @@
         <button type="button" class="chip" data-chip="soundcloud" aria-selected="false">SoundCloud</button>
         <button type="button" class="chip" data-chip="live" aria-selected="false">LIVE</button>
         <button type="button" class="chip" data-chip="history" aria-selected="false">История</button>
+        <div class="chip-spacer"></div>
+        <select id="lobby-sort" class="lobby-sort" aria-label="Сортировка комнат">
+          <option value="default">По умолчанию</option>
+          <option value="viewers">Больше зрителей</option>
+          <option value="newest">Свежие</option>
+        </select>
       </div>
 
       <div id="lobby-error" class="lobby-error hidden" role="alert"></div>
@@ -390,7 +396,7 @@
           </label>
         </section>
 
-        <div class="settings-footer">Rave-Rust v0.29.0 · нативный протокол Rave 1.19.1</div>
+        <div class="settings-footer">Rave-Rust v0.30.0 · нативный протокол Rave 1.19.1</div>
       </div>
     </main>
 
@@ -587,6 +593,10 @@
     </button>
     <div id="media-lightbox-slot"></div>
   </div>
+
+  <button id="btn-scroll-top" type="button" class="scroll-top-btn hidden" title="Наверх" aria-label="Прокрутить наверх">
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5-5 5 5"/></svg>
+  </button>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
