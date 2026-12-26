@@ -473,6 +473,13 @@ body.compact-cards .room-card { aspect-ratio: 4.65; }
 .browse-url-form input:focus { background: hsla(0, 0%, 100%, 0.13); border-color: hsla(0, 0%, 100%, 0.28); }
 .browse-url-form input::placeholder { color: hsla(0, 0%, 100%, 0.5); }
 .browse-pill { height: 34px; padding: 0 14px; font-size: 12.5px; white-space: nowrap; flex-shrink: 0; }
+.browse-pill.is-video { background: #fff !important; color: #111 !important; font-weight: 700; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32); }
+.player-resync-btn {
+  border: 1px solid hsla(0, 0%, 100%, 0.16); background: hsla(0, 0%, 100%, 0.08);
+  color: hsla(0, 0%, 100%, 0.85); border-radius: 999px;
+  padding: 2px 9px; font-size: 11px; font-weight: 600; cursor: pointer;
+}
+.player-resync-btn:hover { background: hsla(0, 0%, 100%, 0.18); color: #fff; }
 .create-room-head { align-items: center; }
 .create-room-brand { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
 .create-room-logo { display: inline-flex; align-items: center; justify-content: center; height: 22px; }

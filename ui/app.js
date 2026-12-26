@@ -2283,11 +2283,16 @@
       $('browse-bar')?.classList.remove('hidden');
       const inp = $('browse-url-input');
       if (inp && evt.url) inp.value = evt.url;
+      renderBrowseHistory();
+      updateBrowseCreateBadge(evt.url || '');
     } else if (evt.type === 'pickerUrl') {
       const inp = $('browse-url-input');
       if (inp && document.activeElement !== inp && evt.url) inp.value = evt.url;
+      if (evt.url) saveBrowseHistory(evt.url);
+      updateBrowseCreateBadge(evt.url || '');
     } else if (evt.type === 'pickerClosed') {
       $('browse-bar')?.classList.add('hidden');
+      updateBrowseCreateBadge('');
     } else if (evt.type === 'chatImageReady') {
       if (!evt.ok) { showToast(evt.error || 'Не удалось загрузить фото', 'err'); return; }
       if (state.room?.active && (!evt.meshId || evt.meshId === state.room.mesh_id)) {
@@ -2901,6 +2906,17 @@
       try {
         cw.postMessage(JSON.stringify({ event: 'command', func: muted ? 'mute' : 'unMute', args: [] }), 'https://www.youtube.com');
         cw.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [pct] }), 'https://www.youtube.com');
+      } catch {}
+    } else if (src.includes('vk.com/video_ext.php') || src.includes('vkvideo.ru/video_ext.php') || src.includes('vk.ru/video_ext.php')) {
+      try {
+        cw.postMessage(JSON.stringify({ method: muted ? 'mute' : 'unmute' }), '*');
+        cw.postMessage(JSON.stringify({ method: 'setVolume', volume: muted ? 0 : vol }), '*');
+        cw.postMessage(JSON.stringify({ type: 'vk-video-player', method: 'setVolume', volume: muted ? 0 : vol }), '*');
+      } catch {}
+    } else if (src.includes('rutube.ru/play/embed/')) {
+      try {
+        cw.postMessage(JSON.stringify({ type: muted ? 'player:mute' : 'player:unMute', data: {} }), 'https://rutube.ru');
+        cw.postMessage(JSON.stringify({ type: 'player:setVolume', data: { volume: muted ? 0 : pct } }), 'https://rutube.ru');
       } catch {}
     } else if (src.includes('player.vimeo.com/video/')) {
       try { cw.postMessage(JSON.stringify({ method: 'setVolume', value: muted ? 0 : vol }), 'https://player.vimeo.com'); } catch {}
@@ -4448,15 +4464,87 @@
     });
   });
 
+  // v0.66.0: Browse history, smart video detection, Home/Paste, and Player Resync
+  const BROWSE_HIST_KEY = 'rave_browse_history';
+  function loadBrowseHistory() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(BROWSE_HIST_KEY) || '[]');
+      return Array.isArray(arr) ? arr.filter((x) => typeof x === 'string' && x.trim()).slice(0, 15) : [];
+    } catch { return []; }
+  }
+  function saveBrowseHistory(entry) {
+    const clean = String(entry || '').trim();
+    if (!clean || /^about:/i.test(clean)) return;
+    const list = [clean, ...loadBrowseHistory().filter((x) => x !== clean)].slice(0, 15);
+    try { localStorage.setItem(BROWSE_HIST_KEY, JSON.stringify(list)); } catch {}
+    renderBrowseHistory();
+  }
+  function renderBrowseHistory() {
+    const dl = $('browse-history-list');
+    if (!dl) return;
+    dl.innerHTML = loadBrowseHistory().map((u) => `<option value="${esc(u)}"></option>`).join('');
+  }
+  function isAutoVideoUrlClient(raw) {
+    const s = safeHttpUrl(raw);
+    if (!s) return false;
+    return Boolean(
+      parseYouTubeId(s) || parseVkVideoEmbed(s) || parseRutubeId(s) ||
+      /twitch\.tv\/videos\/\d{5,}/i.test(s) || /vimeo\.com\/\d{5,}/i.test(s) ||
+      /netflix\.com\/watch\//i.test(s) || /crunchyroll\.com\/.*\/watch\//i.test(s) ||
+      /tubitv\.com\/(movies|tv-shows)\//i.test(s)
+    );
+  }
+  function updateBrowseCreateBadge(url) {
+    const btn = $('btn-browse-create');
+    if (!btn) return;
+    const isVid = isAutoVideoUrlClient(url);
+    btn.classList.toggle('is-video', isVid);
+    btn.textContent = isVid ? '▶ Запустить видео' : 'Создать комнату';
+  }
+  function forceResyncRoomPlayer() {
+    if (!state.room?.active) return;
+    state.lastYtState = null;
+    state.lastYtPosMs = -999999;
+    state.lastYtSyncAt = 0;
+    const posMs = Number(state.room.posMs || 0);
+    const play = !!state.room.play;
+    syncActivePlayer(play, posMs);
+    applyPlayerVolume();
+  }
+
   // v0.58.0: Inline Rave browser top bar controls
   $('btn-browse-close')?.addEventListener('click', () => send({ cmd: 'close_provider_picker' }));
   $('btn-browse-back')?.addEventListener('click', () => send({ cmd: 'picker_nav', action: 'back' }));
   $('btn-browse-fwd')?.addEventListener('click', () => send({ cmd: 'picker_nav', action: 'fwd' }));
   $('btn-browse-reload')?.addEventListener('click', () => send({ cmd: 'picker_nav', action: 'reload' }));
+  $('btn-browse-home')?.addEventListener('click', () => {
+    const key = state.createProvider || 'web';
+    const url = (PROVIDER_META[key] || PROVIDER_META.web).homeUrl;
+    send({ cmd: 'picker_nav', action: 'go', url });
+  });
+  $('btn-browse-paste')?.addEventListener('click', async () => {
+    try {
+      const txt = (await navigator.clipboard.readText()).trim();
+      if (!txt) return;
+      const inp = $('browse-url-input');
+      if (inp) inp.value = txt;
+      if (isLikelyUrl(txt)) {
+        const u = /^https?:\/\//i.test(txt) ? txt : `https://${txt}`;
+        saveBrowseHistory(u);
+        send({ cmd: 'picker_nav', action: 'go', url: u });
+      } else {
+        inp?.focus();
+      }
+    } catch {
+      $('browse-url-input')?.focus();
+      showToast('Нажмите Ctrl+V в адресной строке', 'info');
+    }
+  });
   $('browse-url-form')?.addEventListener('submit', (e) => {
     e.preventDefault();
     const val = $('browse-url-input')?.value.trim() || '';
     if (!val) return;
+    saveBrowseHistory(val);
     $('browse-url-input')?.blur();
     send({ cmd: 'picker_nav', action: 'go', url: val });
   });
@@ -4467,6 +4555,13 @@
   });
   $('btn-browse-create')?.addEventListener('click', () => {
     send({ cmd: 'picker_use_current' });
+  });
+  $('btn-player-resync')?.addEventListener('click', () => {
+    forceResyncRoomPlayer();
+    showToast('Плеер синхронизирован', 'ok');
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && state.room?.active) forceResyncRoomPlayer();
   });
 
 
