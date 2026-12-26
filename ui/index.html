@@ -184,6 +184,15 @@
         </button>
       </div>
 
+      <div id="lobby-chips" class="lobby-chips" role="tablist" aria-label="Фильтр комнат">
+        <button type="button" class="chip active" data-chip="all" aria-selected="true">Все</button>
+        <button type="button" class="chip" data-chip="youtube" aria-selected="false">YouTube</button>
+        <button type="button" class="chip" data-chip="vk" aria-selected="false">VK Видео</button>
+        <button type="button" class="chip" data-chip="soundcloud" aria-selected="false">SoundCloud</button>
+        <button type="button" class="chip" data-chip="live" aria-selected="false">LIVE</button>
+        <button type="button" class="chip" data-chip="history" aria-selected="false">История</button>
+      </div>
+
       <div id="lobby-error" class="lobby-error hidden" role="alert"></div>
       <div id="lobby-sections" class="lobby-sections"></div>
       <div id="lobby-more-wrap" class="lobby-more-wrap hidden">
@@ -353,7 +362,7 @@
           </label>
         </section>
 
-        <div class="settings-footer">Rave-Rust v0.26.0 · нативный протокол Rave 1.19.1</div>
+        <div class="settings-footer">Rave-Rust v0.27.0 · нативный протокол Rave 1.19.1</div>
       </div>
     </main>
 
@@ -521,6 +530,13 @@
       <button id="btn-pop-verify" class="pill-btn">Проверить сессию</button>
       <button id="btn-pop-logout" class="pill-btn pill-danger">Выйти из аккаунта</button>
     </div>
+  </div>
+
+  <div id="media-lightbox" class="media-lightbox hidden" role="dialog" aria-label="Просмотр изображения">
+    <button id="btn-lightbox-close" type="button" class="lightbox-close" title="Закрыть (Esc)" aria-label="Закрыть">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 5l10 10M15 5l-10 10"/></svg>
+    </button>
+    <div id="media-lightbox-slot"></div>
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>

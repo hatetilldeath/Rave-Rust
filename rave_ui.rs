@@ -862,6 +862,27 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                 let _ = tx.send(out);
             });
         }
+        "list_history" => {
+            let Some(session) = st.auth.snapshot().session else {
+                if let Some(wv) = &st.webview {
+                    push_event(
+                        wv,
+                        &json!({ "type": "history", "items": [], "error": "Сначала войдите в аккаунт Rave." }),
+                    );
+                }
+                return;
+            };
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.dm_rx.push(rx);
+            thread::spawn(move || {
+                let payload = match RaveApi::new(auth_client).list_history(&session) {
+                    Ok(items) => json!({ "type": "history", "items": items, "error": null }),
+                    Err(e) => json!({ "type": "history", "items": [], "error": e }),
+                };
+                let _ = tx.send(DmEventResult { payload });
+            });
+        }
         "check_age_verification" => {
             let Some(session) = st.auth.snapshot().session else {
                 return;

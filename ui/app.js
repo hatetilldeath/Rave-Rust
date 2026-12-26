@@ -21,6 +21,11 @@
     dmThreads: [],
     activeDmThreadId: null,
     dmMessages: [],
+    lastDmSig: '',
+    activeChip: 'all',
+    historyItems: [],
+    historyLoading: false,
+    historyError: null,
     friendsError: null,
     friendsLoading: false,
     friendsFilter: '',
@@ -312,7 +317,56 @@
     }
   }
 
+  function fmtClockFromMs(tsMs) {
+    if (!tsMs || !Number.isFinite(tsMs)) return '';
+    const d = new Date(tsMs);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  function linkifyEscaped(raw) {
+    const s = String(raw ?? '');
+    const re = /(https?:\/\/[^\s<>"']+)/gi;
+    let out = '';
+    let last = 0;
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      out += esc(s.slice(last, m.index));
+      const safe = safeHttpUrl(m[1]);
+      if (safe) {
+        out += `<a class="msg-link" href="${esc(safe)}" data-ext-url="${esc(safe)}">${esc(m[1])}</a>`;
+      } else {
+        out += esc(m[1]);
+      }
+      last = m.index + m[0].length;
+    }
+    out += esc(s.slice(last));
+    return out;
+  }
+
+  function openLightbox(rawUrl) {
+    const safe = safeHttpUrl(rawUrl);
+    if (!safe) return;
+    const slot = $('media-lightbox-slot');
+    slot.innerHTML = `<img src="${esc(safe)}" alt="" />`;
+    $('media-lightbox').classList.remove('hidden');
+  }
+  function closeLightbox() {
+    $('media-lightbox').classList.add('hidden');
+    $('media-lightbox-slot').innerHTML = '';
+  }
+
+  function matchChip(m, chip) {
+    if (!chip || chip === 'all') return true;
+    if (chip === 'live') return !!m.is_live;
+    const p = String(m.video_provider || '').toLowerCase();
+    if (chip === 'youtube') return p.includes('youtube');
+    if (chip === 'vk') return p === 'vk' || p.includes('vkvideo') || p.includes('vk.');
+    if (chip === 'soundcloud') return p.includes('soundcloud');
+    return true;
+  }
+
   function matchFilter(m, q) {
+    if (!matchChip(m, state.activeChip)) return false;
     if (!q) return true;
     return (m.video_title || '').toLowerCase().includes(q)
       || (m.video_author || '').toLowerCase().includes(q)
@@ -387,7 +441,80 @@
     `;
   }
 
+  function renderHistoryLobby() {
+    const errEl = $('lobby-error');
+    const sectionsEl = $('lobby-sections');
+    const emptyEl = $('lobby-empty');
+    const footerEl = $('lobby-loading-footer');
+    const moreWrap = $('lobby-more-wrap');
+    moreWrap.classList.add('hidden');
+    if (state.historyError) {
+      errEl.textContent = state.historyError;
+      errEl.classList.remove('hidden');
+    } else {
+      errEl.classList.add('hidden');
+    }
+    if (state.historyLoading) {
+      emptyEl.classList.add('hidden');
+      footerEl.classList.remove('hidden');
+      sectionsEl.innerHTML = `<section>
+        <div class="lobby-section-header"><span>История просмотров</span></div>
+        <div class="lobby-grid">${Array.from({ length: 6 }, () => '<div class="skeleton" aria-hidden="true"></div>').join('')}</div>
+      </section>`;
+      return;
+    }
+    footerEl.classList.add('hidden');
+    const q = state.filter.trim().toLowerCase();
+    const items = (state.historyItems || []).filter((h) => !q
+      || (h.title || '').toLowerCase().includes(q)
+      || (h.author || '').toLowerCase().includes(q));
+    if (items.length === 0) {
+      sectionsEl.innerHTML = '';
+      emptyEl.textContent = 'История просмотров пуста';
+      emptyEl.classList.remove('hidden');
+      return;
+    }
+    emptyEl.classList.add('hidden');
+    const cards = items.map((h) => {
+      const safeThumb = safeHttpUrl(h.thumbnail);
+      const thumbHtml = safeThumb
+        ? `<img class="card-thumb" src="${esc(safeThumb)}" alt="" loading="lazy" decoding="async" />`
+        : `<div class="card-thumb-fallback">${PLAY_SVG_SM}</div>`;
+      const ratio = h.duration_s > 0 ? Math.max(0, Math.min(1, (h.resume_s || 0) / h.duration_s)) : 0;
+      const timePill = h.duration_s > 0
+        ? `<span class="card-thumb-time">${h.resume_s > 0 ? `${fmtTime(h.resume_s)} / ${fmtTime(h.duration_s)}` : fmtTime(h.duration_s)}</span>`
+        : '';
+      const sub = [h.author, h.provider ? h.provider.toUpperCase() : ''].filter(Boolean).join(' · ') || 'Недавнее видео';
+      return `<div class="room-card history-card" role="button" tabindex="0" data-history-url="${esc(h.url)}" data-history-provider="${esc(h.provider || '')}">
+        <div class="card-left">
+          ${thumbHtml}
+          ${providerBadgeHtml(h.provider, false)}
+          ${timePill}
+          <div class="card-join-cue" aria-hidden="true">${PLAY_SVG_SM}</div>
+        </div>
+        <div class="card-right">
+          <div class="card-title-box">
+            <div class="card-title">${esc(h.title)}</div>
+            <div class="card-meta-line">${esc(sub)}</div>
+          </div>
+          <div class="card-meta-line">${parseYouTubeId(h.url) ? 'Нажмите, чтобы создать комнату' : 'Открыть в браузере'}</div>
+          <div class="card-progress-wrap${ratio < 0.015 ? ' empty' : ''}">
+            <div class="card-progress-fill" style="--progress:${ratio.toFixed(3)}"></div>
+          </div>
+        </div>
+      </div>`;
+    }).join('');
+    sectionsEl.innerHTML = `<section data-section="history">
+      <div class="lobby-section-header"><span>История просмотров</span><span class="section-count">${items.length}</span></div>
+      <div class="lobby-grid">${cards}</div>
+    </section>`;
+  }
+
   function renderLobby() {
+    if (state.activeChip === 'history') {
+      renderHistoryLobby();
+      return;
+    }
     const errEl = $('lobby-error');
     if (state.meshError) {
       errEl.textContent = state.meshError;
@@ -400,6 +527,7 @@
     const emptyEl = $('lobby-empty');
     const footerEl = $('lobby-loading-footer');
     const moreWrap = $('lobby-more-wrap');
+    emptyEl.textContent = 'Комнаты не найдены';
 
     if (state.loadingMeshes) {
       $('btn-refresh').classList.add('spin');
@@ -425,7 +553,7 @@
       const collapsed = state.collapsedSections.has(sec.key);
       return `<section data-section="${sec.key}" class="${collapsed ? 'collapsed' : ''}">
         <button type="button" class="lobby-section-header" data-toggle-section="${sec.key}" aria-expanded="${collapsed ? 'false' : 'true'}">
-          ${sec.icon}<span>${sec.title}</span>${CHEVRON_SVG}
+          ${sec.icon}<span>${sec.title}</span><span class="section-count">${items.length}</span>${CHEVRON_SVG}
         </button>
         <div class="lobby-grid">${items.map(renderCardHtml).join('')}</div>
       </section>`;
@@ -902,7 +1030,7 @@
         const mediaHtml = safeMedia
           ? `<img class="chat-media-img" src="${esc(safeMedia)}" alt="" loading="lazy" decoding="async" />`
           : '';
-        const textHtml = c.text ? `<div class="chat-msg-text">${esc(c.text)}</div>` : '';
+        const textHtml = c.text ? `<div class="chat-msg-text">${linkifyEscaped(c.text)}</div>` : '';
         div.innerHTML = `
           <div class="chat-avatar-lane">${grouped ? '' : avatarHtml(c.name, c.avatar, 'avatar-md', leaderIds.has(c.from))}</div>
           <div class="chat-msg-body">
@@ -964,12 +1092,14 @@
       if (evt.reqId && evt.reqId !== state.meshReqId) return;
       state.loadingMeshes = false;
       state.loadingMore = false;
+      let appendedPublic = [];
       if (evt.append) {
         const seen = new Set(state.sections.public.map((m) => m.id));
         for (const m of (evt.public || [])) {
           if (!seen.has(m.id)) {
             state.sections.public.push(m);
             state.meshMap.set(m.id, m);
+            appendedPublic.push(m);
           }
         }
       } else {
@@ -988,7 +1118,23 @@
       state.publicCursor = evt.publicCursor || null;
       state.meshError = evt.error || null;
       updateFriendsBadge();
-      renderLobby();
+
+      // Flicker-free incremental append when Load More returns new public rooms
+      const pubGrid = $('lobby-sections').querySelector('section[data-section="public"] .lobby-grid');
+      if (evt.append && state.activeChip !== 'history' && pubGrid) {
+        const q = state.filter.trim().toLowerCase();
+        const filteredNew = appendedPublic.filter((m) => matchFilter(m, q));
+        if (filteredNew.length > 0) {
+          pubGrid.insertAdjacentHTML('beforeend', filteredNew.map(renderCardHtml).join(''));
+        }
+        const cntEl = $('lobby-sections').querySelector('section[data-section="public"] .section-count');
+        if (cntEl) cntEl.textContent = String(state.sections.public.filter((m) => matchFilter(m, q)).length);
+        $('lobby-more-wrap').classList.toggle('hidden', !state.publicCursor || !!q || state.collapsedSections.has('public'));
+        $('btn-load-more').disabled = false;
+        $('btn-load-more').textContent = 'Загрузить ещё';
+      } else {
+        renderLobby();
+      }
       if (!state.room?.active) {
         const firstThumb = state.lobbyAmbientEnabled
           ? ((state.sections.friends[0] || state.sections.public[0] || {}).video_thumbnail || '')
@@ -996,6 +1142,11 @@
         setAmbient(firstThumb, true);
       }
       if (state.homeTab === 'friends') renderFriends();
+    } else if (evt.type === 'history') {
+      state.historyLoading = false;
+      state.historyItems = evt.items || [];
+      state.historyError = evt.error || null;
+      if (state.activeChip === 'history') renderLobby();
     } else if (evt.type === 'friends') {
       state.friendsLoading = false;
       state.friends = evt.items || [];
@@ -1040,12 +1191,17 @@
       }
     } else if (evt.type === 'dmMessages') {
       if (evt.threadId !== state.activeDmThreadId) return;
-      state.dmMessages = evt.messages || [];
+      const incoming = evt.messages || [];
+      const sig = incoming.map((m) => `${m.id}:${m.text.length}`).join('|');
+      if (sig === state.lastDmSig) return;
+      state.lastDmSig = sig;
+      state.dmMessages = incoming;
       renderDmChat();
     } else if (evt.type === 'dmSent') {
       if (evt.error) { showToast(evt.error, 'err'); return; }
       if (evt.message && evt.threadId === state.activeDmThreadId) {
         state.dmMessages.push(evt.message);
+        state.lastDmSig = state.dmMessages.map((m) => `${m.id}:${m.text.length}`).join('|');
         renderDmChat();
       }
     } else if (evt.type === 'maturityUpdated') {
@@ -1103,17 +1259,78 @@
       renderLobby();
       return;
     }
+    const hCard = e.target.closest('.history-card');
+    if (hCard) {
+      const url = hCard.dataset.historyUrl;
+      if (url && parseYouTubeId(url)) {
+        if (!state.creatingRoom) {
+          state.creatingRoom = true;
+          showToast('Создаём комнату из истории…', 'info');
+          send({ cmd: 'create_youtube_room', url });
+        }
+      } else if (url) {
+        send({ cmd: 'open_external', url });
+      }
+      return;
+    }
     const card = e.target.closest('.room-card');
     if (!card) return;
     const mesh = state.meshMap.get(card.dataset.id);
     if (mesh) send({ cmd: 'join_mesh', id: mesh.id, meta: mesh });
   });
+  $('lobby-chips').addEventListener('click', (e) => {
+    const chip = e.target.closest('.chip');
+    if (!chip) return;
+    state.activeChip = chip.dataset.chip || 'all';
+    document.querySelectorAll('#lobby-chips .chip').forEach((el) => {
+      const active = el === chip;
+      el.classList.toggle('active', active);
+      el.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    if (state.activeChip === 'history') {
+      state.historyLoading = true;
+      state.historyError = null;
+      send({ cmd: 'list_history' });
+    }
+    renderLobby();
+  });
   $('btn-load-more').addEventListener('click', () => {
     if (!state.publicCursor || state.loadingMore) return;
     state.loadingMore = true;
     state.meshReqId += 1;
-    renderLobby();
+    $('btn-load-more').disabled = true;
+    $('btn-load-more').textContent = 'Загрузка…';
     send({ cmd: 'load_more_public', cursor: state.publicCursor, reqId: state.meshReqId });
+  });
+  // Smooth infinite scroll in Lobby
+  $('stage-lobby').addEventListener('scroll', () => {
+    hideTooltip();
+    if (state.activeChip === 'history' || !state.publicCursor || state.loadingMore || state.loadingMeshes || state.filter.trim()) return;
+    const sc = $('stage-lobby');
+    if (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 260) {
+      state.loadingMore = true;
+      state.meshReqId += 1;
+      $('btn-load-more').disabled = true;
+      $('btn-load-more').textContent = 'Загрузка…';
+      send({ cmd: 'load_more_public', cursor: state.publicCursor, reqId: state.meshReqId });
+    }
+  }, { passive: true });
+  // Global delegated link click + media lightbox
+  document.addEventListener('click', (e) => {
+    const link = e.target.closest('a[data-ext-url]');
+    if (link) {
+      e.preventDefault();
+      send({ cmd: 'open_external', url: link.dataset.extUrl });
+      return;
+    }
+    const img = e.target.closest('.chat-media-img');
+    if (img && img.src) {
+      openLightbox(img.src);
+    }
+  });
+  $('btn-lightbox-close').addEventListener('click', closeLightbox);
+  $('media-lightbox').addEventListener('click', (e) => {
+    if (e.target === $('media-lightbox')) closeLightbox();
   });
   sectionsRoot.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -1191,6 +1408,10 @@
   document.addEventListener('keydown', (e) => {
     const inInput = ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName || '');
     if (e.key === 'Escape') {
+      if (!$('media-lightbox').classList.contains('hidden')) {
+        closeLightbox();
+        return;
+      }
       if (document.body.classList.contains('room-fullscreen')) {
         document.body.classList.remove('room-fullscreen');
         return;
@@ -1292,7 +1513,13 @@
     });
   }, 500);
   setInterval(() => {
-    if (state.auth?.signedIn && !state.room?.active && !document.hidden && !state.loadingMeshes && !state.loadingMore && !state.serverSearchActive && state.sections.public.length <= 24) {
+    if (document.hidden) return;
+    if (state.auth?.signedIn && !state.room?.active && state.homeTab === 'friends' && state.friendsSubTab === 'dm' && state.activeDmThreadId) {
+      send({ cmd: 'load_dm_messages', threadId: state.activeDmThreadId });
+    }
+  }, 6_000);
+  setInterval(() => {
+    if (state.auth?.signedIn && !state.room?.active && !document.hidden && !state.loadingMeshes && !state.loadingMore && !state.serverSearchActive && state.activeChip !== 'history' && state.sections.public.length <= 24) {
       requestAllMeshes(true);
     }
   }, 45_000);
@@ -1504,7 +1731,8 @@
       const own = Number(m.from) === Number(myId);
       const safeMedia = safeHttpUrl(m.media_url);
       const imgHtml = safeMedia ? `<img class="chat-media-img" src="${esc(safeMedia)}" alt="" loading="lazy" />` : '';
-      return `<div class="dm-msg${own ? ' own' : ''}">${esc(m.text)}${imgHtml}</div>`;
+      const tsStr = fmtClockFromMs(m.ts_ms);
+      return `<div class="dm-msg${own ? ' own' : ''}">${linkifyEscaped(m.text)}${imgHtml}${tsStr ? `<div class="dm-msg-time">${tsStr}</div>` : ''}</div>`;
     }).join('');
     const sc = $('dm-messages-scroll');
     sc.scrollTop = sc.scrollHeight;

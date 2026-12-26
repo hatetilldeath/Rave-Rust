@@ -334,6 +334,62 @@ pub struct YouTubeSearchItem {
     pub url: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct HistoryItem {
+    pub id: String,
+    pub url: String,
+    pub title: String,
+    pub author: Option<String>,
+    pub thumbnail: Option<String>,
+    pub provider: Option<String>,
+    pub duration_s: f64,
+    pub resume_s: f64,
+}
+
+pub fn parse_history_item(v: &Value) -> Option<HistoryItem> {
+    let vid = v.get("video").unwrap_or(v);
+    let url = non_empty_str(vid, &["url", "videoUrl", "mediaUrl"])?;
+    let id = non_empty_str(v, &["id", "historyId"])
+        .or_else(|| non_empty_str(vid, &["id", "providerId"]))
+        .unwrap_or_else(|| url.clone());
+    let title = non_empty_str(vid, &["title", "videoTitle"]).unwrap_or_else(|| url.clone());
+    let duration_s = vid
+        .get("duration")
+        .or_else(|| vid.get("videoDuration"))
+        .and_then(|x| x.as_f64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
+        .filter(|x| x.is_finite() && *x >= 0.0)
+        .unwrap_or(0.0);
+    let resume_s = v
+        .pointer("/stats/resumePosition")
+        .or_else(|| v.get("resumePosition"))
+        .and_then(|x| x.as_f64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
+        .filter(|x| x.is_finite() && *x >= 0.0)
+        .unwrap_or(0.0);
+    let provider = non_empty_str(vid, &["videoProvider", "provider"]).or_else(|| {
+        if url.contains("youtube.com") || url.contains("youtu.be") {
+            Some("youtube".into())
+        } else if url.contains("vk.com") || url.contains("vkvideo") {
+            Some("vk".into())
+        } else if url.contains("soundcloud.com") {
+            Some("soundcloud".into())
+        } else if url.contains("rutube.ru") {
+            Some("rutube".into())
+        } else {
+            None
+        }
+    });
+    Some(HistoryItem {
+        id,
+        url,
+        title,
+        author: non_empty_str(vid, &["author", "videoAuthor"]),
+        thumbnail: pick_thumbnail(vid),
+        provider,
+        duration_s,
+        resume_s,
+    })
+}
+
 fn parse_ts_ms(v: Option<&Value>) -> i64 {
     match v {
         Some(Value::Number(n)) => {
@@ -1145,6 +1201,27 @@ impl RaveApi {
         Ok((verified, status))
     }
 
+    pub fn list_history(&self, session: &RaveSession) -> Result<Vec<HistoryItem>, String> {
+        let resp = self
+            .auth
+            .gatekeeper_request(
+                "GET",
+                "users/self/history?cursor=&filter=",
+                Some(session.bearer_token()),
+                None,
+                12_000,
+            )
+            .map_err(ApiError::into_message)?;
+        let json: Value = serde_json::from_slice(&resp.body)
+            .map_err(|e| format!("users/self/history JSON error: {e}"))?;
+        let items = json
+            .get("data")
+            .and_then(|x| x.as_array())
+            .map(|arr| arr.iter().filter_map(parse_history_item).collect())
+            .unwrap_or_default();
+        Ok(items)
+    }
+
     // ---- #1: Leader room controls ----
 
     pub fn transfer_leadership(
@@ -1527,5 +1604,26 @@ mod tests {
         assert_eq!(out[0].video_id, "dQw4w9WgXcQ");
         assert_eq!(out[0].title, "Demo Video");
         assert_eq!(out[0].duration, "03:33");
+    }
+
+    #[test]
+    fn parses_history_item_with_resume_and_provider() {
+        let raw = serde_json::json!({
+            "id": "h-42",
+            "video": {
+                "url": "https://www.youtube.com/watch?v=abcDEF12345",
+                "title": "Saved Clip",
+                "author": "Creator",
+                "videoThumbnail": "https://i.ytimg.com/vi/abcDEF12345/hqdefault.jpg",
+                "duration": 612.0
+            },
+            "stats": { "resumePosition": 95.5 }
+        });
+        let item = parse_history_item(&raw).unwrap();
+        assert_eq!(item.id, "h-42");
+        assert_eq!(item.title, "Saved Clip");
+        assert_eq!(item.provider.as_deref(), Some("youtube"));
+        assert!((item.duration_s - 612.0).abs() < 1e-6);
+        assert!((item.resume_s - 95.5).abs() < 1e-6);
     }
 }
