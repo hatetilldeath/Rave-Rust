@@ -1698,6 +1698,101 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
                 let _ = tx.send(out);
             });
         }
+        "mute_user" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let Some(mesh_id) = st.room_meta.as_ref().map(|m| m.mesh_id.clone()) else { return };
+            let user_id = msg.get("userId").and_then(|x| x.as_u64()).unwrap_or(0);
+            let mute = msg.get("mute").and_then(|x| x.as_bool()).unwrap_or(true);
+            if user_id == 0 { return }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.action_rx.push(rx);
+            thread::spawn(move || {
+                let out = match RaveApi::new(auth_client).set_user_muted(&session, &mesh_id, user_id, mute) {
+                    Ok(()) => ActionToastResult {
+                        text: if mute { "Микрофон участника заглушён" } else { "Микрофон участника включён" }.into(),
+                        kind: "ok",
+                        refresh_friends: false,
+                    },
+                    Err(e) => ActionToastResult {
+                        text: format!("Ошибка модерации: {e}"),
+                        kind: "err",
+                        refresh_friends: false,
+                    },
+                };
+                let _ = tx.send(out);
+            });
+        }
+        "cast_vote" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let Some(mesh_id) = st.room_meta.as_ref().map(|m| m.mesh_id.clone()) else { return };
+            let url = msg.get("url").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+            if url.is_empty() { return }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.action_rx.push(rx);
+            thread::spawn(move || {
+                let out = match RaveApi::new(auth_client).cast_vote(&session, &mesh_id, &url) {
+                    Ok(()) => ActionToastResult {
+                        text: "Голос отправлен".into(),
+                        kind: "ok",
+                        refresh_friends: false,
+                    },
+                    Err(e) => ActionToastResult {
+                        text: format!("Ошибка голосования: {e}"),
+                        kind: "err",
+                        refresh_friends: false,
+                    },
+                };
+                let _ = tx.send(out);
+            });
+        }
+        "clear_vote" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let Some(mesh_id) = st.room_meta.as_ref().map(|m| m.mesh_id.clone()) else { return };
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.action_rx.push(rx);
+            thread::spawn(move || {
+                let out = match RaveApi::new(auth_client).clear_vote(&session, &mesh_id) {
+                    Ok(()) => ActionToastResult {
+                        text: "Голоса сброшены".into(),
+                        kind: "ok",
+                        refresh_friends: false,
+                    },
+                    Err(e) => ActionToastResult {
+                        text: format!("Ошибка сброса голосов: {e}"),
+                        kind: "err",
+                        refresh_friends: false,
+                    },
+                };
+                let _ = tx.send(out);
+            });
+        }
+        "report_abuse" => {
+            let Some(session) = st.auth.snapshot().session else { return };
+            let user_id = msg.get("userId").and_then(|x| x.as_u64()).unwrap_or(0);
+            let reason = msg.get("reason").and_then(|x| x.as_str()).unwrap_or("spam").to_owned();
+            if user_id == 0 { return }
+            let auth_client = st.auth.client();
+            let (tx, rx) = mpsc::channel();
+            st.action_rx.push(rx);
+            thread::spawn(move || {
+                let out = match RaveApi::new(auth_client).report_abuse(&session, user_id, &reason) {
+                    Ok(()) => ActionToastResult {
+                        text: "Жалоба отправлена".into(),
+                        kind: "ok",
+                        refresh_friends: false,
+                    },
+                    Err(e) => ActionToastResult {
+                        text: format!("Не удалось отправить жалобу: {e}"),
+                        kind: "err",
+                        refresh_friends: false,
+                    },
+                };
+                let _ = tx.send(out);
+            });
+        }
         "update_room_settings" => {
             let Some(session) = st.auth.snapshot().session else { return };
             let Some(mesh_id) = st.room_meta.as_ref().map(|m| m.mesh_id.clone()) else { return };

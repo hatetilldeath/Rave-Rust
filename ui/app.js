@@ -78,6 +78,9 @@
     replyTarget: null,
     serverSearchActive: false,
     lastRoomClockAt: 0,
+    roomQueue: [],
+    activeSpeakerUid: null,
+    activeSpeakerTimer: null,
     renderedChatIds: new Set(),
     lastMsgSender: null,
     lastMsgTs: 0,
@@ -117,6 +120,7 @@
   const ICO_CROWN_SM = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 14.5l1.2-8 4 3.5L10 5l1.8 5 4-3.5 1.2 8H3z"/></svg>';
   const ICO_REPLY = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6L4 10l4 4"/><path d="M4.5 10H12a4 4 0 0 1 4 4v1"/></svg>';
   const ICO_COPY = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7.5" y="7.5" width="9" height="9" rx="1.8"/><path d="M4.5 12.5H4a1.5 1.5 0 0 1-1.5-1.5V4A1.5 1.5 0 0 1 4 2.5h7A1.5 1.5 0 0 1 12.5 4v.5"/></svg>';
+  const ICO_MUTE = '<svg viewBox="0 0 100 100" fill="currentColor" aria-hidden="true"> <g> <path d="M3.6,65.7h13.3l38.7-38.6V13c0-1.4-0.9-2.7-2.1-3.3c-1.3-0.6-2.8-0.4-3.9,0.6L25.8,30.9H3.6c-2,0-3.6,1.6-3.6,3.6v27.6 C0,64.1,1.6,65.7,3.6,65.7z"/> <path d="M90.1,15.5l9.9-9.8L94.3,0l-9.8,9.7c0,0,0,0,0,0l-4.1,4.1c0,0,0,0,0,0L75.2,19c0,0,0,0,0,0l-4,4c0,0,0,0,0,0l-6.4,6.4 c0,0,0,0,0,0l-3.9,3.9c0,0,0,0,0,0l-5.2,5.2v0L27,67l0,0L0,93.9l5.7,5.7l27.4-27.3l16.5,14.3c0.7,0.6,1.5,0.9,2.4,0.9 c0.5,0,1-0.1,1.5-0.3c1.3-0.6,2.1-1.9,2.1-3.3v-34l8.7-8.7c2.1,6.9,1.2,14.5-2.9,20.8c-1.1,1.7-0.7,3.9,1,5c0.6,0.4,1.3,0.6,2,0.6 c1.2,0,2.3-0.6,3-1.7c6-9.1,6.8-20.5,2.5-30.3l5.3-5.3C82,43.7,80.9,59.8,71.8,72c-1.2,1.6-0.8,3.9,0.8,5.1 c0.6,0.5,1.4,0.7,2.1,0.7c1.1,0,2.2-0.5,3-1.5C88.9,61.1,89.9,41.1,80.6,25l4.2-4.2C96.4,39.5,95.2,64,81.2,81.4 c-1.2,1.6-1,3.8,0.6,5.1c0.7,0.5,1.5,0.8,2.3,0.8c1.1,0,2.1-0.5,2.8-1.4c8.5-10.5,13.2-23.9,13.2-37.4 C100.1,36.8,96.6,25.3,90.1,15.5z"/> </g> </svg>';
   const ICO_BAN = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10" cy="10" r="6.8"/><path d="M5.2 14.8l9.6-9.6"/></svg>';
   const ICO_STAR = '<svg viewBox="0 0 20 20" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><path d="M10 2.6l2.25 4.56 5.03.73-3.64 3.55.86 5.01L10 14.08l-4.5 2.37.86-5.01-3.64-3.55 5.03-.73L10 2.6z"/></svg>';
 
@@ -1466,13 +1470,14 @@
         if (u.host && !canMod) actions.push('<span class="member-role">Лидер</span>');
         if (canMod) {
           actions.push(`<button type="button" class="friend-icon-btn" data-promote-uid="${esc(u.id)}" title="Передать лидерство" aria-label="Передать лидерство">${ICO_CROWN_SM}</button>`);
+          actions.push(`<button type="button" class="friend-icon-btn" data-mute-uid="${esc(u.id)}" title="Заглушить микрофон" aria-label="Заглушить микрофон">${ICO_MUTE}</button>`);
           actions.push(`<button type="button" class="friend-icon-btn danger" data-kick-uid="${esc(u.id)}" title="Исключить" aria-label="Исключить из комнаты">${ICO_CLOSE}</button>`);
         }
         if (!isSelf) {
           actions.push(`<button type="button" class="friend-icon-btn danger" data-block-uid="${esc(u.id)}" data-confirm="0" title="Заблокировать" aria-label="Заблокировать пользователя">${ICO_BAN}</button>`);
         }
         return `
-        <div class="member-row">
+        <div class="member-row${Number(state.activeSpeakerUid) === Number(u.id) ? ' speaking' : ''}" data-member-uid="${esc(u.id)}">
           <button type="button" class="member-prof-btn" data-profile-uid="${esc(u.id)}" data-profile-name="${esc(u.name)}" data-profile-av="${esc(u.avatar || '')}" title="Открыть профиль">
             ${avatarHtml(u.name, u.avatar, 'avatar-md', u.host)}
             <span>${esc(u.name)}</span>
@@ -1534,7 +1539,7 @@
               <span class="chat-msg-name">${esc(c.name)}</span>
               <span class="chat-time">${fmtClockNow()}</span>
             </div>
-            ${replyHtml}${textHtml}${mediaHtml}
+            ${replyHtml}${textHtml}${mediaHtml}${grouped ? `<span class="chat-time chat-time-inline">${fmtClockNow()}</span>` : ''}
           </div>
         `;
         listEl.appendChild(div);
@@ -1780,6 +1785,24 @@
           saveDmDraft(evt.threadId, '');
         }
         renderDmChat();
+      }
+    } else if (evt.type === 'roomQueue') {
+      const items = (evt.data && (evt.data.items || evt.data.queue || (Array.isArray(evt.data) ? evt.data : []))) || [];
+      state.roomQueue = Array.isArray(items) ? items : [];
+      renderRoomQueueList();
+    } else if (evt.type === 'activeSpeaker') {
+      const d = evt.data || {};
+      const uid = Number(d.peerId || d.userId || (typeof d.peerId === 'string' ? d.peerId.split('_')[0] : 0)) || null;
+      state.activeSpeakerUid = uid;
+      document.querySelectorAll('.member-row[data-member-uid]').forEach((row) => {
+        row.classList.toggle('speaking', uid != null && Number(row.dataset.memberUid) === uid);
+      });
+      clearTimeout(state.activeSpeakerTimer);
+      if (uid != null) {
+        state.activeSpeakerTimer = setTimeout(() => {
+          state.activeSpeakerUid = null;
+          document.querySelectorAll('.member-row.speaking').forEach((r) => r.classList.remove('speaking'));
+        }, 2500);
       }
     } else if (evt.type === 'rtcConsumer') {
       handleIncomingRtcConsumer(evt.consumer).catch((err) => console.warn('RTC consumer:', err));
@@ -2048,7 +2071,33 @@
     closeUserProfile();
     if (uid) send({ cmd: 'open_dm', userId: uid });
   });
-  $('btn-upm-block').addEventListener('click', () => {
+  $('btn-upm-report')?.addEventListener('click', () => {
+    const uid = state.viewingProfileUid;
+    closeUserProfile();
+    if (uid) send({ cmd: 'report_abuse', userId: uid, reason: 'inappropriate' });
+  });
+  $('btn-queue-vote')?.addEventListener('click', () => {
+    const url = $('room-queue-url').value.trim();
+    if (!url) return;
+    send({ cmd: 'cast_vote', url });
+  });
+  $('btn-queue-clear-vote')?.addEventListener('click', () => {
+    send({ cmd: 'clear_vote' });
+  });
+  $('room-queue-list')?.addEventListener('click', (e) => {
+    const vb = e.target.closest('[data-vote-url]');
+    if (vb) send({ cmd: 'cast_vote', url: vb.dataset.voteUrl });
+  });
+  $('rng-player-vol')?.addEventListener('input', (e) => {
+    const v = Math.max(0, Math.min(100, Number(e.target.value) || 0)) / 100;
+    const vid = $('video-stage')?.querySelector('#direct-video');
+    if (vid) { vid.volume = v; vid.muted = v === 0; }
+  });
+  $('btn-player-mute')?.addEventListener('click', () => {
+    const vid = $('video-stage')?.querySelector('#direct-video');
+    if (vid) vid.muted = !vid.muted;
+  });
+    $('btn-upm-block').addEventListener('click', () => {
     const uid = state.viewingProfileUid;
     closeUserProfile();
     if (uid) send({ cmd: 'block_user', userId: uid });
@@ -2836,6 +2885,11 @@
   $('room-members-panel').addEventListener('click', (e) => {
     const pr = e.target.closest('[data-promote-uid]');
     if (pr) { send({ cmd: 'transfer_leadership', userId: Number(pr.dataset.promoteUid) }); return; }
+    const mute = e.target.closest('[data-mute-uid]');
+    if (mute) {
+      send({ cmd: 'mute_user', userId: Number(mute.dataset.muteUid), mute: true });
+      return;
+    }
     const kk = e.target.closest('[data-kick-uid]');
     if (kk) { send({ cmd: 'kick_user', userId: Number(kk.dataset.kickUid) }); return; }
     const bk = e.target.closest('[data-block-uid]');
@@ -2956,6 +3010,29 @@
       if (text) localStorage.setItem(`rave_dm_draft_${tid}`, text);
       else localStorage.removeItem(`rave_dm_draft_${tid}`);
     } catch {}
+  }
+
+
+  function renderRoomQueueList() {
+    const listEl = $('room-queue-list');
+    const emptyEl = $('room-queue-empty');
+    if (!listEl || !emptyEl) return;
+    const items = state.roomQueue || [];
+    emptyEl.classList.toggle('hidden', items.length > 0);
+    listEl.innerHTML = items.slice(0, 20).map((it) => {
+      const url = safeHttpUrl(it.url || it.videoUrl || '') || '';
+      const thumb = safeHttpUrl(it.thumbnail || it.thumb || '') || '';
+      const title = it.title || it.videoTitle || url || 'Видео';
+      const votes = Number(it.votes || it.voteCount || 0);
+      return `<div class="queue-item-row">
+        ${thumb ? `<img class="queue-item-thumb" src="${esc(thumb)}" alt="" loading="lazy" />` : ''}
+        <div class="queue-item-meta">
+          <div class="queue-item-title">${esc(title)}</div>
+          ${votes > 0 ? `<div class="queue-item-sub">${votes} голос.</div>` : ''}
+        </div>
+        ${url ? `<button type="button" class="settings-button queue-vote-btn" data-vote-url="${esc(url)}">Голос</button>` : ''}
+      </div>`;
+    }).join('');
   }
 
   function renderQueueYtSearch() {

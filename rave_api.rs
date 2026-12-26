@@ -1629,6 +1629,94 @@ impl RaveApi {
             .map_err(ApiError::into_message)
     }
 
+    pub fn set_user_muted(
+        &self,
+        session: &RaveSession,
+        mesh_id: &str,
+        target_user_id: u64,
+        mute: bool,
+    ) -> Result<(), String> {
+        let clean =
+            parse_mesh_id(mesh_id).ok_or_else(|| "Некорректный UUID комнаты Rave.".to_string())?;
+        let action = if mute { "mute" } else { "unmute" };
+        self.auth
+            .gatekeeper_request(
+                "POST",
+                &format!("meshes/{clean}/{action}/{target_user_id}"),
+                Some(session.bearer_token()),
+                Some(&serde_json::json!({})),
+                10_000,
+            )
+            .map(|_| ())
+            .map_err(ApiError::into_message)
+    }
+
+    pub fn cast_vote(
+        &self,
+        session: &RaveSession,
+        mesh_id: &str,
+        url: &str,
+    ) -> Result<(), String> {
+        let clean =
+            parse_mesh_id(mesh_id).ok_or_else(|| "Некорректный UUID комнаты Rave.".to_string())?;
+        let clean_url = url.trim();
+        if clean_url.is_empty() {
+            return Err("Пустая ссылка для голосования.".into());
+        }
+        let body = serde_json::json!({
+            "deviceId": session.device_id,
+            "url": clean_url,
+        });
+        self.auth
+            .gatekeeper_request(
+                "POST",
+                &format!("meshes/{clean}/votes"),
+                Some(session.bearer_token()),
+                Some(&body),
+                10_000,
+            )
+            .map(|_| ())
+            .map_err(ApiError::into_message)
+    }
+
+    pub fn clear_vote(&self, session: &RaveSession, mesh_id: &str) -> Result<(), String> {
+        let clean =
+            parse_mesh_id(mesh_id).ok_or_else(|| "Некорректный UUID комнаты Rave.".to_string())?;
+        let body = serde_json::json!({ "deviceId": session.device_id });
+        self.auth
+            .gatekeeper_request(
+                "POST",
+                &format!("meshes/{clean}/votes/clear"),
+                Some(session.bearer_token()),
+                Some(&body),
+                10_000,
+            )
+            .map(|_| ())
+            .map_err(ApiError::into_message)
+    }
+
+    pub fn report_abuse(
+        &self,
+        session: &RaveSession,
+        target_user_id: u64,
+        reason: &str,
+    ) -> Result<(), String> {
+        let body = serde_json::json!({
+            "reportedUserId": target_user_id,
+            "reason": reason.trim(),
+        });
+        self.auth
+            .gatekeeper_request(
+                "POST",
+                "reportabuse",
+                Some(session.bearer_token()),
+                Some(&body),
+                10_000,
+            )
+            .map(|_| ())
+            .map_err(ApiError::into_message)
+    }
+
     pub fn kick_from_mesh(
         &self,
         session: &RaveSession,

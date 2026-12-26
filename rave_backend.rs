@@ -664,6 +664,65 @@ fn handle_notification(
             }
             NotifAction::Continue
         }
+        "queueMessage" => {
+            let mut st = shared.lock().unwrap();
+            push_rtc_event(
+                &mut st,
+                version,
+                json!({ "type": "roomQueue", "data": data }),
+            );
+            NotifAction::Continue
+        }
+        "activeSpeaker" => {
+            let mut st = shared.lock().unwrap();
+            push_rtc_event(
+                &mut st,
+                version,
+                json!({ "type": "activeSpeaker", "data": data }),
+            );
+            NotifAction::Continue
+        }
+        "displayInfoChanged" => {
+            if let Some(uid) = data
+                .get("userId")
+                .or_else(|| data.get("id"))
+                .and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
+            {
+                if let Some(name) = data
+                    .get("displayName")
+                    .or_else(|| data.get("name"))
+                    .and_then(|x| x.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let mut st = shared.lock().unwrap();
+                    st.user_names.insert(uid, name.to_owned());
+                    if let Some(m) = st.members.iter_mut().find(|m| m.id == uid) {
+                        m.name = name.to_owned();
+                    }
+                    let rev = st.rev;
+                    let pos = st.pos_ms;
+                    let play = st.play;
+                    let dur = st.dur_ms.max(pos.saturating_add(1_000));
+                    let members = st.members.clone();
+                    let chat = st.chat.clone();
+                    let rtt = st.rtt_ms;
+                    st.view.snapshot = Some(Arc::new(RoomSnapshot {
+                        rev,
+                        pos,
+                        play,
+                        dur,
+                        members,
+                        chat,
+                        received: now,
+                        age_ms: 0,
+                        rtt,
+                    }));
+                    version.fetch_add(1, Ordering::Release);
+                }
+            }
+            NotifAction::Continue
+        }
         "consumerClosed" | "consumerPaused" | "consumerResumed" => {
             let mut st = shared.lock().unwrap();
             push_rtc_event(
@@ -726,6 +785,9 @@ fn run_worker(
                     RoomStatus::Other(format!("Ошибка комнаты Rave: {e}")),
                     false,
                 );
+                if e.contains("403") || e.contains("404") || e.contains("не найдена") {
+                    break 'outer;
+                }
                 if sleep_interruptible(backoff_duration(attempt), &stop, &rx) {
                     break 'outer;
                 }
@@ -1040,11 +1102,14 @@ fn run_worker(
                                 bg_api.update_mesh_state(&sess_c, &mesh_c, play, pos_s, speed)
                             {
                                 let mut st = sh_c.lock().unwrap();
-                                let accepting = st.view.chat_accepting;
-                                st.set_status(
+                                push_rtc_event(
+                                    &mut st,
                                     &ver_c,
-                                    RoomStatus::Other(format!("Ошибка управления комнатой: {e}")),
-                                    accepting,
+                                    json!({
+                                        "type": "toast",
+                                        "text": format!("Ошибка управления комнатой: {e}"),
+                                        "kind": "err"
+                                    }),
                                 );
                             }
                         });
