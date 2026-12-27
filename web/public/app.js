@@ -664,7 +664,13 @@
       $("btn-tap-play").classList.add("hidden");
     } else {
       const fallbackThumb = safeUrl(state.activeRoom?.thumb || "/posters/scifi.jpg");
-      stage.innerHTML = `<img src="${esc(fallbackThumb)}" alt="" style="width:100%;height:100%;object-fit:cover" />`;
+      const safeHref = safeUrl(url);
+      stage.innerHTML = `<div class="stage-fallback">
+        <img src="${esc(fallbackThumb)}" alt="" aria-hidden="true" />
+        <p class="stage-fallback-title">${esc(state.activeRoom?.title || "Видео")}</p>
+        <p class="stage-fallback-sub">Этот источник не встраивается напрямую. Чат и реакции активны.</p>
+        ${safeHref && !safeHref.startsWith("/") ? `<a href="${esc(safeHref)}" target="_blank" rel="noopener" class="btn-primary">Открыть в браузере</a>` : ""}
+      </div>`;
       $("btn-tap-play").classList.add("hidden");
     }
   }
@@ -716,6 +722,8 @@
           if (typeof d.position === "number") state.posMs = d.position;
           postPlayerCommand(state.playing, Math.floor(state.posMs / 1000));
           updateRoomControls();
+        } else if (msg?.notification && msg.method === "react" && msg.data?.emoji) {
+          spawnReactionBurst(String(msg.data.emoji));
         } else if (msg?.notification && (msg.method === "say" || msg.method === "chat")) {
           const d = msg.data || {};
           state.chatMessages.push({
@@ -781,11 +789,31 @@
     `).join("");
   }
 
+  function spawnReactionBurst(emoji) {
+    const layer = $("rx-burst-layer");
+    if (!layer) return;
+    const el = document.createElement("span");
+    el.className = "rx-burst-item";
+    el.textContent = emoji;
+    const dx = Math.round((Math.random() - 0.5) * 44);
+    el.style.setProperty("--dx", `${dx}px`);
+    layer.appendChild(el);
+    setTimeout(() => el.remove(), 1550);
+  }
+
   function updateRoomControls() {
     $("ico-room-play").innerHTML = state.playing
       ? `<rect x="5" y="4" width="3.5" height="12" rx="1"/><rect x="11.5" y="4" width="3.5" height="12" rx="1"/>`
       : `<path d="M6 4.5l10 5.5-10 5.5z" />`;
     $("room-time").textContent = `${fmtTime(state.posMs / 1000)} / ${fmtTime(state.durMs / 1000)}`;
+    const seek = $("room-seek");
+    if (seek) {
+      const pct = state.durMs > 0 ? Math.min(100, Math.round((state.posMs / state.durMs) * 100)) : Number(seek.value || 0);
+      seek.value = String(pct);
+      seek.style.background = `linear-gradient(90deg, #fff ${pct}%, rgba(255,255,255,0.2) ${pct}%)`;
+    }
+    const cnt = $("chat-head-count");
+    if (cnt) cnt.textContent = String(state.activeRoom?.users || 0);
   }
 
   function renderChat() {
@@ -1453,6 +1481,43 @@
   });
   $("btn-tap-play").addEventListener("click", () => { $("btn-tap-play").classList.add("hidden"); state.playing = true; postPlayerCommand(true); updateRoomControls(); });
   $("btn-room-play").addEventListener("click", () => { state.playing = !state.playing; postPlayerCommand(state.playing); updateRoomControls(); });
+  $("btn-room-back10")?.addEventListener("click", () => {
+    state.posMs = Math.max(0, state.posMs - 10000);
+    postPlayerCommand(state.playing, Math.floor(state.posMs / 1000));
+    updateRoomControls();
+  });
+  $("btn-room-fwd10")?.addEventListener("click", () => {
+    state.posMs = state.durMs > 0 ? Math.min(state.durMs, state.posMs + 10000) : state.posMs + 10000;
+    postPlayerCommand(state.playing, Math.floor(state.posMs / 1000));
+    updateRoomControls();
+  });
+  $("room-seek")?.addEventListener("input", (e) => {
+    const pct = Number(e.target.value) || 0;
+    e.target.style.background = `linear-gradient(90deg, #fff ${pct}%, rgba(255,255,255,0.2) ${pct}%)`;
+    if (state.durMs > 0) {
+      state.posMs = Math.round((pct / 100) * state.durMs);
+      $("room-time").textContent = `${fmtTime(state.posMs / 1000)} / ${fmtTime(state.durMs / 1000)}`;
+    }
+  });
+  $("room-seek")?.addEventListener("change", (e) => {
+    const pct = Number(e.target.value) || 0;
+    if (state.durMs > 0) postPlayerCommand(state.playing, Math.floor((pct / 100) * (state.durMs / 1000)));
+  });
+  $("btn-room-theater")?.addEventListener("click", () => {
+    const layout = $("room-layout");
+    const btn = $("btn-room-theater");
+    const on = layout?.classList.toggle("theater");
+    btn?.classList.toggle("active", Boolean(on));
+  });
+  $("room-react-bar")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-burst]");
+    if (!btn) return;
+    const em = btn.dataset.burst;
+    spawnReactionBurst(em);
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      try { state.ws.send(JSON.stringify({ request: true, id: state.wsSeq++, method: "react", data: { emoji: em } })); } catch { /* noop */ }
+    }
+  });
   $("btn-room-mute")?.addEventListener("click", () => {
     state.muted = !state.muted;
     const vid = $("player-stage")?.querySelector("video");
