@@ -66,7 +66,7 @@ async function signRequestHash(
   const sig = await crypto.subtle.sign(
     "HMAC",
     key,
-    enc.encode(`${tsMs}:${token}:${bodyLen}`)
+    enc.encode(`${tsMs}:${token || "null"}:${bodyLen}`)
   );
   return arrayBufferToBase64(sig);
 }
@@ -169,18 +169,9 @@ async function handleYtSearch(url: URL, origin: string | null): Promise<Response
     query: q,
   };
 
-  try {
-    const resp = await fetch("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (!resp.ok) {
-      return jsonResponse({ items: [], error: `YouTube HTTP ${resp.status}` }, resp.status, origin);
-    }
-    const data = (await resp.json()) as Record<string, unknown>;
+  const parseYtNodes = (data: unknown) => {
     const items: Array<{ id: string; title: string; channel: string; duration: string; thumb: string; url: string }> = [];
-
+    const seen = new Set<string>();
     const walk = (node: unknown) => {
       if (!node || typeof node !== "object" || items.length >= 12) return;
       if (Array.isArray(node)) {
@@ -189,7 +180,7 @@ async function handleYtSearch(url: URL, origin: string | null): Promise<Response
       }
       const obj = node as Record<string, unknown>;
       const vr = obj.videoRenderer as Record<string, unknown> | undefined;
-      if (vr && typeof vr.videoId === "string" && /^[a-zA-Z0-9_-]{11}$/.test(vr.videoId)) {
+      if (vr && typeof vr.videoId === "string" && /^[a-zA-Z0-9_-]{11}$/.test(vr.videoId) && !seen.has(vr.videoId)) {
         const titleRuns = ((vr.title as Record<string, unknown>)?.runs as Array<{ text?: string }>) || [];
         const title = titleRuns.map((r) => r.text || "").join("").trim();
         const ownerRuns = ((vr.ownerText as Record<string, unknown>)?.runs as Array<{ text?: string }>) || [];
@@ -197,6 +188,7 @@ async function handleYtSearch(url: URL, origin: string | null): Promise<Response
         const dur = ((vr.lengthText as Record<string, unknown>)?.simpleText as string) || "";
         const id = vr.videoId;
         if (title) {
+          seen.add(id);
           items.push({
             id,
             title,
@@ -211,7 +203,43 @@ async function handleYtSearch(url: URL, origin: string | null): Promise<Response
       for (const v of Object.values(obj)) walk(v);
     };
     walk(data);
-    return jsonResponse({ items }, 200, origin);
+    return items;
+  };
+
+  try {
+    const resp = await fetch("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Origin": "https://www.youtube.com",
+        "Referer": "https://www.youtube.com/",
+        "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+        "X-YouTube-Client-Name": "1",
+        "X-YouTube-Client-Version": "2.20250101.00.00",
+      },
+      body: JSON.stringify(payload),
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      const items = parseYtNodes(data);
+      if (items.length) return jsonResponse({ items, source: "innertube" }, 200, origin);
+    }
+    const htmlResp = await fetch(`https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&hl=ru`, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+      },
+    });
+    if (htmlResp.ok) {
+      const html = await htmlResp.text();
+      const m = html.match(/var ytInitialData = (\{.+?\});<\/script>/);
+      if (m) {
+        const items = parseYtNodes(JSON.parse(m[1]));
+        if (items.length) return jsonResponse({ items, source: "html" }, 200, origin);
+      }
+    }
+    return jsonResponse({ items: [], error: `YouTube unavailable (innertube=${resp.status}, html=${htmlResp.status})` }, 502, origin);
   } catch (err) {
     return jsonResponse({ items: [], error: String(err) }, 502, origin);
   }
