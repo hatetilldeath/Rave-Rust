@@ -830,6 +830,10 @@
     $('btn-upm-block').classList.toggle('hidden', isSelf);
     $('btn-upm-report')?.classList.toggle('hidden', isSelf);
     $('user-profile-modal').classList.remove('hidden');
+    const cachedProf = profileCache.get(Number(uid));
+    if (cachedProf && (Date.now() - cachedProf.at) < 60_000) {
+      handleEvent({ type: 'profileData', ok: true, userId: Number(uid), profile: cachedProf.data });
+    }
     send({ cmd: 'get_profile', userId: Number(uid) });
   }
   function closeUserProfile() {
@@ -1820,6 +1824,9 @@
         `;
         listEl.appendChild(div);
         appended += 1;
+        if (!own && document.hidden && c.text) {
+          sendNativeNotify(`${c.name || 'Комната'} · Rave-Rust`, String(c.text).slice(0, 120));
+        }
       }
       while (listEl.childElementCount > 200) {
         listEl.firstElementChild.remove();
@@ -1954,6 +1961,7 @@
         return;
       }
       const root = evt.profile || {};
+      cacheProfileData(evt.userId, root);
       const prof = (root.profile && typeof root.profile === 'object') ? root.profile : root;
       const stats = (root.statistics && typeof root.statistics === 'object') ? root.statistics : (root.stats || {});
       const statVal = (x) => (x && typeof x === 'object' && 'value' in x) ? x.value : x;
@@ -2220,10 +2228,16 @@
         renderBlocked();
       }
     } else if (evt.type === 'friends') {
+      const prevReqCount = state.friendRequestsLoaded ? (state.friendRequests || []).length : -1;
       state.friendsLoading = false;
       state.friends = evt.items || [];
       state.friendRequests = evt.requests || [];
+      state.friendRequestsLoaded = true;
       state.friendsError = evt.error || null;
+      if (prevReqCount >= 0 && state.friendRequests.length > prevReqCount) {
+        const latest = state.friendRequests[0];
+        sendNativeNotify('Новая заявка в друзья', latest?.name ? `${latest.name} хочет добавить вас в друзья` : 'Откройте раздел «Друзья»');
+      }
       renderFriends();
     } else if (evt.type === 'friendsRefresh') {
       requestFriends();
@@ -2271,7 +2285,7 @@
       }
       if (newUnread && state.soundNotify) playChime();
       if (newUnread && document.hidden) {
-        send({ cmd: 'notify_tray', title: 'Rave-Rust', body: 'Новое личное сообщение' });
+        sendNativeNotify('Rave-Rust', 'Новое личное сообщение');
       }
       state.dmThreads = incoming;
       if (evt.error) showToast(evt.error, 'err');
@@ -4885,6 +4899,38 @@
       stopMicTest();
       showToast('Нет доступа к микрофону', 'err');
     }
+  });
+  function sendNativeNotify(title, body) {
+    try {
+      if (localStorage.getItem('rave_native_notify') === '0') return;
+    } catch {}
+    send({ cmd: 'notify_tray', title: String(title || 'Rave-Rust').slice(0, 64), body: String(body || '').slice(0, 180) });
+  }
+  const notifyChk = $('chk-native-notify');
+  if (notifyChk) {
+    try { notifyChk.checked = localStorage.getItem('rave_native_notify') !== '0'; } catch {}
+    notifyChk.addEventListener('change', () => {
+      try { localStorage.setItem('rave_native_notify', notifyChk.checked ? '1' : '0'); } catch {}
+      showToast(notifyChk.checked ? 'Уведомления Windows включены' : 'Уведомления Windows выключены', 'ok');
+    });
+  }
+  // v0.70.0: In-memory profile cache (60s TTL) for instant reopen
+  const profileCache = new Map();
+  function cacheProfileData(uid, data) {
+    if (!uid || !data) return;
+    profileCache.set(Number(uid), { at: Date.now(), data });
+    if (profileCache.size > 32) {
+      const oldest = profileCache.keys().next().value;
+      profileCache.delete(oldest);
+    }
+  }
+  $('btn-upm-bio-save')?.addEventListener('click', () => {
+    const uid = Number(state.viewingProfileUid);
+    if (uid) profileCache.delete(uid);
+  });
+  $('upm-privacy-grid')?.addEventListener('change', () => {
+    const uid = Number(state.viewingProfileUid);
+    if (uid) profileCache.delete(uid);
   });
   populateAudioDevices();
   $('btn-settings-close')?.addEventListener('click', stopMicTest);
