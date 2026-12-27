@@ -47,17 +47,20 @@
     <!-- LOBBY VIEW (Option B: Cinematic MUBI / Apple TV style on pure #000) -->
     <section id="view-lobby" class="view">
       <div id="cinema-hero" class="cinema-hero">
-        <img id="hero-img" class="hero-bg" src="/posters/scifi.jpg" alt="" />
+        <img id="hero-img" class="hero-bg is-active" src="/posters/scifi.jpg" alt="" />
         <div class="hero-inner">
-          <h1 id="hero-title" class="hero-title">Интерстеллар</h1>
-          <p id="hero-sub" class="hero-sub">Разбор сцен и научные детали в открытой комнате YouTube. Можно присоединиться прямо сейчас.</p>
-          <div class="hero-actions">
-            <button id="btn-hero-join" type="button" class="hero-cta">
-              <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M5 3.5l12 6.5-12 6.5z"/></svg>
-              <span>Войти в комнату</span>
-            </button>
-            <div id="hero-viewers" class="hero-avs"></div>
+          <div id="hero-content" class="hero-content">
+            <h1 id="hero-title" class="hero-title">Интерстеллар</h1>
+            <p id="hero-sub" class="hero-sub">Разбор сцен и научные детали в открытой комнате YouTube. Можно присоединиться прямо сейчас.</p>
+            <div class="hero-actions">
+              <button id="btn-hero-join" type="button" class="hero-cta">
+                <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M5 3.5l12 6.5-12 6.5z"/></svg>
+                <span>Войти в комнату</span>
+              </button>
+              <div id="hero-viewers" class="hero-avs"></div>
+            </div>
           </div>
+          <div id="hero-dots" class="hero-dots" role="tablist" aria-label="Главные комнаты"></div>
         </div>
       </div>
 
@@ -96,7 +99,8 @@
     </section>
 
     <!-- WATCH ROOM VIEW -->
-    <section id="view-room" class="view page-pad hidden" aria-label="Комната просмотра">
+    <section id="view-room" class="view page-pad room-view hidden" aria-label="Комната просмотра">
+      <div id="room-ambient" class="room-ambient" aria-hidden="true"></div>
       <div class="room-topbar">
         <button id="btn-leave-room" type="button" class="text-btn back-btn">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -116,26 +120,34 @@
           <div class="stage-wrap">
             <div id="player-stage" class="player-stage"></div>
             <button id="btn-tap-play" type="button" class="tap-play-overlay hidden">
+              <img id="tap-play-poster" class="tap-play-poster" src="/posters/scifi.jpg" alt="" aria-hidden="true" />
               <span class="tap-play-circle" aria-hidden="true">
                 <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z" /></svg>
               </span>
-              <span>Нажмите, чтобы включить видео</span>
+              <span class="tap-play-label">Нажмите, чтобы включить видео</span>
             </button>
           </div>
 
-          <div class="player-bar">
-            <button id="btn-room-play" type="button" class="icon-btn" aria-label="Играть или пауза">
-              <svg id="ico-room-play" viewBox="0 0 20 20" fill="currentColor"><path d="M6 4.5l10 5.5-10 5.5z" /></svg>
-            </button>
-            <button id="btn-room-mute" type="button" class="icon-btn" aria-label="Звук">
-              <svg viewBox="0 0 20 20" fill="currentColor"><path d="M3 7.5h3.5L11 4v12l-4.5-3.5H3z"/><path d="M13.5 7.2a4 4 0 0 1 0 5.6M15.7 5a7 7 0 0 1 0 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-            </button>
+          <div class="seek-flush">
             <input id="room-seek" type="range" min="0" max="100" value="0" class="seek-slider" aria-label="Позиция воспроизведения" />
-            <span id="room-time" class="time-readout">00:00 / 00:00</span>
-            <button id="btn-room-sync" type="button" class="text-btn">Синхр.</button>
-            <button id="btn-room-fs" type="button" class="icon-btn" aria-label="На весь экран">
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5V3.5h4M12.5 3.5h4v4M16.5 12.5v4h-4M7.5 16.5h-4v-4"/></svg>
-            </button>
+          </div>
+
+          <div class="player-bar">
+            <div class="player-bar-left">
+              <button id="btn-room-play" type="button" class="icon-btn" aria-label="Играть или пауза">
+                <svg id="ico-room-play" viewBox="0 0 20 20" fill="currentColor"><path d="M6 4.5l10 5.5-10 5.5z" /></svg>
+              </button>
+              <button id="btn-room-mute" type="button" class="icon-btn" aria-label="Звук">
+                <svg viewBox="0 0 20 20" fill="currentColor"><path d="M3 7.5h3.5L11 4v12l-4.5-3.5H3z"/><path d="M13.5 7.2a4 4 0 0 1 0 5.6M15.7 5a7 7 0 0 1 0 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+              </button>
+              <span id="room-time" class="time-readout">00:00 / 00:00</span>
+            </div>
+            <div class="player-bar-right">
+              <button id="btn-room-sync" type="button" class="text-btn">Синхр.</button>
+              <button id="btn-room-fs" type="button" class="icon-btn" aria-label="На весь экран">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5V3.5h4M12.5 3.5h4v4M16.5 12.5v4h-4M7.5 16.5h-4v-4"/></svg>
+              </button>
+            </div>
           </div>
 
           <div id="room-participants" class="participants-strip" aria-label="Участники комнаты"></div>

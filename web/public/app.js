@@ -13,6 +13,10 @@
     apiLive: false,
     session: loadSession(),
     rooms: [],
+    heroItems: [],
+    heroIndex: 0,
+    heroTimer: 0,
+    heroFront: 0,
     heroRoom: null,
     activeRoom: null,
     ws: null,
@@ -355,26 +359,97 @@
     renderLobby();
   }
 
-  function renderHero(room) {
+  const prefersReducedMotion = () => {
+    try { return window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch { return false; }
+  };
+
+  function renderHeroDots() {
+    const dots = $("hero-dots");
+    if (!dots) return;
+    if (state.heroItems.length <= 1) { dots.innerHTML = ""; return; }
+    dots.innerHTML = state.heroItems.map((item, i) => `
+      <button type="button" role="tab" aria-selected="${i === state.heroIndex ? "true" : "false"}"
+        aria-label="${esc(item.title)}" class="hero-dot${i === state.heroIndex ? " active" : ""}" data-hero-idx="${i}">
+        <span class="hero-dot-fill"></span>
+      </button>
+    `).join("");
+  }
+
+  function stopHeroTimer() {
+    if (state.heroTimer) { clearInterval(state.heroTimer); state.heroTimer = 0; }
+  }
+
+  function startHeroTimer() {
+    stopHeroTimer();
+    if (state.heroItems.length <= 1 || state.view !== "lobby" || prefersReducedMotion()) return;
+    state.heroTimer = setInterval(() => {
+      if (state.view !== "lobby" || document.hidden) return;
+      const next = (state.heroIndex + 1) % state.heroItems.length;
+      setHeroIndex(next, true);
+    }, 7000);
+  }
+
+  function setHeroIndex(idx, animate = false) {
+    const room = state.heroItems[idx];
+    if (!room) return;
+    const changed = state.heroRoom && state.heroRoom.id !== room.id;
+    state.heroIndex = idx;
+    renderHero(room, animate && changed);
+    renderHeroDots();
+    startHeroTimer();
+  }
+
+  function renderHero(room, animate = false) {
     if (!room) return;
     state.heroRoom = room;
-    $("hero-img").src = safeUrl(room.thumb) || "/posters/scifi.jpg";
+    const nextUrl = safeUrl(room.thumb) || "/posters/scifi.jpg";
+    const hero = $("cinema-hero");
+    const current = $("hero-img");
+    if (animate && hero && current && current.getAttribute("src") !== nextUrl) {
+      const ghost = current.cloneNode(false);
+      ghost.removeAttribute("id");
+      ghost.classList.remove("is-active");
+      ghost.setAttribute("aria-hidden", "true");
+      ghost.style.opacity = "1";
+      hero.insertBefore(ghost, current.nextSibling);
+      current.src = nextUrl;
+      current.classList.remove("is-active");
+      void current.offsetWidth;
+      current.classList.add("is-active");
+      requestAnimationFrame(() => { ghost.style.opacity = "0"; });
+      setTimeout(() => ghost.remove(), 800);
+    } else if (current) {
+      current.src = nextUrl;
+      current.classList.add("is-active");
+    }
+    const content = $("hero-content");
+    if (animate && content) {
+      content.classList.remove("is-entering");
+      void content.offsetWidth;
+      content.classList.add("is-entering");
+    }
     $("hero-title").textContent = room.title;
     $("hero-sub").textContent = room.desc || `${providerLabel(room.provider)}. Открытая комната, можно присоединиться прямо сейчас.`;
     const avs = (room.avs || AVATARS).slice(0, 4);
     $("hero-viewers").innerHTML = `${avs.map((a) => `<img src="${esc(safeUrl(a))}" alt="" />`).join("")}<span>${room.users} зрителей</span>`;
   }
 
-  function renderCard(r) {
+  function renderCard(r, idx = 0) {
     const avs = (r.avs || AVATARS).slice(0, 3);
-    return `<button type="button" class="poster-card" data-room-id="${esc(r.id)}">
-      <div class="poster-frame"><img src="${esc(safeUrl(r.thumb) || "/posters/scifi.jpg")}" alt="" loading="lazy" /></div>
+    return `<button type="button" class="poster-card" style="--i:${idx}" data-room-id="${esc(r.id)}">
+      <div class="poster-frame">
+        <img src="${esc(safeUrl(r.thumb) || "/posters/scifi.jpg")}" alt="" loading="lazy" />
+        <span class="poster-play" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg></span>
+      </div>
       <div class="poster-meta">
         <div class="poster-text">
           <div class="poster-title">${esc(r.title)}</div>
-          <div class="poster-sub">${esc(providerLabel(r.provider))} · ${r.users} зрителей</div>
+          <div class="poster-sub-row">
+            <span class="poster-sub">${esc(providerLabel(r.provider))} · ${r.users} зрителей</span>
+            <div class="p-avs p-avs-mob">${avs.map((a) => `<img src="${esc(safeUrl(a))}" alt="" />`).join("")}</div>
+          </div>
         </div>
-        <div class="p-avs">${avs.map((a) => `<img src="${esc(safeUrl(a))}" alt="" />`).join("")}</div>
+        <div class="p-avs p-avs-desk">${avs.map((a) => `<img src="${esc(safeUrl(a))}" alt="" />`).join("")}</div>
       </div>
     </button>`;
   }
@@ -417,8 +492,12 @@
       return;
     }
 
-    const hero = filtered[0];
-    renderHero(hero);
+    state.heroItems = filtered.slice(0, Math.min(4, filtered.length));
+    state.heroIndex = 0;
+    renderHero(state.heroItems[0], false);
+    renderHeroDots();
+    startHeroTimer();
+
     const rest = filtered.slice(1);
     if (!rest.length) {
       feed.innerHTML = "";
@@ -426,13 +505,13 @@
     }
     const html = [];
     if (rest.length >= 2) {
-      html.push(`<div class="feed-row-asym">${renderCard(rest[0])}${renderCard(rest[1])}</div>`);
+      html.push(`<div class="feed-row-asym">${renderCard(rest[0], 0)}${renderCard(rest[1], 1)}</div>`);
       const tail = rest.slice(2);
       if (tail.length) {
-        html.push(`<div class="feed-row-3">${tail.map(renderCard).join("")}</div>`);
+        html.push(`<div class="feed-row-3">${tail.map((r, i) => renderCard(r, i + 2)).join("")}</div>`);
       }
     } else {
-      html.push(`<div class="feed-row-3">${rest.map(renderCard).join("")}</div>`);
+      html.push(`<div class="feed-row-3">${rest.map((r, i) => renderCard(r, i)).join("")}</div>`);
     }
     feed.innerHTML = html.join("");
   }
@@ -471,10 +550,11 @@
       $("btn-tap-play").classList.add("hidden");
     } else if (url.includes("soundcloud.com")) {
       const sc = `https://w.soundcloud.com/player/?url=${encodeURIComponent(url)}&color=%23ffffff&visual=true`;
-      stage.innerHTML = `<iframe src="${esc(sc)}" allow="autoplay" allowfullscreen></iframe>`;
+      stage.innerHTML = `<iframe src="${esc(sc)}" allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
       $("btn-tap-play").classList.add("hidden");
     } else {
-      stage.innerHTML = `<img src="/posters/scifi.jpg" alt="" style="width:100%;height:100%;object-fit:cover" />`;
+      const fallbackThumb = safeUrl(state.activeRoom?.thumb || "/posters/scifi.jpg");
+      stage.innerHTML = `<img src="${esc(fallbackThumb)}" alt="" style="width:100%;height:100%;object-fit:cover" />`;
       $("btn-tap-play").classList.add("hidden");
     }
   }
@@ -556,6 +636,11 @@
     state.durMs = 0;
     $("room-title").textContent = room.title;
     $("room-sub").textContent = `${providerLabel(room.provider)} · ${room.users || 1} зрителей`;
+    const poster = safeUrl(room.thumb) || "/posters/scifi.jpg";
+    const amb = $("room-ambient");
+    if (amb) amb.style.backgroundImage = `url("${poster}")`;
+    const tapPoster = $("tap-play-poster");
+    if (tapPoster) tapPoster.src = poster;
     renderPlayerEmbed(room.url);
     renderParticipants();
     renderChat();
@@ -604,8 +689,10 @@
           <div class="chat-text">${esc(m.text)}</div>
           <div class="chat-rx-row">
             ${Object.entries(m.rx || {}).map(([em, cnt]) => `<button type="button" class="chat-rx-btn active" data-rx-id="${esc(m.id)}" data-rx-em="${esc(em)}">${em} ${cnt}</button>`).join("")}
-            <button type="button" class="chat-rx-btn" data-rx-id="${esc(m.id)}" data-rx-em="👍">👍</button>
-            <button type="button" class="chat-rx-btn" data-reply-id="${esc(m.id)}">Ответить</button>
+            <span class="chat-hover-acts">
+              <button type="button" class="chat-rx-btn" data-rx-id="${esc(m.id)}" data-rx-em="👍">👍</button>
+              <button type="button" class="chat-rx-btn" data-reply-id="${esc(m.id)}">Ответить</button>
+            </span>
           </div>
         </div>
       </div>
@@ -621,6 +708,7 @@
     document.querySelectorAll("[data-nav]").forEach((el) => {
       el.classList.toggle("active", el.dataset.nav === name);
     });
+    if (name === "lobby") startHeroTimer(); else stopHeroTimer();
     if (name === "friends") { loadFriends(); renderDmThreads(); }
     if (name === "profile") openProfile(state.session?.userId || 0);
     window.scrollTo({ top: 0 });
@@ -698,7 +786,7 @@
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const cells = [];
-    for (let i = 125; i >= 0; i -= 1) {
+    for (let i = 181; i >= 0; i -= 1) {
       let lv = "";
       if (vm.dayMap) {
         const dt = new Date(today.getTime() - i * 86400000);
@@ -837,6 +925,14 @@
 
   $("btn-hero-join").addEventListener("click", () => {
     if (state.heroRoom) openRoom(state.heroRoom);
+  });
+
+  $("cinema-hero")?.addEventListener("mouseenter", stopHeroTimer);
+  $("cinema-hero")?.addEventListener("mouseleave", startHeroTimer);
+  $("hero-dots")?.addEventListener("click", (e) => {
+    const dot = e.target.closest("[data-hero-idx]");
+    if (!dot) return;
+    setHeroIndex(Number(dot.dataset.heroIdx), true);
   });
 
   document.addEventListener("click", (e) => {
