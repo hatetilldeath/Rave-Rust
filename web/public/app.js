@@ -845,7 +845,7 @@
         </button>`).join("")}</div>
       </div>` : ""}
     `;
-    $("btn-prof-login")?.addEventListener("click", () => $("sheet-auth").classList.remove("hidden"));
+    $("btn-prof-login")?.addEventListener("click", openAuthSheet);
   }
 
   async function openProfile(uid) {
@@ -1012,24 +1012,216 @@
   $("btn-close-create").addEventListener("click", () => $("sheet-create").classList.add("hidden"));
   $("sheet-create").addEventListener("click", (e) => { if (e.target === $("sheet-create")) $("sheet-create").classList.add("hidden"); });
 
-  $("btn-header-avatar").addEventListener("click", () => {
-    $("btn-auth-logout").classList.toggle("hidden", !state.session?.token);
+  const GOOGLE_CLIENT_ID = "357028413082-cmicufeck5hi8qvk2mthh9jinlo510s4.apps.googleusercontent.com";
+  const FACEBOOK_CLIENT_ID = "554984407980755";
+  let authPollTimer = 0;
+  let authPopup = null;
+
+  function stopAuthPoll() {
+    if (authPollTimer) { clearInterval(authPollTimer); authPollTimer = 0; }
+    if (authPopup && !authPopup.closed) { try { authPopup.close(); } catch { /* noop */ } }
+    authPopup = null;
+  }
+
+  function getOrCreateDeviceId() {
+    try {
+      const k = "rave_web_device_id";
+      let id = localStorage.getItem(k);
+      if (!id) {
+        id = crypto.randomUUID ? crypto.randomUUID() : `web-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+        localStorage.setItem(k, id);
+      }
+      return id;
+    } catch {
+      return `web-${Date.now()}`;
+    }
+  }
+
+  function showAuthIdle() {
+    stopAuthPoll();
+    $("auth-pending")?.classList.add("hidden");
+    const hasSess = Boolean(state.session?.token);
+    $("auth-account-box")?.classList.toggle("hidden", !hasSess);
+    $("auth-choices")?.classList.toggle("hidden", hasSess);
+    if (hasSess) {
+      $("auth-acc-av").src = safeUrl(state.session.avatar || "/avatars/av2.jpg");
+      $("auth-acc-name").textContent = state.session.name || `ID ${state.session.userId || ""}`;
+      $("auth-acc-sub").textContent = state.session.handle ? `@${String(state.session.handle).replace(/^@/, "")}` : (state.session.email || "Подключено");
+    }
+  }
+
+  function showAuthPending(text, fallbackUrl = "") {
+    $("auth-choices")?.classList.add("hidden");
+    $("auth-account-box")?.classList.add("hidden");
+    $("auth-pending")?.classList.remove("hidden");
+    $("auth-pending-text").textContent = text;
+    const link = $("auth-pending-link");
+    if (link) {
+      if (fallbackUrl) {
+        link.href = fallbackUrl;
+        link.classList.remove("hidden");
+      } else {
+        link.classList.add("hidden");
+      }
+    }
+  }
+
+  function openAuthSheet() {
+    showAuthIdle();
     $("sheet-auth").classList.remove("hidden");
+  }
+
+  async function finalizeAuth(provider, authData, userInfo) {
+    showAuthPending("Завершаем вход в Rave...");
+    const deviceId = getOrCreateDeviceId();
+    const ssaid = deviceId.replace(/-/g, "");
+    const resp = await fetch("/api/auth/complete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider, authData, userInfo, deviceId, ssaid, lang: "ru" }),
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok || !json.session?.token) {
+      throw new Error(json.error || `HTTP ${resp.status}`);
+    }
+    stopAuthPoll();
+    saveSession(json.session);
+    $("sheet-auth").classList.add("hidden");
+    showToast(`Добро пожаловать, ${json.session.name || "Rave"}!`);
+    loadRooms();
+  }
+
+  function startBrowserLogin(provider) {
+    if (!state.apiLive) {
+      showToast("Вход доступен только через подключённый Cloudflare Worker");
+      return;
+    }
+    stopAuthPoll();
+    const sessionId = crypto.randomUUID ? crypto.randomUUID().replace(/-/g, "") : `${Date.now()}${Math.floor(Math.random() * 1e6)}`;
+    const appId = provider === "google" ? GOOGLE_CLIENT_ID : FACEBOOK_CLIENT_ID;
+    const loginUrl = `https://rave.io/login.html?provider=${provider}&appId=${appId}&si=${sessionId}`;
+    authPopup = window.open(loginUrl, "rave_auth", "width=500,height=660,menubar=no,toolbar=no");
+    showAuthPending(
+      `Завершите вход в ${provider === "google" ? "Google" : "Facebook"} в открывшемся окне...`,
+      loginUrl
+    );
+    const startedAt = Date.now();
+    authPollTimer = setInterval(async () => {
+      if (Date.now() - startedAt > 5 * 60 * 1000) {
+        stopAuthPoll();
+        showAuthIdle();
+        showToast("Время ожидания входа истекло");
+        return;
+      }
+      try {
+        const resp = await fetch(`/api/rave/desktop/session/${encodeURIComponent(sessionId)}`);
+        if (resp.status === 404) return;
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const accessToken = data?.authData?.accessToken || "";
+        const id = data?.authData?.id || "";
+        if (!accessToken || !id) {
+          stopAuthPoll();
+          showAuthIdle();
+          showToast("Вход отменён");
+          return;
+        }
+        clearInterval(authPollTimer);
+        authPollTimer = 0;
+        const authData = provider === "google"
+          ? { id_token: accessToken, id }
+          : { access_token: accessToken, id };
+        const userInfo = {
+          name: data?.userInfo?.name || "Rave User",
+          avatar: data?.userInfo?.avatar || "",
+          email: data?.userInfo?.email || "",
+        };
+        await finalizeAuth(provider, authData, userInfo);
+      } catch (err) {
+        stopAuthPoll();
+        showAuthIdle();
+        showToast(`Ошибка входа: ${err.message}`);
+      }
+    }, 2000);
+  }
+
+  async function startMojoLogin(email) {
+    if (!state.apiLive) {
+      showToast("Вход по почте доступен только через Cloudflare Worker");
+      return;
+    }
+    stopAuthPoll();
+    showAuthPending("Отправляем письмо со ссылкой...");
+    try {
+      const resp = await fetch("/api/auth/mojo/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, lang: "ru" }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.stateId) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+      showAuthPending(`Письмо отправлено на ${email}. Нажмите ссылку в письме, и вход завершится сам.`);
+      const startedAt = Date.now();
+      authPollTimer = setInterval(async () => {
+        if (Date.now() - startedAt > 5 * 60 * 1000) {
+          stopAuthPoll();
+          showAuthIdle();
+          showToast("Время ожидания ссылки истекло");
+          return;
+        }
+        try {
+          const stResp = await fetch(`/api/auth/mojo/status?state_id=${encodeURIComponent(data.stateId)}`);
+          if (!stResp.ok) return;
+          const st = await stResp.json();
+          if (!st.authenticated) return;
+          clearInterval(authPollTimer);
+          authPollTimer = 0;
+          await finalizeAuth("mojo", st.authData, st.userInfo);
+        } catch (err) {
+          stopAuthPoll();
+          showAuthIdle();
+          showToast(`Ошибка входа: ${err.message}`);
+        }
+      }, 2500);
+    } catch (err) {
+      showAuthIdle();
+      showToast(`Email вход: ${err.message}`);
+    }
+  }
+
+  $("btn-header-avatar").addEventListener("click", openAuthSheet);
+  $("btn-close-auth").addEventListener("click", () => { stopAuthPoll(); $("sheet-auth").classList.add("hidden"); });
+  $("sheet-auth").addEventListener("click", (e) => { if (e.target === $("sheet-auth")) { stopAuthPoll(); $("sheet-auth").classList.add("hidden"); } });
+  $("btn-auth-cancel")?.addEventListener("click", showAuthIdle);
+  $("btn-login-google")?.addEventListener("click", () => startBrowserLogin("google"));
+  $("btn-login-facebook")?.addEventListener("click", () => startBrowserLogin("facebook"));
+  $("auth-email-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const email = $("auth-email-input")?.value.trim() || "";
+    if (!email) return;
+    startMojoLogin(email);
   });
-  $("btn-close-auth").addEventListener("click", () => $("sheet-auth").classList.add("hidden"));
-  $("sheet-auth").addEventListener("click", (e) => { if (e.target === $("sheet-auth")) $("sheet-auth").classList.add("hidden"); });
 
   $("auth-token-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const token = $("auth-token-input").value.trim().replace(/^r:/i, "");
     const uid = Number($("auth-uid-input").value.trim()) || 0;
     if (!token) return;
-    saveSession({ token, userId: uid, name: uid ? `ID ${uid}` : "Rave", ssaid: crypto.randomUUID ? crypto.randomUUID().replace(/-/g, "") : String(Date.now()) });
+    const deviceId = getOrCreateDeviceId();
+    saveSession({ token, userId: uid, name: uid ? `ID ${uid}` : "Rave", deviceId, ssaid: deviceId.replace(/-/g, "") });
     $("sheet-auth").classList.add("hidden");
     showToast("Сессия сохранена на устройстве");
     loadRooms();
   });
-  $("btn-auth-logout").addEventListener("click", () => { saveSession(null); $("sheet-auth").classList.add("hidden"); showToast("Вы вышли из аккаунта"); loadRooms(); });
+  $("btn-auth-logout").addEventListener("click", () => {
+    stopAuthPoll();
+    saveSession(null);
+    $("sheet-auth").classList.add("hidden");
+    showToast("Вы вышли из аккаунта");
+    loadRooms();
+  });
 
   $("create-url-form").addEventListener("submit", (e) => {
     e.preventDefault();

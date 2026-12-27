@@ -1,12 +1,24 @@
 export interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
   RAVE_HMAC_SECRET?: string;
+  MOJO_API_KEY?: string;
 }
 
 const API_BASES = [
   "https://api.red.wemesh.ca",
   "https://api1.a-l-p-a.com",
 ];
+const PARSE_BASES = [
+  "https://api.soborol.com/",
+  "https://api5.a-l-p-a.com/",
+];
+const MOJO_BASES = [
+  "https://api.mojoauth.com/",
+  "https://auth.a-l-p-a.com/",
+];
+const PARSE_APP_ID = "83a03c48-0f97-4f01-8a80-f603ea2a2270";
+const PARSE_CLIENT_VERSION = "js3.4.1";
+const MOJO_REDIRECT_URL = "https://rave.watch/mojoauth";
 
 const CLIENT_VERSION = "1.19.1.2.0";
 const WEMESH_PLATFORM = "Desktop";
@@ -302,6 +314,268 @@ async function handleMercuryWs(url: URL, request: Request): Promise<Response> {
   } as ResponseInit & { webSocket: WebSocket });
 }
 
+async function gatekeeperCall(
+  env: Env,
+  method: string,
+  subPath: string,
+  token: string,
+  ssaid: string,
+  bodyObj?: unknown
+): Promise<{ status: number; text: string; json: Record<string, unknown> | null }> {
+  const bodyStr = bodyObj !== undefined ? JSON.stringify(bodyObj) : "";
+  const bodyBytes = new TextEncoder().encode(bodyStr);
+  const ts = Date.now();
+  const requestHash = await signRequestHash(
+    env.RAVE_HMAC_SECRET || "",
+    ts,
+    token,
+    bodyBytes.byteLength
+  );
+  const hdrs = new Headers();
+  hdrs.set("Content-Type", "application/json");
+  hdrs.set("WeMesh-Platform", WEMESH_PLATFORM);
+  hdrs.set("Client-Version", CLIENT_VERSION);
+  hdrs.set("Wemesh-Api-Version", WEMESH_API_VERSION);
+  hdrs.set("X-Challenge-Support", CHALLENGE_SUPPORT);
+  hdrs.set("request-ts", String(ts));
+  hdrs.set("ssaid", ssaid || "web-device");
+  hdrs.set("request-hash", requestHash);
+  if (token) hdrs.set("authorization", `bearer ${token}`);
+
+  let lastResp: Response | null = null;
+  for (const base of API_BASES) {
+    try {
+      const resp = await fetch(`${base}/${subPath}`, {
+        method,
+        headers: hdrs,
+        body: bodyObj !== undefined ? bodyBytes : undefined,
+      });
+      lastResp = resp;
+      if (resp.status < 500) break;
+    } catch { /* try backup */ }
+  }
+  if (!lastResp) throw new Error("Upstream Rave API unreachable");
+  const text = await lastResp.text();
+  let json: Record<string, unknown> | null = null;
+  try { json = JSON.parse(text) as Record<string, unknown>; } catch { /* noop */ }
+  return { status: lastResp.status, text, json };
+}
+
+async function mojoCall(
+  env: Env,
+  method: string,
+  path: string,
+  bodyObj?: unknown
+): Promise<{ status: number; text: string; json: Record<string, unknown> | null }> {
+  if (!env.MOJO_API_KEY) throw new Error("MOJO_API_KEY is not configured on this Worker.");
+  let lastResp: Response | null = null;
+  for (const base of MOJO_BASES) {
+    try {
+      const resp = await fetch(`${base}${path.replace(/^\/+/, "")}`, {
+        method,
+        headers: {
+          "X-API-Key": env.MOJO_API_KEY,
+          "Content-Type": "application/json",
+        },
+        body: bodyObj !== undefined ? JSON.stringify(bodyObj) : undefined,
+      });
+      lastResp = resp;
+      if (resp.status < 500) break;
+    } catch { /* try backup */ }
+  }
+  if (!lastResp) throw new Error("MojoAuth unreachable");
+  const text = await lastResp.text();
+  let json: Record<string, unknown> | null = null;
+  try { json = JSON.parse(text) as Record<string, unknown>; } catch { /* noop */ }
+  return { status: lastResp.status, text, json };
+}
+
+async function parseCreateUser(bodyObj: Record<string, unknown>): Promise<Record<string, unknown>> {
+  let lastErr = "Parse server unreachable";
+  for (const base of PARSE_BASES) {
+    try {
+      const resp = await fetch(`${base}parse/users`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bodyObj),
+      });
+      const text = await resp.text();
+      if (resp.ok) return JSON.parse(text) as Record<string, unknown>;
+      lastErr = `Parse HTTP ${resp.status}: ${text.slice(0, 180)}`;
+      if (resp.status < 500) throw new Error(lastErr);
+    } catch (e) {
+      lastErr = String(e);
+      if (lastErr.includes("Parse HTTP 4")) throw e;
+    }
+  }
+  throw new Error(lastErr);
+}
+
+function applyLoginFields(sess: Record<string, unknown>, payload: Record<string, unknown> | null) {
+  if (!payload) return;
+  const root = (payload.data && typeof payload.data === "object" ? payload.data : payload) as Record<string, unknown>;
+  const rawId = root.id;
+  if (typeof rawId === "number" || (typeof rawId === "string" && /^\d+$/.test(rawId))) {
+    sess.userId = Number(rawId);
+  }
+  for (const key of ["name", "handle", "email", "country"]) {
+    const val = root[key];
+    if (typeof val === "string" && val.trim()) sess[key] = val.trim();
+  }
+  const dispAv = root.displayAvatar || root.display_avatar;
+  if (typeof dispAv === "string" && dispAv.trim()) {
+    sess.avatar = dispAv.trim();
+  } else if (root.avatars && typeof root.avatars === "object") {
+    const avs = root.avatars as Record<string, unknown>;
+    for (const k of ["large", "medium", "small", "original", "default"]) {
+      if (typeof avs[k] === "string" && (avs[k] as string).trim()) {
+        sess.avatar = (avs[k] as string).trim();
+        break;
+      }
+    }
+  } else if (typeof root.avatar === "string" && root.avatar.trim()) {
+    sess.avatar = root.avatar.trim();
+  }
+}
+
+async function handleMojoStart(request: Request, env: Env, origin: string | null): Promise<Response> {
+  try {
+    const body = (await request.json()) as { email?: string; lang?: string };
+    const email = String(body.email || "").trim();
+    const lang = String(body.lang || "ru").trim() || "ru";
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return jsonResponse({ error: "Введите корректный email" }, 400, origin);
+    }
+    const path = `users/magiclink?language=${encodeURIComponent(lang)}&redirect_url=${encodeURIComponent(MOJO_REDIRECT_URL)}`;
+    const res = await mojoCall(env, "POST", path, { email });
+    if (res.status < 200 || res.status >= 300) {
+      return jsonResponse({ error: res.json?.message || res.text.slice(0, 180) || `MojoAuth HTTP ${res.status}` }, res.status, origin);
+    }
+    const stateId = String(res.json?.state_id || "");
+    if (!stateId) return jsonResponse({ error: "MojoAuth не вернул state_id" }, 502, origin);
+    return jsonResponse({ stateId }, 200, origin);
+  } catch (err) {
+    return jsonResponse({ error: String(err) }, 502, origin);
+  }
+}
+
+async function handleMojoStatus(url: URL, env: Env, origin: string | null): Promise<Response> {
+  const stateId = (url.searchParams.get("state_id") || "").trim();
+  if (!stateId) return jsonResponse({ error: "Missing state_id" }, 400, origin);
+  try {
+    const res = await mojoCall(env, "GET", `users/status?state_id=${encodeURIComponent(stateId)}`);
+    if (res.status < 200 || res.status >= 300) {
+      return jsonResponse({ error: res.json?.message || `MojoAuth HTTP ${res.status}` }, res.status, origin);
+    }
+    const data = res.json || {};
+    if (data.authenticated !== true) return jsonResponse({ authenticated: false }, 200, origin);
+    const user = (data.user || {}) as Record<string, unknown>;
+    const oauth = (data.oauth || {}) as Record<string, unknown>;
+    const identifier = String(user.identifier || "");
+    const idToken = String(oauth.id_token || "");
+    if (!identifier || !idToken) {
+      return jsonResponse({ error: "MojoAuth не вернул identifier или id_token" }, 502, origin);
+    }
+    const name = identifier.split("@")[0] || "Rave User";
+    return jsonResponse({
+      authenticated: true,
+      authData: { id: identifier, id_token: idToken },
+      userInfo: { name, avatar: "", email: identifier },
+    }, 200, origin);
+  } catch (err) {
+    return jsonResponse({ error: String(err) }, 502, origin);
+  }
+}
+
+async function handleAuthComplete(request: Request, env: Env, origin: string | null): Promise<Response> {
+  if (!env.RAVE_HMAC_SECRET) {
+    return jsonResponse({ error: "RAVE_HMAC_SECRET is not configured" }, 500, origin);
+  }
+  try {
+    const body = (await request.json()) as {
+      provider?: string;
+      authData?: Record<string, unknown>;
+      userInfo?: { name?: string; avatar?: string; email?: string };
+      deviceId?: string;
+      ssaid?: string;
+      lang?: string;
+    };
+    const provider = String(body.provider || "").trim().toLowerCase();
+    if (!["google", "facebook", "mojo"].includes(provider)) {
+      return jsonResponse({ error: "Unsupported provider" }, 400, origin);
+    }
+    const authData = body.authData || {};
+    const userInfo = body.userInfo || {};
+    const deviceId = String(body.deviceId || crypto.randomUUID()).trim();
+    const ssaid = String(body.ssaid || deviceId.replace(/-/g, "")).trim();
+    const lang = String(body.lang || "ru").trim() || "ru";
+
+    // Step 1: prelink (best-effort)
+    try {
+      await gatekeeperCall(env, "POST", `auth2/${provider}/prelink`, "", ssaid, { authData, deviceId });
+    } catch { /* ignore best-effort */ }
+
+    // Step 2: Parse social login
+    const parseRes = await parseCreateUser({
+      authData: { [provider]: authData },
+      _ApplicationId: PARSE_APP_ID,
+      _ClientVersion: PARSE_CLIENT_VERSION,
+      _InstallationId: deviceId,
+    });
+    const parseObjectId = String(parseRes.objectId || "");
+    const rawSessionToken = String(parseRes.sessionToken || "");
+    if (!parseObjectId || !rawSessionToken) {
+      return jsonResponse({ error: "Parse не вернул sessionToken" }, 502, origin);
+    }
+    const bearer = rawSessionToken.replace(/^r:/i, "");
+
+    // Step 3: auth2/{provider}/login
+    const platRes = await gatekeeperCall(env, "POST", `auth2/${provider}/login`, bearer, ssaid, {
+      deviceId,
+      platform: provider,
+      lang,
+      parseId: parseObjectId,
+      parseToken: bearer,
+      platId: String(authData.id || ""),
+      name: String(userInfo.name || ""),
+      avatar: String(userInfo.avatar || ""),
+      email: String(userInfo.email || ""),
+    });
+    if (platRes.status >= 400) {
+      return jsonResponse({ error: platRes.json?.message || platRes.text.slice(0, 200) || `auth2/${provider}/login HTTP ${platRes.status}` }, platRes.status, origin);
+    }
+
+    // Step 4: auth/login (quickLogin)
+    const quickRes = await gatekeeperCall(env, "POST", "auth/login", bearer, ssaid, {
+      deviceId,
+      machineId: ssaid,
+      lang,
+    });
+    if (quickRes.status >= 400) {
+      return jsonResponse({ error: quickRes.json?.message || quickRes.text.slice(0, 200) || `auth/login HTTP ${quickRes.status}` }, quickRes.status, origin);
+    }
+
+    const session: Record<string, unknown> = {
+      provider,
+      parseObjectId,
+      token: bearer,
+      userId: 0,
+      name: String(userInfo.name || "Rave User"),
+      handle: "",
+      avatar: String(userInfo.avatar || ""),
+      email: String(userInfo.email || ""),
+      country: "",
+      deviceId,
+      ssaid,
+    };
+    applyLoginFields(session, platRes.json);
+    applyLoginFields(session, quickRes.json);
+    return jsonResponse({ session }, 200, origin);
+  } catch (err) {
+    return jsonResponse({ error: String(err) }, 502, origin);
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -312,7 +586,22 @@ export default {
     }
 
     if (url.pathname === "/api/health") {
-      return jsonResponse({ ok: true, mode: "rave-web-edge", signed: Boolean(env.RAVE_HMAC_SECRET) }, 200, origin);
+      return jsonResponse({
+        ok: true,
+        mode: "rave-web-edge",
+        signed: Boolean(env.RAVE_HMAC_SECRET),
+        mojo: Boolean(env.MOJO_API_KEY),
+      }, 200, origin);
+    }
+
+    if (url.pathname === "/api/auth/mojo/start" && request.method === "POST") {
+      return handleMojoStart(request, env, origin);
+    }
+    if (url.pathname === "/api/auth/mojo/status" && request.method === "GET") {
+      return handleMojoStatus(url, env, origin);
+    }
+    if (url.pathname === "/api/auth/complete" && request.method === "POST") {
+      return handleAuthComplete(request, env, origin);
     }
 
     if (url.pathname === "/api/yt-search" && request.method === "GET") {
