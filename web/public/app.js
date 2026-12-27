@@ -1097,7 +1097,9 @@
       return;
     }
     stopAuthPoll();
-    const sessionId = crypto.randomUUID ? crypto.randomUUID().replace(/-/g, "") : `${Date.now()}${Math.floor(Math.random() * 1e6)}`;
+    const deviceId = getOrCreateDeviceId();
+    const ssaid = deviceId.replace(/-/g, "");
+    const sessionId = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-0000-4000-8000-${Math.floor(Math.random() * 1e12).toString(16).padStart(12, "0")}`;
     const appId = provider === "google" ? GOOGLE_CLIENT_ID : FACEBOOK_CLIENT_ID;
     const loginUrl = `https://rave.io/login.html?provider=${provider}&appId=${appId}&si=${sessionId}`;
     authPopup = window.open(loginUrl, "rave_auth", "width=500,height=660,menubar=no,toolbar=no");
@@ -1114,7 +1116,9 @@
         return;
       }
       try {
-        const resp = await fetch(`/api/rave/desktop/session/${encodeURIComponent(sessionId)}`);
+        const resp = await fetch(`/api/rave/desktop/session/${encodeURIComponent(sessionId)}`, {
+          headers: { "X-Rave-SSAID": ssaid },
+        });
         if (resp.status === 404) return;
         if (!resp.ok) return;
         const data = await resp.json();
