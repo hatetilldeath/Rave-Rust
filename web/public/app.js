@@ -389,10 +389,30 @@
     }).filter((r) => r.id);
   }
 
+  function setModeNotice(text, isError = false, showRetry = false) {
+    const bar = $("mode-notice");
+    const span = $("mode-notice-text");
+    const retry = $("btn-retry-rooms");
+    if (!bar || !span) return;
+    if (!text) { bar.classList.add("hidden"); return; }
+    span.textContent = text;
+    bar.classList.toggle("is-error", isError);
+    bar.classList.remove("hidden");
+    retry?.classList.toggle("hidden", !showRetry);
+  }
+
+  function renderLobbySkeleton() {
+    const feed = $("room-grid");
+    if (!feed) return;
+    feed.innerHTML = `<div class="feed-row-asym"><div class="skel-card"></div><div class="skel-card"></div></div><div class="feed-row-3"><div class="skel-card"></div><div class="skel-card"></div><div class="skel-card"></div></div>`;
+  }
+
   async function loadRooms() {
-    const notice = $("mode-notice");
+    const refBtn = $("btn-refresh-rooms");
     if (state.apiLive && state.session?.token) {
-      notice.classList.add("hidden");
+      setModeNotice("");
+      refBtn?.classList.add("spinning");
+      if (!state.rooms.length || state.rooms[0]?.id?.startsWith("demo-")) renderLobbySkeleton();
       const dev = encodeURIComponent(state.session.deviceId || getOrCreateDeviceId());
       const mkPath = (kind, lim) =>
         `meshes/self?deviceId=${dev}&public=${kind === "public"}&friends=${kind === "friends"}&local=${kind === "local"}&invited=${kind === "invited"}&limit=${lim}&lang=en`;
@@ -417,31 +437,31 @@
             errs.push(res.reason?.message || "err");
           }
         }
+        refBtn?.classList.remove("spinning");
         if (merged.length) {
           state.rooms = merged;
           renderLobby();
           return;
         }
+        state.rooms = [];
+        renderLobby();
         if (errs.length === results.length) {
-          notice.textContent = `Ошибка загрузки комнат (${errs[0]}).`;
-          notice.classList.remove("hidden");
+          setModeNotice(`Не удалось загрузить живые комнаты: ${errs[0]}`, true, true);
         } else {
-          notice.textContent = "Активных комнат сейчас нет. Создайте свою!";
-          notice.classList.remove("hidden");
-          state.rooms = [];
-          renderLobby();
-          return;
+          setModeNotice("Активных комнат сейчас нет. Создайте первую!", false, true);
         }
+        return;
       } catch (err) {
-        notice.textContent = `Ошибка загрузки комнат (${err.message}).`;
-        notice.classList.remove("hidden");
+        refBtn?.classList.remove("spinning");
+        state.rooms = [];
+        renderLobby();
+        setModeNotice(`Не удалось загрузить живые комнаты: ${err.message}`, true, true);
+        return;
       }
     } else if (state.apiLive) {
-      notice.textContent = "Войдите в аккаунт Rave, чтобы видеть живые комнаты и друзей.";
-      notice.classList.remove("hidden");
+      setModeNotice("Демо-режим. Войдите в аккаунт Rave, чтобы видеть живые комнаты и друзей.");
     } else {
-      notice.textContent = "Локальный предпросмотр. Подключите Cloudflare Worker для живых комнат.";
-      notice.classList.remove("hidden");
+      setModeNotice("Локальный предпросмотр.");
     }
     state.rooms = DEMO_ROOMS;
     renderLobby();
@@ -554,11 +574,13 @@
       const pct = e.durMs > 0 ? Math.min(100, Math.round((e.posMs / e.durMs) * 100)) : 0;
       const thumb = safeUrl(e.thumb || "/posters/scifi.jpg");
       return `<button type="button" class="continue-item" data-resume-url="${esc(e.url)}" data-resume-title="${esc(e.title)}">
-        <img class="continue-thumb" src="${esc(thumb)}" alt="" loading="lazy" />
+        <div class="continue-thumb-wrap">
+          <img class="continue-thumb" src="${esc(thumb)}" alt="" loading="lazy" />
+          <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+        </div>
         <div class="continue-meta">
           <div class="continue-title">${esc(e.title)}</div>
           <div class="continue-sub">${esc(fmtTime((e.posMs || 0) / 1000))}</div>
-          <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
         </div>
       </button>`;
     }).join("");
@@ -880,65 +902,126 @@
     today.setHours(0, 0, 0, 0);
     const cells = [];
     for (let i = 181; i >= 0; i -= 1) {
+      const dt = new Date(today.getTime() - i * 86400000);
+      const dateLbl = dt.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
       let lv = "";
+      let mins = 0;
       if (vm.dayMap) {
-        const dt = new Date(today.getTime() - i * 86400000);
-        const val = vm.dayMap.get(`${dt.getFullYear()}-${dt.getMonth()}-${dt.getDate()}`) || 0;
-        lv = val <= 0 ? "" : val < 30 ? "lv1" : val < 90 ? "lv2" : val < 180 ? "lv3" : "lv4";
+        mins = vm.dayMap.get(`${dt.getFullYear()}-${dt.getMonth()}-${dt.getDate()}`) || 0;
+        lv = mins <= 0 ? "" : mins < 30 ? "lv1" : mins < 90 ? "lv2" : mins < 180 ? "lv3" : "lv4";
       } else {
         const h = Math.sin((i + 1) * 12.9898) * 43758.5453;
         const r = h - Math.floor(h);
         lv = r < 0.36 ? "" : r < 0.62 ? "lv1" : r < 0.8 ? "lv2" : r < 0.92 ? "lv3" : "lv4";
+        mins = lv === "" ? 0 : lv === "lv1" ? 20 : lv === "lv2" ? 65 : lv === "lv3" ? 130 : 210;
       }
-      cells.push(`<div class="hm-cell ${lv}"></div>`);
+      cells.push(`<div class="hm-cell ${lv}" title="${esc(dateLbl)}: ${mins} мин"></div>`);
     }
+    const totalP = vm.providers.reduce((acc, [, v]) => acc + (Number(v) || 0), 0) || 1;
     const maxP = vm.providers.length ? Number(vm.providers[0][1]) : 1;
+    const cover = safeUrl(vm.cover || vm.videos?.[0]?.thumb || "/posters/cosmos.jpg");
+    const tabsData = {
+      history: vm.videos || [],
+      top: vm.topVideos || [],
+      likes: vm.likes || [],
+    };
+    const renderVids = (arr) => arr.length
+      ? `<div class="pf-vid-grid">${arr.map((v) => `<button type="button" class="pf-vid-card" data-launch-url="${esc(v.url)}" data-launch-title="${esc(v.title)}" data-launch-thumb="${esc(v.thumb)}">
+          <img src="${esc(safeUrl(v.thumb) || "/posters/scifi.jpg")}" alt="" loading="lazy" />
+          <div><div class="pv-vid-title">${esc(v.title)}</div><div class="pv-vid-sub">${esc(v.prov)}</div></div>
+        </button>`).join("")}</div>`
+      : `<div class="empty-state">Список пока пуст.</div>`;
+
     root.innerHTML = `
-      <div class="profile-banner-card">
-        <div class="profile-banner"></div>
-        <div class="profile-banner-body">
-          <div class="profile-head-v3">
-            <span class="profile-av-ring"><span class="avatar avatar-lg"><img src="${esc(safeUrl(vm.avatar) || AVATARS[1])}" alt="" /></span></span>
-            <button type="button" class="btn-secondary" id="btn-prof-login">${state.session?.token ? "Аккаунт" : "Войти в Rave"}</button>
+      <div class="pf-hero">
+        <img class="pf-hero-bg" src="${esc(cover)}" alt="" aria-hidden="true" />
+        <div class="pf-hero-inner">
+          <div class="pf-identity">
+            <div class="pf-id-left">
+              <div class="pf-av-wrap">
+                <img class="pf-av" src="${esc(safeUrl(vm.avatar) || AVATARS[1])}" alt="" />
+                ${vm.online ? `<span class="pf-online" aria-label="В сети"></span>` : ""}
+              </div>
+              <div style="min-width:0">
+                <h1 class="pf-name">${esc(vm.name)}</h1>
+                <p class="pf-meta">${esc(vm.handle)}${vm.country ? ` · ${esc(vm.country)}` : ""}${vm.joined ? ` · с ${esc(vm.joined)} г.` : ""}${vm.online ? ` · <span class="status-inline">В сети</span>` : ""}</p>
+              </div>
+            </div>
+            <div class="pf-actions">
+              <button type="button" class="btn-secondary" id="btn-prof-login">${state.session?.token ? "Аккаунт" : "Войти в Rave"}</button>
+            </div>
           </div>
-          <div>
-            <h1 class="profile-name">${esc(vm.name)}</h1>
-            <p class="profile-sub">${esc(vm.handle)}${vm.country ? ` · ${esc(vm.country)}` : ""}${vm.joined ? ` · с ${esc(vm.joined)} г.` : ""}${vm.online ? ` · <span class="status-inline">В сети</span>` : ""}</p>
-          </div>
-          ${vm.bio ? `<p class="profile-bio">${esc(vm.bio)}</p>` : ""}
+          ${vm.bio ? `<p class="pf-bio">${esc(vm.bio)}</p>` : ""}
         </div>
       </div>
-      <div class="stats-row">
-        <div class="stat-box"><div class="stat-val">${vm.friends}</div><div class="stat-lbl">Друзей</div></div>
-        <div class="stat-box"><div class="stat-val">${fmtMinutes(vm.minutes)}</div><div class="stat-lbl">Просмотрено</div></div>
-        <div class="stat-box"><div class="stat-val">${fmtMinutes(vm.longestSession)}</div><div class="stat-lbl">Макс. сессия</div></div>
-        <div class="stat-box"><div class="stat-val">${vm.maxHosted}</div><div class="stat-lbl">Пик в комнате</div></div>
+
+      <div class="pf-body">
+        <div class="pf-stats">
+          <div class="pf-stat"><div class="pf-stat-val">${vm.friends}</div><div class="pf-stat-lbl">Друзей</div></div>
+          <div class="pf-stat"><div class="pf-stat-val">${fmtMinutes(vm.minutes)}</div><div class="pf-stat-lbl">Просмотрено</div></div>
+          <div class="pf-stat"><div class="pf-stat-val">${fmtMinutes(vm.longestSession)}</div><div class="pf-stat-lbl">Макс. сессия</div></div>
+          <div class="pf-stat"><div class="pf-stat-val">${vm.maxHosted}</div><div class="pf-stat-lbl">Пик в комнате</div></div>
+        </div>
+
+        <div class="pf-grid">
+          <div class="pf-col-main">
+            <div>
+              <div class="pf-sec-head">
+                <h2 class="section-title">Активность</h2>
+                <span class="hm-legend">Меньше <span class="hm-dot"></span><span class="hm-dot lv1"></span><span class="hm-dot lv2"></span><span class="hm-dot lv3"></span><span class="hm-dot lv4"></span> Больше</span>
+              </div>
+              <div class="heatmap">${cells.join("")}</div>
+            </div>
+
+            <div>
+              <div class="pf-tabs" role="tablist">
+                <button type="button" role="tab" aria-selected="true" class="pf-tab active" data-pftab="history">История</button>
+                ${tabsData.top.length ? `<button type="button" role="tab" aria-selected="false" class="pf-tab" data-pftab="top">Топ</button>` : ""}
+                ${tabsData.likes.length ? `<button type="button" role="tab" aria-selected="false" class="pf-tab" data-pftab="likes">Лайки</button>` : ""}
+              </div>
+              <div id="pf-tab-content">${renderVids(tabsData.history)}</div>
+            </div>
+          </div>
+
+          <div class="pf-col-side">
+            ${vm.providers.length ? `<div>
+              <h2 class="section-title">Платформы</h2>
+              <div class="bar-list">${vm.providers.map(([k, v]) => {
+                const share = Math.round((Number(v) / totalP) * 100);
+                return `<div class="bar-row">
+                  <div class="bar-top"><span>${esc(k)}</span><span class="bar-val">${fmtMinutes(v)} · ${share}%</span></div>
+                  <div class="bar-track"><div class="bar-fill" style="width:${Math.max(4, Math.round((Number(v) / maxP) * 100))}%"></div></div>
+                </div>`;
+              }).join("")}</div>
+            </div>` : ""}
+            ${vm.channels?.length ? `<div>
+              <h2 class="section-title">Топ каналов</h2>
+              <div class="pf-chan-list">${vm.channels.map((c) => `<div class="pf-chan-row"><span>${esc(c.name)}</span><span class="pf-chan-meta">${esc(c.meta)}</span></div>`).join("")}</div>
+            </div>` : ""}
+            ${vm.genres?.length ? `<div>
+              <h2 class="section-title">Любимые жанры</h2>
+              <div class="chip-list">${vm.genres.map((g) => `<span class="tonal-chip">${esc(g)}</span>`).join("")}</div>
+            </div>` : ""}
+            ${vm.links?.length ? `<div>
+              <h2 class="section-title">Ссылки</h2>
+              <div class="pf-links">${vm.links.map((l) => `<a class="pf-link" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`).join("")}</div>
+            </div>` : ""}
+          </div>
+        </div>
       </div>
-      <div>
-        <h2 class="section-title">Активность</h2>
-        <div class="heatmap">${cells.join("")}</div>
-      </div>
-      ${vm.providers.length ? `<div>
-        <h2 class="section-title">Платформы</h2>
-        <div class="bar-list">${vm.providers.map(([k, v]) => `<div class="bar-row">
-          <span>${esc(k)}</span>
-          <div class="bar-track"><div class="bar-fill" style="width:${Math.max(4, Math.round((Number(v) / maxP) * 100))}%"></div></div>
-          <span>${fmtMinutes(v)}</span>
-        </div>`).join("")}</div>
-      </div>` : ""}
-      ${vm.genres?.length ? `<div>
-        <h2 class="section-title">Любимые жанры</h2>
-        <div class="chip-list">${vm.genres.map((g) => `<span class="tonal-chip">${esc(g)}</span>`).join("")}</div>
-      </div>` : ""}
-      ${vm.videos?.length ? `<div>
-        <h2 class="section-title">Недавно смотрел</h2>
-        <div class="pv-video-grid">${vm.videos.map((v) => `<button type="button" class="pv-vid-item" data-launch-url="${esc(v.url)}" data-launch-title="${esc(v.title)}" data-launch-thumb="${esc(v.thumb)}">
-          <img class="pv-vid-thumb" src="${esc(safeUrl(v.thumb) || "/posters/scifi.jpg")}" alt="" loading="lazy" />
-          <div><div class="pv-vid-title">${esc(v.title)}</div><div class="pv-vid-sub">${esc(v.prov)}</div></div>
-        </button>`).join("")}</div>
-      </div>` : ""}
     `;
     $("btn-prof-login")?.addEventListener("click", openAuthSheet);
+    root.querySelectorAll(".pf-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        root.querySelectorAll(".pf-tab").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+          b.setAttribute("aria-selected", b === btn ? "true" : "false");
+        });
+        const key = btn.dataset.pftab;
+        const box = $("pf-tab-content");
+        if (box) box.innerHTML = renderVids(tabsData[key] || []);
+      });
+    });
   }
 
   async function openProfile(uid) {
@@ -947,46 +1030,70 @@
       renderProfileView(demo ? { ...DEMO_PROFILE, name: demo.name, handle: demo.handle, avatar: demo.avatar, online: demo.online, bio: demo.status } : DEMO_PROFILE);
       return;
     }
-    $("profile-root").innerHTML = `<div class="empty-state">Загрузка профиля</div>`;
+    $("profile-root").innerHTML = `<div class="pf-body" style="padding-top:110px"><div class="skel-card" style="max-height:220px"></div><div class="pf-stats" style="height:84px"></div></div>`;
     try {
       const json = await apiFetch(`profiles/${uid}?clientVersion=1`);
       const d = json?.data || json || {};
       const p = d.profile || d;
       const st = d.statistics || {};
       const sv = (x) => (x && typeof x === "object" && "value" in x ? x.value : x);
-      const days = Array.isArray(st.raveTimeCharts?.days) ? st.raveTimeCharts.days : [];
-      const dayMap = new Map(days.map((x) => {
+      const rawDays = st.raveTimeCharts?.days || d.raveTimeCharts?.days || [];
+      const dayMap = new Map((Array.isArray(rawDays) ? rawDays : []).map((x) => {
         const dt = new Date(Number(x.date));
         return [`${dt.getFullYear()}-${dt.getMonth()}-${dt.getDate()}`, Number(x.value) || 0];
       }));
       const provSlices = d.categoriesAndProviders?.providers?.slices || {};
       const providers = Object.entries(provSlices)
         .filter(([k, v]) => Number(v) > 0 && !/^(PORNHUB|XVIDEOS|XHAMSTER|REDTUBE|XNXX)$/i.test(k))
-        .sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 5);
-      const rawVids = Array.isArray(d.activity?.history?.videos) ? d.activity.history.videos : [];
-      const videos = rawVids.map((x) => x.video || x).filter((v) => v?.title).slice(0, 4).map((v) => ({
-        title: v.title, prov: providerLabel(v.videoProvider || v.provider),
-        thumb: safeUrl(v.thumbnail || "/posters/scifi.jpg"), url: safeUrl(v.url || ""),
+        .sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 6);
+      const catSlices = d.categoriesAndProviders?.categories?.slices || {};
+      const genres = Object.entries(catSlices)
+        .filter(([k, v]) => Number(v) > 0 && !/^(privacy|slices)$/i.test(k))
+        .sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 8).map(([k]) => k);
+      const mapVids = (arr) => (Array.isArray(arr) ? arr : [])
+        .map((x) => x.video || x).filter((v) => v?.title).slice(0, 6).map((v) => ({
+          title: v.title, prov: providerLabel(v.videoProvider || v.provider),
+          thumb: pickThumb(v) || "/posters/scifi.jpg", url: safeUrl(v.url || v.videoUrl || ""),
+        }));
+      const videos = mapVids(d.activity?.history?.videos);
+      const topVideos = mapVids(d.activity?.topVideos?.videos);
+      const likes = mapVids(d.activity?.likes?.videos);
+      const rawChans = Array.isArray(d.topChannels?.channels) ? d.topChannels.channels : [];
+      const channels = rawChans.slice(0, 5).map((c) => ({
+        name: c.name || c.title || "Канал",
+        meta: c.minutes ? fmtMinutes(c.minutes) : (c.count ? `${c.count} видео` : ""),
       }));
+      const rawSites = Array.isArray(d.connections?.sites) ? d.connections.sites : [];
+      const links = rawSites.map((s) => ({
+        label: s.name || s.platform || "Ссылка",
+        url: safeUrl(s.url || s.link || ""),
+      })).filter((l) => l.url && !l.url.startsWith("/"));
+      const bioRaw = d.bio;
+      const bio = typeof bioRaw === "string" ? bioRaw.trim() : (typeof bioRaw?.text === "string" ? bioRaw.text.trim() : "");
       renderProfileView({
         name: p.displayName || p.name || `User ${uid}`,
         handle: p.handle ? `@${String(p.handle).replace(/^@/, "")}` : `ID ${uid}`,
         country: String(p.country || "").toUpperCase(),
         joined: sv(st.joinDate) ? String(new Date(sv(st.joinDate)).getFullYear()) : "",
         online: Boolean(sv(st.isOnline)),
-        avatar: safeUrl(p.displayAvatar || p.avatar || "") || AVATARS[1],
-        bio: typeof d.bio === "string" ? d.bio : (d.bio?.text || d.bio?.bio || ""),
+        avatar: pickAvatar(p) || AVATARS[1],
+        cover: safeUrl(d.gallery?.data?.[0]?.url || videos[0]?.thumb || "/posters/cosmos.jpg"),
+        bio,
         friends: sv(st.friends) ?? 0,
         minutes: sv(st.raveTime) || 0,
         longestSession: sv(st.longestSession) || 0,
         maxHosted: sv(st.largestHostedRave) ?? 0,
         dayMap,
         providers,
-        genres: [],
+        genres,
         videos,
+        topVideos,
+        likes,
+        channels,
+        links,
       });
     } catch (err) {
-      $("profile-root").innerHTML = `<div class="empty-state">Ошибка профиля: ${esc(err.message)}</div>`;
+      $("profile-root").innerHTML = `<div class="pf-body" style="padding-top:110px"><div class="empty-state">Ошибка профиля: ${esc(err.message)}</div></div>`;
     }
   }
 
@@ -1098,6 +1205,8 @@
     }
   });
   $("friends-search-input")?.addEventListener("input", loadFriends);
+  $("btn-refresh-rooms")?.addEventListener("click", loadRooms);
+  $("btn-retry-rooms")?.addEventListener("click", loadRooms);
 
   $("btn-open-create").addEventListener("click", () => switchView("create"));
   $("bnav-create").addEventListener("click", () => switchView("create"));
