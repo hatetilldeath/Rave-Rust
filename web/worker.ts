@@ -576,6 +576,49 @@ async function handleAuthComplete(request: Request, env: Env, origin: string | n
   }
 }
 
+async function handleRutubeSearch(url: URL, origin: string | null): Promise<Response> {
+  const q = (url.searchParams.get("q") || "").trim();
+  if (q.length < 2) return jsonResponse({ items: [] }, 200, origin);
+  try {
+    const resp = await fetch(`https://rutube.ru/api/search/video/?query=${encodeURIComponent(q)}&format=json`, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "application/json",
+      },
+    });
+    if (!resp.ok) return jsonResponse({ items: [], error: `Rutube HTTP ${resp.status}` }, resp.status, origin);
+    const data = (await resp.json()) as { results?: Array<Record<string, unknown>> };
+    const fmtDur = (sec: number) => {
+      if (!Number.isFinite(sec) || sec <= 0) return "";
+      const s = Math.floor(sec);
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const r = s % 60;
+      const p = (n: number) => String(n).padStart(2, "0");
+      return h > 0 ? `${h}:${p(m)}:${p(r)}` : `${p(m)}:${p(r)}`;
+    };
+    const items = (data.results || []).slice(0, 12).map((r) => {
+      const id = String(r.id || "");
+      const title = String(r.title || "").trim();
+      const videoUrl = String(r.video_url || (id ? `https://rutube.ru/video/${id}/` : "")).trim();
+      const thumb = String(r.thumbnail_url || "").trim();
+      const author = (r.author as Record<string, unknown> | undefined)?.name;
+      return {
+        id,
+        title,
+        channel: String(author || "Rutube"),
+        duration: fmtDur(Number(r.duration || 0)),
+        thumb,
+        url: videoUrl,
+        provider: "rutube",
+      };
+    }).filter((it) => it.title && it.url);
+    return jsonResponse({ items, source: "rutube" }, 200, origin);
+  } catch (err) {
+    return jsonResponse({ items: [], error: String(err) }, 502, origin);
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -606,6 +649,9 @@ export default {
 
     if (url.pathname === "/api/yt-search" && request.method === "GET") {
       return handleYtSearch(url, origin);
+    }
+    if (url.pathname === "/api/rutube-search" && request.method === "GET") {
+      return handleRutubeSearch(url, origin);
     }
 
     if (url.pathname.startsWith("/api/rave/")) {

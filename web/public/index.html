@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=12" />
+  <link rel="stylesheet" href="/styles.css?v=13" />
   <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
 </head>
 <body>
@@ -269,12 +269,13 @@
         </div>
 
         <h1 class="create-headline">Создать комнату</h1>
-        <p class="create-lead">Вставьте ссылку на видео или найдите ролик на YouTube. Комната откроется сразу.</p>
+        <p class="create-lead">Вставьте ссылку из браузера или найдите видео на YouTube и Rutube прямо здесь.</p>
 
         <form id="create-url-form" class="create-form">
           <label class="field-label" for="create-url-input">Ссылка на YouTube, VK Видео, Rutube, Vimeo, SoundCloud или MP4</label>
           <div class="create-bar">
             <input id="create-url-input" type="url" placeholder="https://youtu.be/..." autocomplete="off" />
+            <button id="btn-paste-url" type="button" class="btn-secondary paste-btn" title="Вставить ссылку из буфера">Вставить</button>
             <button type="submit" class="btn-primary">Запустить</button>
           </div>
         </form>
@@ -282,7 +283,16 @@
         <div class="divider"></div>
 
         <form id="create-search-form" class="create-form">
-          <label class="field-label" for="create-search-input">Поиск на YouTube</label>
+          <div class="create-search-head">
+            <div id="create-search-tabs" class="pf-tabs fr-tabs" role="tablist" aria-label="Платформа поиска">
+              <button type="button" role="tab" aria-selected="true" class="pf-tab active" data-engine="youtube">YouTube</button>
+              <button type="button" role="tab" aria-selected="false" class="pf-tab" data-engine="rutube">Rutube</button>
+            </div>
+            <div class="ext-search-row">
+              <button type="button" class="ext-pill" data-ext-search="google">Найти в Google</button>
+              <button type="button" class="ext-pill" data-ext-search="vk">VK Видео</button>
+            </div>
+          </div>
           <div class="create-bar">
             <input id="create-search-input" type="search" placeholder="Фильм, подкаст, клип или стрим" autocomplete="off" />
             <button type="submit" class="btn-secondary">Найти</button>
@@ -387,6 +397,6 @@
   </nav>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=12" defer></script>
+  <script src="/app.js?v=13" defer></script>
 </body>
 </html>

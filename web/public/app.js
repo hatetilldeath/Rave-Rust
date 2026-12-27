@@ -1164,24 +1164,27 @@
     }
   }
 
-  async function searchYouTube(q) {
+  let searchEngine = "youtube";
+
+  async function searchVideos(q) {
     const box = $("yt-results");
     if (q.trim().length < 2) { box.innerHTML = ""; return; }
-    box.innerHTML = `<div class="empty-state">Поиск видео</div>`;
+    box.innerHTML = `<div class="empty-state">Поиск видео...</div>`;
+    const endpoint = searchEngine === "rutube" ? "/api/rutube-search" : "/api/yt-search";
     try {
-      const resp = await fetch(`/api/yt-search?q=${encodeURIComponent(q.trim())}`);
+      const resp = await fetch(`${endpoint}?q=${encodeURIComponent(q.trim())}`);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
       const items = data.items || [];
       if (!items.length) { box.innerHTML = `<div class="empty-state">Ничего не найдено.</div>`; return; }
       box.innerHTML = items.map((it) => `
         <button type="button" class="yt-card" data-launch-url="${esc(it.url)}" data-launch-title="${esc(it.title)}" data-launch-thumb="${esc(it.thumb)}">
-          <img src="${esc(it.thumb)}" alt="" loading="lazy" />
+          <img src="${esc(it.thumb || "/posters/scifi.jpg")}" alt="" loading="lazy" />
           <div><div class="yt-row-title">${esc(it.title)}</div><div class="yt-row-sub">${esc(it.channel)}${it.duration ? ` · ${esc(it.duration)}` : ""}</div></div>
         </button>
       `).join("");
     } catch {
-      box.innerHTML = `<div class="empty-state">Поиск YouTube доступен после подключения Cloudflare Worker.</div>`;
+      box.innerHTML = `<div class="empty-state">Поиск временно недоступен.</div>`;
     }
   }
 
@@ -1523,7 +1526,43 @@
     $("create-url-input").value = "";
     openRoom({ id: `url-${Date.now()}`, title: "Новая комната", provider: detectProvider(url), url, users: 1 });
   });
-  $("create-search-form").addEventListener("submit", (e) => { e.preventDefault(); searchYouTube($("create-search-input").value); });
+  $("create-search-form").addEventListener("submit", (e) => { e.preventDefault(); searchVideos($("create-search-input").value); });
+  $("create-search-tabs")?.addEventListener("click", (e) => {
+    const tab = e.target.closest("[data-engine]");
+    if (!tab) return;
+    searchEngine = tab.dataset.engine === "rutube" ? "rutube" : "youtube";
+    $("create-search-tabs").querySelectorAll(".pf-tab").forEach((b) => {
+      const on = b === tab;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    const q = $("create-search-input")?.value.trim() || "";
+    if (q.length >= 2) searchVideos(q);
+  });
+  document.querySelectorAll("[data-ext-search]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const q = encodeURIComponent($("create-search-input")?.value.trim() || "фильмы онлайн");
+      const kind = btn.dataset.extSearch;
+      const target = kind === "vk"
+        ? `https://vkvideo.ru/?q=${q}`
+        : `https://www.google.com/search?q=${q}`;
+      window.open(target, "_blank", "noopener");
+      showToast("Скопируй ссылку на видео и нажми «Вставить»");
+    });
+  });
+  $("btn-paste-url")?.addEventListener("click", async () => {
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      const match = text.match(/https?:\/\/\S+/i);
+      const url = safeUrl(match ? match[0] : text);
+      if (!url || url.startsWith("/")) { showToast("В буфере нет ссылки http/https"); return; }
+      $("create-url-input").value = url;
+      showToast("Ссылка вставлена");
+    } catch {
+      showToast("Вставьте ссылку вручную в поле");
+      $("create-url-input")?.focus();
+    }
+  });
 
   $("btn-leave-room").addEventListener("click", () => {
     if (state.ws) { try { state.ws.close(); } catch { /* noop */ } state.ws = null; }
@@ -1637,10 +1676,22 @@
   });
 
   updateHeaderAvatar();
-  let skipWelcome = false;
-  try { skipWelcome = sessionStorage.getItem("rave_web_guest") === "1"; } catch { /* noop */ }
-  if (!state.session?.token && !skipWelcome) {
-    switchView("auth");
+  let sharedUrl = "";
+  try {
+    const sp = new URLSearchParams(location.search);
+    const rawShared = sp.get("url") || sp.get("text") || "";
+    const m = rawShared.match(/https?:\/\/\S+/i);
+    if (m) sharedUrl = safeUrl(m[0]);
+  } catch { /* noop */ }
+  if (sharedUrl && !sharedUrl.startsWith("/")) {
+    try { history.replaceState(null, "", location.pathname); } catch { /* noop */ }
+    openRoom({ id: `share-${Date.now()}`, title: "Видео по ссылке", provider: detectProvider(sharedUrl), url: sharedUrl, users: 1 });
+  } else {
+    let skipWelcome = false;
+    try { skipWelcome = sessionStorage.getItem("rave_web_guest") === "1"; } catch { /* noop */ }
+    if (!state.session?.token && !skipWelcome) {
+      switchView("auth");
+    }
   }
   checkEdgeHealth().then(() => loadRooms());
 })();

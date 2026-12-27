@@ -1528,7 +1528,35 @@ body.auth-active .bottom-nav { display: none !important; }
 }
 .create-bar input:focus,
 .create-form > input:focus { background: var(--surface-2); }
-.create-bar button { height: 48px; padding: 0 22px; }
+.create-bar button { height: 48px; padding: 0 22px; flex-shrink: 0; }
+.paste-btn { padding: 0 18px !important; }
+.create-search-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 4px;
+}
+.ext-search-row { display: flex; align-items: center; gap: 8px; }
+.ext-pill {
+  border: none;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.86);
+  padding: 6px 13px;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out);
+}
+.ext-pill:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+@media (max-width: 520px) {
+  .create-bar { flex-wrap: wrap; }
+  .create-bar input { flex: 1 1 100%; }
+  .create-bar button { flex: 1 1 0; }
+}
 .yt-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
