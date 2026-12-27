@@ -111,6 +111,9 @@
   }
 
   function updateHeaderAvatar() {
+    const hasSess = Boolean(state.session?.token);
+    $("btn-header-signin")?.classList.toggle("hidden", hasSess);
+    $("btn-header-avatar")?.classList.toggle("hidden", !hasSess);
     const box = $("header-avatar-inner");
     if (!box) return;
     const av = safeUrl(state.session?.avatar || "/avatars/av2.jpg");
@@ -702,8 +705,9 @@
 
   function switchView(name) {
     state.view = name;
-    for (const v of ["lobby", "room", "friends", "profile"]) {
-      $(`view-${v}`).classList.toggle("hidden", v !== name);
+    document.body.classList.toggle("auth-active", name === "auth");
+    for (const v of ["lobby", "room", "friends", "profile", "create", "auth"]) {
+      $(`view-${v}`)?.classList.toggle("hidden", v !== name);
     }
     document.querySelectorAll("[data-nav]").forEach((el) => {
       el.classList.toggle("active", el.dataset.nav === name);
@@ -711,6 +715,7 @@
     if (name === "lobby") startHeroTimer(); else stopHeroTimer();
     if (name === "friends") { loadFriends(); renderDmThreads(); }
     if (name === "profile") openProfile(state.session?.userId || 0);
+    if (name === "auth") showAuthIdle();
     window.scrollTo({ top: 0 });
   }
 
@@ -908,7 +913,7 @@
       const items = data.items || [];
       if (!items.length) { box.innerHTML = `<div class="empty-state">Ничего не найдено.</div>`; return; }
       box.innerHTML = items.map((it) => `
-        <button type="button" class="yt-row" data-launch-url="${esc(it.url)}" data-launch-title="${esc(it.title)}" data-launch-thumb="${esc(it.thumb)}">
+        <button type="button" class="yt-card" data-launch-url="${esc(it.url)}" data-launch-title="${esc(it.title)}" data-launch-thumb="${esc(it.thumb)}">
           <img src="${esc(it.thumb)}" alt="" loading="lazy" />
           <div><div class="yt-row-title">${esc(it.title)}</div><div class="yt-row-sub">${esc(it.channel)}${it.duration ? ` · ${esc(it.duration)}` : ""}</div></div>
         </button>
@@ -951,7 +956,6 @@
     }
     const launchBtn = e.target.closest("[data-launch-url]");
     if (launchBtn) {
-      $("sheet-create").classList.add("hidden");
       openRoom({ id: `web-${Date.now()}`, title: launchBtn.dataset.launchTitle || "Новая комната", provider: detectProvider(launchBtn.dataset.launchUrl), url: launchBtn.dataset.launchUrl, thumb: launchBtn.dataset.launchThumb || "", users: 1 });
       return;
     }
@@ -1007,10 +1011,9 @@
   });
   $("friends-search-input")?.addEventListener("input", loadFriends);
 
-  $("btn-open-create").addEventListener("click", () => $("sheet-create").classList.remove("hidden"));
-  $("bnav-create").addEventListener("click", () => $("sheet-create").classList.remove("hidden"));
-  $("btn-close-create").addEventListener("click", () => $("sheet-create").classList.add("hidden"));
-  $("sheet-create").addEventListener("click", (e) => { if (e.target === $("sheet-create")) $("sheet-create").classList.add("hidden"); });
+  $("btn-open-create").addEventListener("click", () => switchView("create"));
+  $("bnav-create").addEventListener("click", () => switchView("create"));
+  $("btn-close-create").addEventListener("click", () => switchView("lobby"));
 
   const GOOGLE_CLIENT_ID = "357028413082-cmicufeck5hi8qvk2mthh9jinlo510s4.apps.googleusercontent.com";
   const FACEBOOK_CLIENT_ID = "554984407980755";
@@ -1067,8 +1070,7 @@
   }
 
   function openAuthSheet() {
-    showAuthIdle();
-    $("sheet-auth").classList.remove("hidden");
+    switchView("auth");
   }
 
   async function finalizeAuth(provider, authData, userInfo) {
@@ -1086,8 +1088,8 @@
     }
     stopAuthPoll();
     saveSession(json.session);
-    $("sheet-auth").classList.add("hidden");
     showToast(`Добро пожаловать, ${json.session.name || "Rave"}!`);
+    switchView("lobby");
     loadRooms();
   }
 
@@ -1195,9 +1197,14 @@
     }
   }
 
-  $("btn-header-avatar").addEventListener("click", openAuthSheet);
-  $("btn-close-auth").addEventListener("click", () => { stopAuthPoll(); $("sheet-auth").classList.add("hidden"); });
-  $("sheet-auth").addEventListener("click", (e) => { if (e.target === $("sheet-auth")) { stopAuthPoll(); $("sheet-auth").classList.add("hidden"); } });
+  $("btn-header-signin")?.addEventListener("click", () => switchView("auth"));
+  $("btn-header-avatar").addEventListener("click", () => switchView("auth"));
+  $("btn-auth-skip")?.addEventListener("click", () => {
+    stopAuthPoll();
+    try { sessionStorage.setItem("rave_web_guest", "1"); } catch { /* noop */ }
+    switchView("lobby");
+  });
+  $("btn-auth-go-lobby")?.addEventListener("click", () => switchView("lobby"));
   $("btn-auth-cancel")?.addEventListener("click", showAuthIdle);
   $("btn-login-google")?.addEventListener("click", () => startBrowserLogin("google"));
   $("btn-login-facebook")?.addEventListener("click", () => startBrowserLogin("facebook"));
@@ -1215,15 +1222,16 @@
     if (!token) return;
     const deviceId = getOrCreateDeviceId();
     saveSession({ token, userId: uid, name: uid ? `ID ${uid}` : "Rave", deviceId, ssaid: deviceId.replace(/-/g, "") });
-    $("sheet-auth").classList.add("hidden");
     showToast("Сессия сохранена на устройстве");
+    switchView("lobby");
     loadRooms();
   });
   $("btn-auth-logout").addEventListener("click", () => {
     stopAuthPoll();
     saveSession(null);
-    $("sheet-auth").classList.add("hidden");
+    try { sessionStorage.removeItem("rave_web_guest"); } catch { /* noop */ }
     showToast("Вы вышли из аккаунта");
+    showAuthIdle();
     loadRooms();
   });
 
@@ -1231,7 +1239,6 @@
     e.preventDefault();
     const url = safeUrl($("create-url-input").value);
     if (!url || url.startsWith("/")) { showToast("Введите корректную ссылку http/https"); return; }
-    $("sheet-create").classList.add("hidden");
     $("create-url-input").value = "";
     openRoom({ id: `url-${Date.now()}`, title: "Новая комната", provider: detectProvider(url), url, users: 1 });
   });
@@ -1312,5 +1319,10 @@
   });
 
   updateHeaderAvatar();
+  let skipWelcome = false;
+  try { skipWelcome = sessionStorage.getItem("rave_web_guest") === "1"; } catch { /* noop */ }
+  if (!state.session?.token && !skipWelcome) {
+    switchView("auth");
+  }
   checkEdgeHealth().then(() => loadRooms());
 })();

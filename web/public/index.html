@@ -36,7 +36,8 @@
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11"/></svg>
           <span>Создать</span>
         </button>
-        <button id="btn-header-avatar" type="button" class="avatar-btn" aria-label="Аккаунт">
+        <button id="btn-header-signin" type="button" class="btn-primary">Войти</button>
+        <button id="btn-header-avatar" type="button" class="avatar-btn hidden" aria-label="Аккаунт">
           <span id="header-avatar-inner" class="avatar avatar-sm"><img src="/avatars/av2.jpg" alt="" /></span>
         </button>
       </div>
@@ -205,101 +206,114 @@
     <section id="view-profile" class="view page-pad hidden" aria-label="Профиль">
       <div id="profile-root" class="profile-root"></div>
     </section>
-  </main>
 
-  <!-- CREATE ROOM SHEET -->
-  <div id="sheet-create" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="create-sheet-title">
-    <div class="sheet-card">
-      <div class="sheet-head">
-        <h2 id="create-sheet-title" class="section-title">Создать комнату</h2>
-        <button id="btn-close-create" type="button" class="icon-btn" aria-label="Закрыть">
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 5l10 10M15 5L5 15" /></svg>
-        </button>
-      </div>
-
-      <form id="create-url-form" class="sheet-form">
-        <label class="field-label" for="create-url-input">Ссылка на видео (YouTube, VK Видео, Rutube, Vimeo, SoundCloud или MP4)</label>
-        <div class="inline-form">
-          <input id="create-url-input" type="url" placeholder="https://youtu.be/..." autocomplete="off" />
-          <button type="submit" class="btn-primary">Запустить</button>
+    <!-- FULL-SCREEN CREATE ROOM VIEW (no modal!) -->
+    <section id="view-create" class="view page-pad hidden" aria-label="Создать комнату">
+      <div class="create-page">
+        <div class="create-topbar">
+          <button id="btn-close-create" type="button" class="text-btn back-btn">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 5l-5 5 5 5" /></svg>
+            <span>Назад</span>
+          </button>
         </div>
-      </form>
 
-      <div class="divider"></div>
+        <h1 class="create-headline">Создать комнату</h1>
+        <p class="create-lead">Вставьте ссылку на видео или найдите ролик на YouTube. Комната откроется сразу.</p>
 
-      <form id="create-search-form" class="sheet-form">
-        <label class="field-label" for="create-search-input">Поиск на YouTube</label>
-        <div class="inline-form">
-          <input id="create-search-input" type="search" placeholder="Фильм, подкаст или клип" autocomplete="off" />
-          <button type="submit" class="btn-secondary">Найти</button>
-        </div>
-      </form>
-
-      <div id="yt-results" class="yt-results"></div>
-    </div>
-  </div>
-
-  <!-- AUTH SHEET -->
-  <div id="sheet-auth" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-sheet-title">
-    <div class="sheet-card sheet-narrow">
-      <div class="sheet-head">
-        <h2 id="auth-sheet-title" class="section-title">Вход в Rave</h2>
-        <button id="btn-close-auth" type="button" class="icon-btn" aria-label="Закрыть">
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 5l10 10M15 5L5 15" /></svg>
-        </button>
-      </div>
-
-      <div id="auth-account-box" class="auth-account-box hidden">
-        <span class="avatar"><img id="auth-acc-av" src="/avatars/av2.jpg" alt="" /></span>
-        <div class="auth-acc-meta">
-          <div id="auth-acc-name" class="friend-name">Аккаунт</div>
-          <div id="auth-acc-sub" class="friend-sub">Подключено</div>
-        </div>
-        <button id="btn-auth-logout" type="button" class="text-btn danger-text">Выйти</button>
-      </div>
-
-      <div id="auth-choices" class="auth-choices">
-        <p class="sheet-desc">Войдите через окно Google, Facebook или по ссылке из письма. Токен копировать не нужно.</p>
-
-        <button id="btn-login-google" type="button" class="auth-provider-btn auth-google">
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.45a5.52 5.52 0 0 1-2.4 3.62v3.01h3.88c2.27-2.09 3.57-5.17 3.57-8.84z"/><path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.93-2.9l-3.88-3.01c-1.07.72-2.45 1.15-4.05 1.15-3.12 0-5.76-2.1-6.71-4.93H1.28v3.1A12 12 0 0 0 12 24z"/><path fill="#FBBC05" d="M5.29 14.31A7.2 7.2 0 0 1 4.91 12c0-.8.14-1.58.38-2.31v-3.1H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.41l4.01-3.1z"/><path fill="#EA4335" d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.59l4.01 3.1C6.24 6.86 8.88 4.76 12 4.76z"/></svg>
-          <span>Войти через Google</span>
-        </button>
-
-        <button id="btn-login-facebook" type="button" class="auth-provider-btn auth-fb">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M24 12.07C24 5.4 18.63 0 12 0S0 5.4 0 12.07c0 6.02 4.39 11.01 10.13 11.92v-8.43H7.08v-3.49h3.05V9.41c0-3.02 1.79-4.69 4.53-4.69 1.31 0 2.68.24 2.68.24v2.97h-1.51c-1.49 0-1.95.93-1.95 1.88v2.26h3.32l-.53 3.49h-2.79v8.43C19.61 23.08 24 18.09 24 12.07z"/></svg>
-          <span>Войти через Facebook</span>
-        </button>
-
-        <div class="auth-or"><span>или по почте</span></div>
-
-        <form id="auth-email-form" class="sheet-form">
-          <div class="inline-form">
-            <input id="auth-email-input" type="email" placeholder="name@example.com" autocomplete="email" aria-label="Email для входа" />
-            <button type="submit" class="btn-secondary">Ссылка</button>
+        <form id="create-url-form" class="create-form">
+          <label class="field-label" for="create-url-input">Ссылка на YouTube, VK Видео, Rutube, Vimeo, SoundCloud или MP4</label>
+          <div class="create-bar">
+            <input id="create-url-input" type="url" placeholder="https://youtu.be/..." autocomplete="off" />
+            <button type="submit" class="btn-primary">Запустить</button>
           </div>
         </form>
 
-        <details class="auth-manual">
-          <summary>Запасной вход по токену</summary>
-          <form id="auth-token-form" class="sheet-form">
-            <label class="field-label" for="auth-token-input">Токен сессии Rave</label>
-            <input id="auth-token-input" type="password" placeholder="Вставьте токен сессии" autocomplete="off" />
-            <label class="field-label" for="auth-uid-input">ID пользователя (необязательно)</label>
-            <input id="auth-uid-input" type="text" inputmode="numeric" placeholder="Например 76915466" autocomplete="off" />
-            <button type="submit" class="btn-primary btn-full">Сохранить и войти</button>
-          </form>
-        </details>
+        <div class="divider"></div>
+
+        <form id="create-search-form" class="create-form">
+          <label class="field-label" for="create-search-input">Поиск на YouTube</label>
+          <div class="create-bar">
+            <input id="create-search-input" type="search" placeholder="Фильм, подкаст, клип или стрим" autocomplete="off" />
+            <button type="submit" class="btn-secondary">Найти</button>
+          </div>
+        </form>
+
+        <div id="yt-results" class="yt-grid"></div>
+      </div>
+    </section>
+
+    <!-- FULL-SCREEN WELCOME / AUTH VIEW (no modal!) -->
+    <section id="view-auth" class="view auth-screen hidden" aria-label="Главное меню входа">
+      <img class="auth-bg" src="/posters/scifi.jpg" alt="" aria-hidden="true" />
+      <div class="auth-scrim" aria-hidden="true"></div>
+
+      <div class="auth-topbar">
+        <span class="brand-vec" aria-label="Rave"><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M74.8,28.3c1.4,0.1,2.8,0.4,4.2,0.8l1.4-28.3c-0.8-0.3-1.8-0.5-3-0.6C76.1,0.1,74.8,0,73.5,0 c-6,0-11.3,1.6-15.8,4.7c-4.6,3.1-8.1,7.2-10.5,12.2h-0.4v-14H19.6V100H48V50.1c0-1.9,0.4-4.2,1.2-6.8s2-5,3.8-7.2s4.1-4.1,7-5.6 c2.9-1.6,6.5-2.3,10.8-2.3C72.1,28.1,73.4,28.2,74.8,28.3"/></svg>
+          <svg viewBox="0 0 100 100" aria-hidden="true"><polygon points="62.7,0.7 38.2,0.7 0.1,99.3 26.8,99.3 49.5,29.4 50.1,29.4 72.9,99.3 99.9,99.3"/></svg>
+          <svg viewBox="0 0 100 100" aria-hidden="true"><polygon points="49.3,100 83.7,0 16.3,0"/></svg>
+          <svg viewBox="0 0 100 100" aria-hidden="true"><path d="M93.4,29.6c-2.3-6.3-5.6-11.6-9.7-16c-4.2-4.4-9.1-7.8-14.9-10.1S56.7,0,49.7,0c-7.2,0-13.8,1.2-20,3.6 c-0.2,0.1-0.3,0.1-0.5,0.2L3.1,71.6c2.7,6.1,6.4,11.3,11.1,15.5s10.2,7.4,16.5,9.6s13,3.3,20,3.3c9.6,0,18-1.7,25.2-5.2 c7.2-3.5,13-8.4,17.5-14.8L71.8,66.4c-2.1,2.9-4.9,5.3-8.3,7.1c-3.4,1.8-7.5,2.7-12.5,2.7c-2.8,0-5.4-0.4-8-1.3s-4.9-2.1-7-3.7 s-3.8-3.4-5.1-5.6c-1.3-2.1-2.1-4.5-2.4-7.2h68.1c0.1-1.1,0.2-2.2,0.2-3.4v-4.2C96.9,42.9,95.7,35.8,93.4,29.6 M28.6,39.2 c0.1-2.4,0.8-4.7,1.9-6.9s2.6-4.1,4.5-5.8c1.9-1.6,4.1-2.9,6.6-3.9c2.5-0.9,5.3-1.4,8.3-1.4c6.2,0,10.8,1.8,13.9,5.3 s4.6,7.7,4.6,12.6L28.6,39.2L28.6,39.2z"/></svg></span>
+        <button id="btn-auth-skip" type="button" class="text-btn auth-skip-btn">Смотреть комнаты</button>
       </div>
 
-      <div id="auth-pending" class="auth-pending hidden">
-        <div class="auth-spinner" aria-hidden="true"></div>
-        <p id="auth-pending-text" class="auth-pending-text">Завершите вход в открывшемся окне...</p>
-        <a id="auth-pending-link" href="#" target="_blank" rel="noopener" class="btn-secondary hidden">Открыть окно входа ещё раз</a>
-        <button id="btn-auth-cancel" type="button" class="text-btn">Отмена</button>
+      <div class="auth-stage">
+        <div id="auth-choices" class="auth-hero-block">
+          <h1 class="auth-headline">Смотрите вместе</h1>
+          <p class="auth-lead">Фильмы, клипы и стримы синхронно с друзьями прямо в браузере и на iPhone.</p>
+
+          <div class="auth-btns">
+            <button id="btn-login-google" type="button" class="auth-provider-btn auth-google">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.45a5.52 5.52 0 0 1-2.4 3.62v3.01h3.88c2.27-2.09 3.57-5.17 3.57-8.84z"/><path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.93-2.9l-3.88-3.01c-1.07.72-2.45 1.15-4.05 1.15-3.12 0-5.76-2.1-6.71-4.93H1.28v3.1A12 12 0 0 0 12 24z"/><path fill="#FBBC05" d="M5.29 14.31A7.2 7.2 0 0 1 4.91 12c0-.8.14-1.58.38-2.31v-3.1H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.41l4.01-3.1z"/><path fill="#EA4335" d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.59l4.01 3.1C6.24 6.86 8.88 4.76 12 4.76z"/></svg>
+              <span>Войти через Google</span>
+            </button>
+            <button id="btn-login-facebook" type="button" class="auth-provider-btn auth-fb">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M24 12.07C24 5.4 18.63 0 12 0S0 5.4 0 12.07c0 6.02 4.39 11.01 10.13 11.92v-8.43H7.08v-3.49h3.05V9.41c0-3.02 1.79-4.69 4.53-4.69 1.31 0 2.68.24 2.68.24v2.97h-1.51c-1.49 0-1.95.93-1.95 1.88v2.26h3.32l-.53 3.49h-2.79v8.43C19.61 23.08 24 18.09 24 12.07z"/></svg>
+              <span>Войти через Facebook</span>
+            </button>
+          </div>
+
+          <div class="auth-or"><span>или по почте</span></div>
+
+          <form id="auth-email-form" class="auth-email-row">
+            <input id="auth-email-input" type="email" placeholder="name@example.com" autocomplete="email" aria-label="Email для входа" />
+            <button type="submit" class="btn-secondary">Получить ссылку</button>
+          </form>
+
+          <details class="auth-manual">
+            <summary>Запасной вход по токену</summary>
+            <form id="auth-token-form" class="create-form">
+              <input id="auth-token-input" type="password" placeholder="Токен сессии Rave" autocomplete="off" />
+              <input id="auth-uid-input" type="text" inputmode="numeric" placeholder="ID пользователя (необязательно)" autocomplete="off" />
+              <button type="submit" class="btn-primary">Сохранить и войти</button>
+            </form>
+          </details>
+        </div>
+
+        <div id="auth-account-box" class="auth-hero-block hidden">
+          <div class="auth-account-hero">
+            <span class="avatar avatar-lg"><img id="auth-acc-av" src="/avatars/av2.jpg" alt="" /></span>
+            <div>
+              <h1 id="auth-acc-name" class="auth-headline-sm">Аккаунт</h1>
+              <p id="auth-acc-sub" class="auth-lead">Подключено</p>
+            </div>
+          </div>
+          <div class="auth-btns">
+            <button id="btn-auth-go-lobby" type="button" class="btn-primary">Перейти к комнатам</button>
+            <button id="btn-auth-logout" type="button" class="btn-secondary danger-fill">Выйти из аккаунта</button>
+          </div>
+        </div>
+
+        <div id="auth-pending" class="auth-hero-block hidden">
+          <div class="auth-spinner" aria-hidden="true"></div>
+          <h1 class="auth-headline-sm">Ожидаем подтверждение</h1>
+          <p id="auth-pending-text" class="auth-lead">Завершите вход в открывшемся окне...</p>
+          <div class="auth-btns">
+            <a id="auth-pending-link" href="#" target="_blank" rel="noopener" class="btn-primary hidden">Открыть окно ещё раз</a>
+            <button id="btn-auth-cancel" type="button" class="btn-secondary">Отмена</button>
+          </div>
+        </div>
       </div>
-    </div>
-  </div>
+    </section>
+  </main>
 
   <!-- MOBILE BOTTOM NAVIGATION -->
   <nav id="bottom-nav" class="bottom-nav" aria-label="Нижняя навигация">
