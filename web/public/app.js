@@ -315,23 +315,75 @@
     }
   }
 
+  function pickThumb(m) {
+    for (const k of ["videoThumbnail", "video_thumbnail", "thumbnail", "thumb", "poster", "image", "preview", "thumbnailUrl"]) {
+      const u = safeUrl(m[k]);
+      if (u) return u;
+    }
+    for (const f of ["thumbnails", "videoThumbnails", "images"]) {
+      const obj = m[f];
+      if (!obj) continue;
+      if (Array.isArray(obj)) {
+        for (let i = obj.length - 1; i >= 0; i -= 1) {
+          const it = obj[i];
+          const u = safeUrl(typeof it === "string" ? it : it?.url);
+          if (u) return u;
+        }
+      } else if (typeof obj === "object") {
+        for (const k of ["maxres", "high", "medium", "standard", "default", "large", "small", "url"]) {
+          const v = obj[k];
+          const u = safeUrl(typeof v === "string" ? v : v?.url);
+          if (u) return u;
+        }
+      }
+    }
+    return "";
+  }
+
+  function pickAvatar(u) {
+    if (!u || typeof u !== "object") return "";
+    for (const k of ["displayAvatar", "display_avatar"]) {
+      const s = safeUrl(u[k]);
+      if (s) return s;
+    }
+    if (u.avatars && typeof u.avatars === "object") {
+      for (const k of ["large", "medium", "small", "original", "default"]) {
+        const s = safeUrl(u.avatars[k]);
+        if (s) return s;
+      }
+    }
+    for (const k of ["avatar", "photo", "picture"]) {
+      const s = safeUrl(u[k]);
+      if (s) return s;
+    }
+    return "";
+  }
+
   function normalizeMeshList(payload) {
     const arr = Array.isArray(payload?.data) ? payload.data
       : Array.isArray(payload?.meshes) ? payload.meshes
         : Array.isArray(payload) ? payload : [];
     return arr.map((item, idx) => {
       const m = item?.mesh || item || {};
-      const usersArr = Array.isArray(item?.users) ? item.users : [];
-      const avs = usersArr.map((u) => safeUrl(u.displayAvatar || u.avatar || "")).filter(Boolean).slice(0, 4);
-      const url = safeUrl(m.videoUrl || m.url || "");
+      const usersArr = Array.isArray(item?.users) ? item.users : (Array.isArray(m.users) ? m.users : []);
+      const participants = usersArr.map((u) => ({
+        id: Number(u.user_id || u.id || 0),
+        name: u.name || u.displayName || u.display_name || (u.handle ? `@${String(u.handle).replace(/^@/, "")}` : "Участник"),
+        avatar: pickAvatar(u) || AVATARS[idx % 4],
+        host: Boolean(u.is_leader || u.isLeader || (m.originator && Number(u.user_id || u.id) === Number(m.originator))),
+      }));
+      const avs = usersArr.map(pickAvatar).filter(Boolean).slice(0, 4);
+      const url = safeUrl(m.videoUrl || m.video_url || m.url || m.mediaUrl || m.media_url || "");
+      const thumb = pickThumb(m) || `/posters/${["scifi","show","acoustic","cosmos","esports","anime"][idx % 6]}.jpg`;
       return {
         id: String(m.id || m.meshId || ""),
-        title: m.videoTitle || m.title || "Комната Rave",
-        provider: String(m.videoProvider || detectProvider(url)).toLowerCase(),
+        title: m.videoTitle || m.video_title || m.title || "Комната Rave",
+        provider: String(m.videoProvider || m.video_provider || detectProvider(url)).toLowerCase(),
         url,
-        thumb: safeUrl(m.videoThumbnail || m.thumbnail || "") || `/posters/${["scifi","show","acoustic","cosmos","esports","anime"][idx % 6]}.jpg`,
-        users: usersArr.length || Number(m.usersCount || 0),
+        thumb,
+        users: participants.length || Number(m.usersCount || m.numUsers || 0) || 1,
         avs: avs.length ? avs : [AVATARS[idx % 4], AVATARS[(idx + 1) % 4]],
+        participants,
         server: m.server || "",
       };
     }).filter((r) => r.id);
@@ -341,14 +393,47 @@
     const notice = $("mode-notice");
     if (state.apiLive && state.session?.token) {
       notice.classList.add("hidden");
+      const dev = encodeURIComponent(state.session.deviceId || getOrCreateDeviceId());
+      const mkPath = (kind, lim) =>
+        `meshes/self?deviceId=${dev}&public=${kind === "public"}&friends=${kind === "friends"}&local=${kind === "local"}&invited=${kind === "invited"}&limit=${lim}&lang=en`;
       try {
-        const res = await apiFetch("meshes/self?includeEmpty=false&limit=30");
-        const list = normalizeMeshList(res);
-        state.rooms = list.length ? list : DEMO_ROOMS;
-        renderLobby();
-        return;
+        const results = await Promise.allSettled([
+          apiFetch(mkPath("invited", 12)),
+          apiFetch(mkPath("friends", 12)),
+          apiFetch(mkPath("public", 24)),
+        ]);
+        const seen = new Set();
+        const merged = [];
+        const errs = [];
+        for (const res of results) {
+          if (res.status === "fulfilled") {
+            for (const r of normalizeMeshList(res.value)) {
+              if (!seen.has(r.id)) {
+                seen.add(r.id);
+                merged.push(r);
+              }
+            }
+          } else {
+            errs.push(res.reason?.message || "err");
+          }
+        }
+        if (merged.length) {
+          state.rooms = merged;
+          renderLobby();
+          return;
+        }
+        if (errs.length === results.length) {
+          notice.textContent = `Ошибка загрузки комнат (${errs[0]}).`;
+          notice.classList.remove("hidden");
+        } else {
+          notice.textContent = "Активных комнат сейчас нет. Создайте свою!";
+          notice.classList.remove("hidden");
+          state.rooms = [];
+          renderLobby();
+          return;
+        }
       } catch (err) {
-        notice.textContent = `Ошибка загрузки комнат (${err.message}). Показан предпросмотр.`;
+        notice.textContent = `Ошибка загрузки комнат (${err.message}).`;
         notice.classList.remove("hidden");
       }
     } else if (state.apiLive) {
@@ -656,15 +741,18 @@
   function renderParticipants() {
     const strip = $("room-participants");
     if (!strip) return;
-    const people = [
-      { id: state.session?.userId || 0, name: state.session?.name || "Вы", avatar: AVATARS[1], host: true },
-      { id: 124689390, name: "Карина", avatar: AVATARS[0], host: false },
-      { id: 201944112, name: "Артём", avatar: AVATARS[2], host: false },
-      { id: 309811405, name: "София", avatar: AVATARS[3], host: false },
-    ];
+    const live = state.activeRoom?.participants;
+    const people = Array.isArray(live) && live.length
+      ? live
+      : [
+          { id: state.session?.userId || 0, name: state.session?.name || "Вы", avatar: AVATARS[1], host: true },
+          { id: 124689390, name: "Карина", avatar: AVATARS[0], host: false },
+          { id: 201944112, name: "Артём", avatar: AVATARS[2], host: false },
+          { id: 309811405, name: "София", avatar: AVATARS[3], host: false },
+        ];
     strip.innerHTML = people.map((p) => `
       <button type="button" class="part-pill" data-open-profile="${esc(p.id)}">
-        <img class="part-av" src="${esc(p.avatar)}" alt="" />
+        <img class="part-av" src="${esc(safeUrl(p.avatar) || AVATARS[0])}" alt="" />
         <span>${esc(p.name)}</span>
         ${p.host ? `<span class="part-host" title="Ведущий">★</span>` : ""}
       </button>
@@ -758,7 +846,7 @@
           return {
             id: u.id, name: u.displayName || u.name || u.handle || `User ${u.id}`,
             handle: u.handle ? `@${String(u.handle).replace(/^@/, "")}` : "",
-            avatar: safeUrl(u.displayAvatar || u.avatar || "") || AVATARS[idx % 4],
+            avatar: pickAvatar(u) || AVATARS[idx % 4],
             online: Boolean(u.isOnline), status: u.isOnline ? "В сети" : "Не в сети",
           };
         }).filter((u) => u.id);
