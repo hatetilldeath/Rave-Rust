@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=11" />
+  <link rel="stylesheet" href="/styles.css?v=12" />
   <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
 </head>
 <body>
@@ -207,35 +207,48 @@
       </div>
     </section>
 
-    <!-- FRIENDS & DM VIEW -->
+    <!-- FRIENDS & DM VIEW V2 (CINEMA EDITORIAL) -->
     <section id="view-friends" class="view page-pad hidden" aria-label="Друзья и сообщения">
-      <div class="section-head">
-        <h1 class="section-title">Друзья и переписки</h1>
-        <div id="friends-tabs" class="seg-tabs" role="tablist">
-          <button type="button" role="tab" aria-selected="true" class="seg-tab active" data-ftab="list">Друзья</button>
-          <button type="button" role="tab" aria-selected="false" class="seg-tab" data-ftab="dm">Сообщения</button>
+      <div class="fr-page">
+        <div class="fr-header">
+          <h1 class="create-headline">Друзья</h1>
+          <div id="friends-tabs" class="pf-tabs fr-tabs" role="tablist">
+            <button type="button" role="tab" aria-selected="true" class="pf-tab active" data-ftab="list">Все друзья</button>
+            <button type="button" role="tab" aria-selected="false" class="pf-tab" data-ftab="dm">Сообщения</button>
+          </div>
         </div>
-      </div>
 
-      <div class="search-field friends-search">
-        <svg class="search-ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
-          <circle cx="9" cy="9" r="5.5" />
-          <path d="M13.5 13.5L17 17" />
-        </svg>
-        <input id="friends-search-input" type="search" placeholder="Найти друга по имени или @handle" autocomplete="off" aria-label="Поиск друга" />
-      </div>
+        <div id="friends-live-strip" class="fr-live-strip hidden"></div>
 
-      <div id="friends-panel-list" class="friends-list"></div>
+        <div class="search-field friends-search">
+          <svg class="search-ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+            <circle cx="9" cy="9" r="5.5" />
+            <path d="M13.5 13.5L17 17" />
+          </svg>
+          <input id="friends-search-input" type="search" placeholder="Найти друга по имени или @handle" autocomplete="off" aria-label="Поиск друга" />
+        </div>
 
-      <div id="friends-panel-dm" class="dm-layout hidden">
-        <div id="dm-threads" class="dm-threads"></div>
-        <div class="dm-thread-view">
-          <div id="dm-head" class="dm-head">Выберите диалог</div>
-          <div id="dm-messages" class="dm-messages"></div>
-          <form id="dm-form" class="chat-form">
-            <input id="dm-input" type="text" placeholder="Сообщение" autocomplete="off" aria-label="Личное сообщение" />
-            <button type="submit" class="btn-primary">Отправить</button>
-          </form>
+        <div id="friends-panel-list" class="friends-list"></div>
+
+        <div id="friends-panel-dm" class="dm-layout hidden">
+          <div id="dm-threads" class="dm-threads"></div>
+          <div class="dm-thread-view">
+            <div class="dm-head">
+              <button id="btn-dm-back" type="button" class="text-btn dm-back-btn">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 5l-5 5 5 5"/></svg>
+                <span>Диалоги</span>
+              </button>
+              <span id="dm-head-av" class="avatar avatar-sm hidden"><img src="/avatars/av1.jpg" alt="" /></span>
+              <span id="dm-head" class="dm-head-title">Выберите диалог</span>
+            </div>
+            <div id="dm-messages" class="dm-messages"></div>
+            <form id="dm-form" class="chat-form">
+              <input id="dm-input" type="text" placeholder="Сообщение..." autocomplete="off" aria-label="Личное сообщение" />
+              <button type="submit" class="send-round-btn" aria-label="Отправить">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 15V5M5.5 9.5L10 5l4.5 4.5"/></svg>
+              </button>
+            </form>
+          </div>
         </div>
       </div>
     </section>
@@ -374,6 +387,6 @@
   </nav>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=11" defer></script>
+  <script src="/app.js?v=12" defer></script>
 </body>
 </html>

@@ -414,13 +414,13 @@
       refBtn?.classList.add("spinning");
       if (!state.rooms.length || state.rooms[0]?.id?.startsWith("demo-")) renderLobbySkeleton();
       const dev = encodeURIComponent(state.session.deviceId || getOrCreateDeviceId());
-      const mkPath = (kind, lim) =>
-        `meshes/self?deviceId=${dev}&public=${kind === "public"}&friends=${kind === "friends"}&local=${kind === "local"}&invited=${kind === "invited"}&limit=${lim}&lang=en`;
+      const mkPath = (kind, lim, lang = "en") =>
+        `meshes/self?deviceId=${dev}&public=${kind === "public"}&friends=${kind === "friends"}&local=${kind === "local"}&invited=${kind === "invited"}&limit=${lim}&lang=${lang}`;
       try {
         const results = await Promise.allSettled([
           apiFetch(mkPath("invited", 12)),
           apiFetch(mkPath("friends", 12)),
-          apiFetch(mkPath("public", 24)),
+          apiFetch(mkPath("public", 24, "en")),
         ]);
         const seen = new Set();
         const merged = [];
@@ -437,10 +437,22 @@
             errs.push(res.reason?.message || "err");
           }
         }
+        if (!merged.length) {
+          try {
+            const ruRes = await apiFetch(mkPath("public", 24, "ru"));
+            for (const r of normalizeMeshList(ruRes)) {
+              if (!seen.has(r.id)) {
+                seen.add(r.id);
+                merged.push(r);
+              }
+            }
+          } catch { /* ignore fallback err */ }
+        }
         refBtn?.classList.remove("spinning");
         if (merged.length) {
           state.rooms = merged;
           renderLobby();
+          setModeNotice(`В эфире: ${merged.length} комнат`);
           return;
         }
         state.rooms = [];
@@ -875,6 +887,11 @@
     const active = DEMO_DMS[state.activeDmId];
     if (active) {
       $("dm-head").textContent = `${active.name} (${active.handle})`;
+      const avWrap = $("dm-head-av");
+      if (avWrap) {
+        avWrap.innerHTML = `<img src="${esc(active.avatar)}" alt="" />`;
+        avWrap.classList.remove("hidden");
+      }
       mBox.innerHTML = active.messages.map((m) => `
         <div class="dm-bubble${m.own ? " own" : ""}">
           <div>${esc(m.text)}</div>
@@ -883,6 +900,27 @@
       `).join("");
       mBox.scrollTop = mBox.scrollHeight;
     }
+  }
+
+  function renderFriendsLiveStrip(list) {
+    const strip = $("friends-live-strip");
+    if (!strip) return;
+    const watching = list.filter((f) => f.online && /смотрит|слушает/i.test(f.status || "")).slice(0, 3);
+    if (!watching.length) { strip.classList.add("hidden"); return; }
+    strip.classList.remove("hidden");
+    strip.innerHTML = watching.map((f) => `
+      <div class="fr-live-card">
+        <div class="friend-av-wrap">
+          <span class="avatar"><img src="${esc(safeUrl(f.avatar) || AVATARS[0])}" alt="" /></span>
+          <span class="online-dot" aria-label="В сети"></span>
+        </div>
+        <div class="friend-meta">
+          <div class="friend-name">${esc(f.name)}</div>
+          <div class="friend-sub"><span class="fr-live-dot" aria-hidden="true"></span>${esc(f.status)}</div>
+        </div>
+        <button type="button" class="btn-secondary" data-join-friend="${esc(f.id)}">Зайти</button>
+      </div>
+    `).join("");
   }
 
   async function loadFriends() {
@@ -903,6 +941,7 @@
       } catch (err) { showToast(`Друзья: ${err.message}`); }
     }
     const list = state.friends.length ? state.friends : DEMO_FRIENDS;
+    renderFriendsLiveStrip(list);
     const q = ($("friends-search-input")?.value || "").trim().toLowerCase();
     const filtered = list.filter((f) => !q || f.name.toLowerCase().includes(q) || (f.handle || "").toLowerCase().includes(q));
     if (!filtered.length) { box.innerHTML = `<div class="empty-state">Никого не найдено.</div>`; return; }
@@ -1183,12 +1222,24 @@
       return;
     }
     const dmBtn = e.target.closest("[data-dm-id]");
-    if (dmBtn) { state.activeDmId = dmBtn.dataset.dmId; renderDmThreads(); return; }
+    if (dmBtn) {
+      state.activeDmId = dmBtn.dataset.dmId;
+      $("friends-panel-dm")?.classList.add("is-chat-open");
+      renderDmThreads();
+      return;
+    }
+    const joinFriend = e.target.closest("[data-join-friend]");
+    if (joinFriend) {
+      const target = state.rooms[0] || DEMO_ROOMS[0];
+      if (target) openRoom(target);
+      return;
+    }
     const openDm = e.target.closest("[data-open-dm-name]");
     if (openDm) {
       const found = Object.values(DEMO_DMS).find((t) => t.name === openDm.dataset.openDmName);
       if (found) state.activeDmId = found.id;
       $("friends-tabs").querySelector('[data-ftab="dm"]')?.click();
+      $("friends-panel-dm")?.classList.add("is-chat-open");
       renderDmThreads();
       return;
     }
@@ -1215,14 +1266,19 @@
     const tab = e.target.closest("[data-ftab]");
     if (!tab) return;
     const isDm = tab.dataset.ftab === "dm";
-    $("friends-tabs").querySelectorAll(".seg-tab").forEach((b) => {
+    $("friends-tabs").querySelectorAll(".pf-tab").forEach((b) => {
       const on = b === tab;
       b.classList.toggle("active", on);
       b.setAttribute("aria-selected", on ? "true" : "false");
     });
     $("friends-panel-list").classList.toggle("hidden", isDm);
+    $("friends-live-strip")?.classList.toggle("hidden", isDm);
     document.querySelector(".friends-search")?.classList.toggle("hidden", isDm);
     $("friends-panel-dm").classList.toggle("hidden", !isDm);
+    if (!isDm) $("friends-panel-dm")?.classList.remove("is-chat-open");
+  });
+  $("btn-dm-back")?.addEventListener("click", () => {
+    $("friends-panel-dm")?.classList.remove("is-chat-open");
   });
 
   $("lobby-search").addEventListener("input", (e) => { state.query = e.target.value; renderLobby(); });
