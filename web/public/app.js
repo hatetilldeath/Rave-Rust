@@ -58,6 +58,7 @@
   function safeUrl(raw) {
     const s = String(raw || "").trim();
     if (!s) return "";
+    if (s.startsWith("/") && !s.startsWith("//")) return s;
     try {
       const u = new URL(s);
       return u.protocol === "https:" || u.protocol === "http:" ? u.toString() : "";
@@ -547,15 +548,118 @@
     } catch { /* ignore ws error */ }
   }
 
+  const DEMO_FRIENDS = [
+    { id: 124689390, name: "Карина", handle: "@karinkkkkk", online: true, status: "Смотрит: Интерстеллар", hours: 126, color: "#5a4973" },
+    { id: 201944112, name: "Артём", handle: "@artem_cinema", online: true, status: "В сети", hours: 64, color: "#3b4c6b" },
+    { id: 309811405, name: "Данияр", handle: "@dan_kz", online: false, status: "Был 40 мин назад", hours: 48, color: "#3d5c55" },
+    { id: 412055821, name: "София", handle: "@sofia_vibes", online: true, status: "Слушает SoundCloud", hours: 31, color: "#6b434b" },
+  ];
+
+  const DEMO_DMS = {
+    "dm-1": {
+      id: "dm-1",
+      name: "Карина",
+      handle: "@karinkkkkk",
+      color: "#5a4973",
+      messages: [
+        { own: false, text: "Зайдёшь сегодня на вечерний кинопоказ?", time: "21:14" },
+        { own: true, text: "Да, через 10 минут запущу комнату!", time: "21:16" },
+        { own: false, text: "Огонь, закинь ссылку сюда как создашь", time: "21:17" },
+      ],
+    },
+    "dm-2": {
+      id: "dm-2",
+      name: "Артём",
+      handle: "@artem_cinema",
+      color: "#3b4c6b",
+      messages: [
+        { own: false, text: "Посмотри повтор гранд-финала, там крутой камбэк", time: "19:42" },
+        { own: true, text: "Окей, добавил в историю", time: "19:50" },
+      ],
+    },
+  };
+
+  const DEMO_PROFILE = {
+    name: "Кирилл",
+    handle: "@qwezz_ezz",
+    country: "KZ",
+    joined: "2023",
+    online: true,
+    bio: "Вечерние кинопоказы, документалки о космосе и хорошая музыка с друзьями.",
+    friends: 12,
+    minutes: 16188,
+    longestSession: 2039,
+    maxHosted: 14,
+    providers: [
+      ["VK Видео", 7392],
+      ["YouTube", 4519],
+      ["Rutube", 1240],
+      ["SoundCloud", 890],
+      ["Twitch", 412],
+    ],
+    genres: ["Анимация", "Фантастика", "Комедия", "Боевик", "Драма", "Документальное"],
+    videos: {
+      history: [
+        { title: "Интерстеллар: разбор сцен", prov: "YouTube", thumb: "/posters/scifi.jpg", url: "https://www.youtube.com/watch?v=aqz-KE-bpKQ" },
+        { title: "Ночная акустика в лофте", prov: "SoundCloud", thumb: "/posters/acoustic.jpg", url: "https://soundcloud.com/forss/flickermood" },
+        { title: "Стендап вечер: сезон", prov: "VK Видео", thumb: "/posters/show.jpg", url: "https://vkvideo.ru/" },
+        { title: "Космос и телескопы", prov: "Rutube", thumb: "/posters/cosmos.jpg", url: "https://rutube.ru/" },
+      ],
+      topVideos: [
+        { title: "Гранд-финал турнира", prov: "Twitch", thumb: "/posters/esports.jpg", url: "https://www.twitch.tv/" },
+        { title: "Летняя станция у моря", prov: "Crunchyroll", thumb: "/posters/anime.jpg", url: "https://www.youtube.com/watch?v=YE7VzlLtp-4" },
+      ],
+    },
+  };
+
+  function seedDemoContinue() {
+    try {
+      const existing = JSON.parse(localStorage.getItem(STORAGE_RESUME) || "{}");
+      if (Object.keys(existing).length === 0) {
+        localStorage.setItem(STORAGE_RESUME, JSON.stringify({
+          "https://www.youtube.com/watch?v=aqz-KE-bpKQ": {
+            url: "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+            title: "Интерстеллар: разбор сцен",
+            thumb: "/posters/scifi.jpg",
+            posMs: 1455000,
+            durMs: 3600000,
+            at: Date.now(),
+          },
+          "https://rutube.ru/": {
+            url: "https://rutube.ru/",
+            title: "Космос и телескопы",
+            thumb: "/posters/cosmos.jpg",
+            posMs: 820000,
+            durMs: 2400000,
+            at: Date.now() - 3600000,
+          },
+        }));
+      }
+    } catch { /* ignore */ }
+  }
+
   function openRoom(room) {
     state.activeRoom = room;
+    state.muted = false;
     state.chatMessages = [
       {
-        id: "sys-1",
-        uid: 0,
-        name: "Комната",
-        text: "Вы присоединились. Приятного просмотра!",
-        time: new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }),
+        id: "m-1",
+        uid: 124689390,
+        name: "Карина",
+        color: "#5a4973",
+        text: "О, звук отличный! Включай на счёт три",
+        time: "22:01",
+        rx: { "👍": 2 },
+      },
+      {
+        id: "m-2",
+        uid: 201944112,
+        name: "Артём",
+        color: "#3b4c6b",
+        text: "Ждём ещё Данияра, он сейчас подключится",
+        replyText: "Карина: О, звук отличный!",
+        time: "22:02",
+        rx: { "❤️": 1 },
       },
     ];
     state.playing = false;
@@ -564,11 +668,30 @@
     $("room-title").textContent = room.title;
     $("room-sub").textContent = `${providerLabel(room.provider)} · ${room.users || 1} зрителей`;
     renderPlayerEmbed(room.url);
+    renderParticipants(room);
     renderChat();
     updateRoomControls();
     switchView("room");
     saveResume(room);
     connectMercury(room);
+  }
+
+  function renderParticipants(room) {
+    const strip = $("room-participants");
+    if (!strip) return;
+    const people = [
+      { id: state.session?.userId || 0, name: state.session?.name || "Вы", host: true, color: "#3b4c6b" },
+      { id: 124689390, name: "Карина", host: false, color: "#5a4973" },
+      { id: 201944112, name: "Артём", host: false, color: "#3d5c55" },
+      { id: 309811405, name: "Данияр", host: false, color: "#6b434b" },
+    ];
+    strip.innerHTML = people.map((p) => `
+      <button type="button" class="part-pill" data-open-profile="${esc(p.id)}">
+        <span class="part-av" style="background:${p.color}">${esc(p.name.charAt(0).toUpperCase())}</span>
+        <span>${esc(p.name)}</span>
+        ${p.host ? `<span class="part-host" title="Ведущий">★</span>` : ""}
+      </button>
+    `).join("");
   }
 
   function updateRoomControls() {
@@ -580,9 +703,11 @@
 
   function renderChat() {
     const log = $("chat-log");
-    log.innerHTML = state.chatMessages.map((m) => `
-      <div class="chat-msg">
-        <span class="avatar avatar-sm">${esc(String(m.name || "R").charAt(0).toUpperCase())}</span>
+    log.innerHTML = state.chatMessages.map((m) => {
+      const rxEntries = Object.entries(m.rx || {});
+      return `
+      <div class="chat-msg" data-msg-id="${esc(m.id)}">
+        <span class="avatar avatar-sm" style="background:${m.color || '#272c3a'}">${esc(String(m.name || "R").charAt(0).toUpperCase())}</span>
         <div class="chat-body">
           <div class="chat-author-row">
             <button type="button" class="chat-author" data-open-profile="${esc(m.uid || "")}">${esc(m.name)}</button>
@@ -590,9 +715,15 @@
           </div>
           ${m.replyText ? `<div class="chat-quote">${esc(m.replyText)}</div>` : ""}
           <div class="chat-text">${esc(m.text)}</div>
+          <div class="chat-rx-row">
+            ${rxEntries.map(([em, cnt]) => `<button type="button" class="chat-rx-btn active" data-rx-id="${esc(m.id)}" data-rx-em="${esc(em)}">${em} ${cnt}</button>`).join("")}
+            <button type="button" class="chat-rx-btn" data-rx-id="${esc(m.id)}" data-rx-em="👍" title="Нравится">👍</button>
+            <button type="button" class="chat-rx-btn" data-reply-id="${esc(m.id)}" title="Ответить">Ответить</button>
+          </div>
         </div>
       </div>
-    `).join("");
+    `;
+    }).join("");
     log.scrollTop = log.scrollHeight;
   }
 
@@ -604,9 +735,38 @@
     document.querySelectorAll("[data-nav]").forEach((el) => {
       el.classList.toggle("active", el.dataset.nav === name);
     });
-    if (name === "friends") loadFriends();
+    if (name === "friends") { loadFriends(); renderDmThreads(); }
     if (name === "profile") openProfile(state.session?.userId || 0);
     window.scrollTo({ top: 0 });
+  }
+
+  function renderDmThreads() {
+    const tBox = $("dm-threads");
+    const mBox = $("dm-messages");
+    if (!tBox || !mBox) return;
+    const threads = Object.values(DEMO_DMS);
+    if (!state.activeDmId && threads.length) state.activeDmId = threads[0].id;
+    tBox.innerHTML = threads.map((t) => {
+      const last = t.messages[t.messages.length - 1];
+      return `<button type="button" class="dm-thread-btn${state.activeDmId === t.id ? " active" : ""}" data-dm-id="${esc(t.id)}">
+        <span class="avatar avatar-sm" style="background:${t.color}">${esc(t.name.charAt(0))}</span>
+        <div class="dm-thread-meta">
+          <div class="dm-thread-name">${esc(t.name)}</div>
+          <div class="dm-thread-preview">${esc(last ? last.text : "")}</div>
+        </div>
+      </button>`;
+    }).join("");
+    const active = DEMO_DMS[state.activeDmId];
+    if (active) {
+      $("dm-head").textContent = `${active.name} (${active.handle})`;
+      mBox.innerHTML = active.messages.map((m) => `
+        <div class="dm-bubble${m.own ? " own" : ""}">
+          <div>${esc(m.text)}</div>
+          <div class="dm-bubble-time">${esc(m.time)}</div>
+        </div>
+      `).join("");
+      mBox.scrollTop = mBox.scrollHeight;
+    }
   }
 
   async function loadFriends() {
@@ -622,42 +782,123 @@
             name: u.displayName || u.name || u.handle || `User ${u.id}`,
             handle: u.handle ? `@${String(u.handle).replace(/^@/, "")}` : "",
             avatar: safeUrl(u.displayAvatar || u.avatar || ""),
+            online: Boolean(u.isOnline),
+            status: u.isOnline ? "В сети" : "Не в сети",
           };
         }).filter((u) => u.id);
       } catch (err) {
         showToast(`Друзья: ${err.message}`);
       }
     }
-    if (!state.friends.length) {
-      box.innerHTML = `<div class="empty-state">Войдите в аккаунт Rave, чтобы увидеть список друзей и переписки.</div>`;
+    const list = state.friends.length ? state.friends : DEMO_FRIENDS;
+    const q = ($("friends-search-input")?.value || "").trim().toLowerCase();
+    const filtered = list.filter((f) => !q || f.name.toLowerCase().includes(q) || (f.handle || "").toLowerCase().includes(q));
+    if (!filtered.length) {
+      box.innerHTML = `<div class="empty-state">Никого не найдено.</div>`;
       return;
     }
-    box.innerHTML = state.friends.map((f) => `
+    box.innerHTML = filtered.map((f) => `
       <div class="friend-row">
-        <span class="avatar">${f.avatar ? `<img src="${esc(f.avatar)}" alt="" />` : esc(f.name.charAt(0).toUpperCase())}</span>
+        <div class="friend-av-wrap">
+          <span class="avatar" style="${f.color ? `background:${f.color}` : ""}">${f.avatar ? `<img src="${esc(f.avatar)}" alt="" />` : esc(f.name.charAt(0).toUpperCase())}</span>
+          ${f.online ? `<span class="online-dot" aria-label="В сети"></span>` : ""}
+        </div>
         <div class="friend-meta">
           <div class="friend-name">${esc(f.name)}</div>
-          <div class="friend-sub">${esc(f.handle || "Пользователь Rave")}</div>
+          <div class="friend-sub">${esc(f.status || f.handle || "Пользователь Rave")}</div>
         </div>
-        <button type="button" class="btn-secondary" data-open-profile="${esc(f.id)}">Профиль</button>
+        <div class="friend-actions">
+          <button type="button" class="btn-secondary" data-open-dm-name="${esc(f.name)}">Написать</button>
+          <button type="button" class="text-btn" data-open-profile="${esc(f.id)}">Профиль</button>
+        </div>
       </div>
     `).join("");
+  }
+
+  function renderProfileViewModel(vm) {
+    const root = $("profile-root");
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const cells = [];
+    for (let i = 125; i >= 0; i -= 1) {
+      let lv = "";
+      if (vm.dayMap) {
+        const dt = new Date(today.getTime() - i * 86400000);
+        const val = vm.dayMap.get(`${dt.getFullYear()}-${dt.getMonth()}-${dt.getDate()}`) || 0;
+        lv = val <= 0 ? "" : val < 30 ? "lv1" : val < 90 ? "lv2" : val < 180 ? "lv3" : "lv4";
+      } else {
+        const h = Math.sin((i + 1) * 12.9898) * 43758.5453;
+        const r = h - Math.floor(h);
+        lv = r < 0.36 ? "" : r < 0.62 ? "lv1" : r < 0.80 ? "lv2" : r < 0.92 ? "lv3" : "lv4";
+      }
+      cells.push(`<div class="hm-cell ${lv}"></div>`);
+    }
+    const maxP = vm.providers.length ? Number(vm.providers[0][1]) : 1;
+    const vidList = vm.videos?.history || [];
+    root.innerHTML = `
+      <div class="profile-banner-card">
+        <div class="profile-banner"></div>
+        <div class="profile-banner-body">
+          <div class="profile-head-v3">
+            <span class="profile-av-ring">
+              <span class="avatar avatar-lg">${vm.avatar ? `<img src="${esc(vm.avatar)}" alt="" />` : esc(vm.name.charAt(0).toUpperCase())}</span>
+            </span>
+            <button type="button" class="btn-secondary" id="btn-prof-login">${state.session?.token ? "Аккаунт" : "Войти в Rave"}</button>
+          </div>
+          <div>
+            <h1 class="profile-name">${esc(vm.name)}</h1>
+            <p class="profile-sub">${esc(vm.handle)}${vm.country ? ` · ${esc(vm.country)}` : ""}${vm.joined ? ` · с ${esc(vm.joined)} г.` : ""}${vm.online ? ` · <span class="status-inline">В сети</span>` : ""}</p>
+          </div>
+          ${vm.bio ? `<p class="profile-bio">${esc(vm.bio)}</p>` : ""}
+        </div>
+      </div>
+      <div class="stats-row">
+        <div class="stat-box"><div class="stat-val">${vm.friends}</div><div class="stat-lbl">Друзей</div></div>
+        <div class="stat-box"><div class="stat-val">${fmtMinutes(vm.minutes)}</div><div class="stat-lbl">Просмотрено</div></div>
+        <div class="stat-box"><div class="stat-val">${fmtMinutes(vm.longestSession)}</div><div class="stat-lbl">Макс. сессия</div></div>
+        <div class="stat-box"><div class="stat-val">${vm.maxHosted}</div><div class="stat-lbl">Пик в комнате</div></div>
+      </div>
+      <div class="feed-section">
+        <h2 class="section-title" style="margin-bottom:12px">Активность</h2>
+        <div class="heatmap">${cells.join("")}</div>
+      </div>
+      ${vm.providers.length ? `<div class="feed-section">
+        <h2 class="section-title" style="margin-bottom:12px">Платформы</h2>
+        <div class="bar-list">${vm.providers.map(([k, v]) => `<div class="bar-row">
+          <span>${esc(k)}</span>
+          <div class="bar-track"><div class="bar-fill" style="width:${Math.max(4, Math.round((Number(v) / maxP) * 100))}%"></div></div>
+          <span>${fmtMinutes(v)}</span>
+        </div>`).join("")}</div>
+      </div>` : ""}
+      ${vm.genres?.length ? `<div class="feed-section">
+        <h2 class="section-title" style="margin-bottom:12px">Любимые жанры</h2>
+        <div class="chip-list">${vm.genres.map((g) => `<span class="tonal-chip">${esc(g)}</span>`).join("")}</div>
+      </div>` : ""}
+      ${vidList.length ? `<div class="feed-section">
+        <h2 class="section-title" style="margin-bottom:12px">Недавно смотрел</h2>
+        <div class="pv-video-grid">${vidList.map((v) => `<button type="button" class="pv-vid-item" data-launch-url="${esc(v.url)}" data-launch-title="${esc(v.title)}" data-launch-thumb="${esc(v.thumb)}">
+          <img class="pv-vid-thumb" src="${esc(v.thumb)}" alt="" loading="lazy" />
+          <div>
+            <div class="pv-vid-title">${esc(v.title)}</div>
+            <div class="pv-vid-sub">${esc(v.prov)}</div>
+          </div>
+        </button>`).join("")}</div>
+      </div>` : ""}
+    `;
+    $("btn-prof-login")?.addEventListener("click", () => $("sheet-auth").classList.remove("hidden"));
   }
 
   async function openProfile(uid) {
     const root = $("profile-root");
     if (!uid || !state.apiLive || !state.session?.token) {
-      root.innerHTML = `
-        <div class="profile-head">
-          <span class="avatar avatar-lg">${esc((state.session?.name || "R").charAt(0).toUpperCase())}</span>
-          <div>
-            <h1 class="profile-name">${esc(state.session?.name || "Гость")}</h1>
-            <p class="profile-sub">Подключите аккаунт Rave, чтобы видеть статистику, тепловую карту и историю.</p>
-          </div>
-        </div>
-        <button type="button" class="btn-primary" id="btn-prof-login" style="align-self:flex-start">Войти в Rave</button>
-      `;
-      $("btn-prof-login")?.addEventListener("click", () => $("sheet-auth").classList.remove("hidden"));
+      const demo = DEMO_FRIENDS.find((f) => Number(f.id) === Number(uid));
+      renderProfileViewModel(demo ? {
+        ...DEMO_PROFILE,
+        name: demo.name,
+        handle: demo.handle,
+        online: demo.online,
+        bio: demo.status,
+      } : DEMO_PROFILE);
       return;
     }
     root.innerHTML = `<div class="empty-state">Загрузка профиля</div>`;
@@ -826,6 +1067,7 @@
       b.setAttribute("aria-selected", on ? "true" : "false");
     });
     $("friends-panel-list").classList.toggle("hidden", isDm);
+    document.querySelector(".friends-search")?.classList.toggle("hidden", isDm);
     $("friends-panel-dm").classList.toggle("hidden", !isDm);
   });
 
@@ -923,17 +1165,97 @@
     showToast("Плеер синхронизирован");
   });
 
+  $("btn-room-mute")?.addEventListener("click", () => {
+    state.muted = !state.muted;
+    const vid = $("player-stage")?.querySelector("video");
+    if (vid) vid.muted = state.muted;
+    $("btn-room-mute").style.opacity = state.muted ? "0.45" : "1";
+    showToast(state.muted ? "Звук выключен" : "Звук включён");
+  });
+  $("btn-room-fs")?.addEventListener("click", () => {
+    const el = document.querySelector(".stage-wrap");
+    if (!el) return;
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+    else el.requestFullscreen?.().catch(() => {});
+  });
+  $("chat-log")?.addEventListener("click", (e) => {
+    const rxBtn = e.target.closest("[data-rx-id]");
+    if (rxBtn) {
+      const msg = state.chatMessages.find((m) => m.id === rxBtn.dataset.rxId);
+      if (msg) {
+        msg.rx = msg.rx || {};
+        const em = rxBtn.dataset.rxEm;
+        msg.rx[em] = (msg.rx[em] || 0) + 1;
+        renderChat();
+      }
+      return;
+    }
+    const rpBtn = e.target.closest("[data-reply-id]");
+    if (rpBtn) {
+      const msg = state.chatMessages.find((m) => m.id === rpBtn.dataset.replyId);
+      if (msg) {
+        state.replyTarget = `${msg.name}: ${msg.text.slice(0, 60)}`;
+        $("reply-bar-text").textContent = state.replyTarget;
+        $("reply-bar").classList.remove("hidden");
+        $("chat-input")?.focus();
+      }
+    }
+  });
+  $("btn-reply-clear")?.addEventListener("click", () => {
+    state.replyTarget = null;
+    $("reply-bar")?.classList.add("hidden");
+  });
+  $("friends-search-input")?.addEventListener("input", loadFriends);
+  document.addEventListener("click", (e) => {
+    const dmBtn = e.target.closest("[data-dm-id]");
+    if (dmBtn) {
+      state.activeDmId = dmBtn.dataset.dmId;
+      renderDmThreads();
+      return;
+    }
+    const openDm = e.target.closest("[data-open-dm-name]");
+    if (openDm) {
+      const targetName = openDm.dataset.openDmName;
+      const found = Object.values(DEMO_DMS).find((t) => t.name === targetName);
+      if (found) state.activeDmId = found.id;
+      $("friends-tabs").querySelector('[data-ftab="dm"]')?.click();
+      renderDmThreads();
+    }
+  });
+  $("dm-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const inp = $("dm-input");
+    const txt = inp?.value.trim() || "";
+    if (!txt || !state.activeDmId) return;
+    inp.value = "";
+    const active = DEMO_DMS[state.activeDmId];
+    if (active) {
+      active.messages.push({
+        own: true,
+        text: txt,
+        time: new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }),
+      });
+      renderDmThreads();
+    }
+  });
+
   $("chat-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const txt = $("chat-input").value.trim();
     if (!txt) return;
     $("chat-input").value = "";
+    const replyText = state.replyTarget || "";
+    state.replyTarget = null;
+    $("reply-bar")?.classList.add("hidden");
     state.chatMessages.push({
       id: `local-${Date.now()}`,
       uid: state.session?.userId || 0,
       name: state.session?.name || "Вы",
+      color: "#3b4c6b",
       text: txt,
+      replyText,
       time: new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }),
+      rx: {},
     });
     renderChat();
     if (state.ws && state.ws.readyState === WebSocket.OPEN) {
@@ -944,6 +1266,7 @@
   });
 
   // Boot
+  seedDemoContinue();
   updateHeaderAvatar();
   checkEdgeHealth().then(() => loadRooms());
 })();
