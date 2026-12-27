@@ -1,4 +1,4 @@
-const CACHE_NAME = "rave-web-v1";
+const CACHE_NAME = "rave-web-v2";
 const CORE_ASSETS = ["/", "/index.html", "/styles.css", "/app.js", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {

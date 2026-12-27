@@ -196,6 +196,9 @@
       rutube: "Rutube",
       twitch: "Twitch",
       soundcloud: "SoundCloud",
+      crunchyroll: "Crunchyroll",
+      netflix: "Netflix",
+      prime: "Prime Video",
       vimeo: "Vimeo",
       web: "Веб",
     };
@@ -218,60 +221,61 @@
     </svg>`;
   }
 
+  const AV_COLORS = ["#3b4c6b", "#6b434b", "#3d5c55", "#5a4973", "#6b5a3d", "#405975"];
   const DEMO_ROOMS = [
     {
       id: "demo-1",
-      title: "Вечерний кинопоказ: научная фантастика и разбор сцен",
+      title: "Интерстеллар: разбор сцен и научные детали",
       provider: "youtube",
       url: "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+      thumb: "/posters/scifi.jpg",
       users: 14,
-      posterColors: ["#172033", "#0b0d14", "#60a5fa"],
-      posterLabel: "Киновечер",
+      avatars: ["А", "Д", "М"],
     },
     {
       id: "demo-2",
-      title: "Акустический концерт и подкаст на фоне",
+      title: "Ночная акустика в лофте: живая сессия",
       provider: "soundcloud",
       url: "https://soundcloud.com/forss/flickermood",
+      thumb: "/posters/acoustic.jpg",
       users: 8,
-      posterColors: ["#241f18", "#0e0c0a", "#f59e0b"],
-      posterLabel: "Акустика",
+      avatars: ["К", "Н", "Р"],
     },
     {
       id: "demo-3",
-      title: "Комедийное шоу: лучшие выпуски сезона",
+      title: "Стендап вечер: лучшие выступления сезона",
       provider: "vk",
       url: "https://vkvideo.ru/",
+      thumb: "/posters/show.jpg",
       users: 23,
-      posterColors: ["#12242a", "#091014", "#2dd4bf"],
-      posterLabel: "Шоу",
+      avatars: ["С", "Т", "И"],
     },
     {
       id: "demo-4",
-      title: "Документальный фильм о космосе и телескопах",
+      title: "Космос и телескопы: документальный выпуск",
       provider: "rutube",
       url: "https://rutube.ru/",
+      thumb: "/posters/cosmos.jpg",
       users: 6,
-      posterColors: ["#1a1d2e", "#0b0c12", "#93c5fd"],
-      posterLabel: "Космос",
+      avatars: ["Л", "О"],
     },
     {
       id: "demo-5",
-      title: "Повтор трансляции турнира по киберспорту",
+      title: "Гранд-финал турнира: повтор главной сцены",
       provider: "twitch",
       url: "https://www.twitch.tv/",
+      thumb: "/posters/esports.jpg",
       users: 19,
-      posterColors: ["#221b2b", "#0e0b12", "#a78bfa"],
-      posterLabel: "Турнир",
+      avatars: ["В", "Е", "Г"],
     },
     {
       id: "demo-6",
-      title: "Разбор классики анимации кадр за кадром",
-      provider: "youtube",
+      title: "Летняя станция у моря: вечерний аниме-марафон",
+      provider: "crunchyroll",
       url: "https://www.youtube.com/watch?v=YE7VzlLtp-4",
+      thumb: "/posters/anime.jpg",
       users: 11,
-      posterColors: ["#1e2420", "#0b0e0c", "#4ade80"],
-      posterLabel: "Анимация",
+      avatars: ["Ю", "П", "Ф"],
     },
   ];
 
@@ -400,12 +404,20 @@
     grid.innerHTML = list.map((r) => {
       const media = r.thumb
         ? `<img src="${esc(r.thumb)}" alt="" loading="lazy" />`
-        : makeSvgPoster(r.posterLabel || r.title, r.posterColors?.[0] || "#172033", r.posterColors?.[1] || "#0b0d14", r.posterColors?.[2] || "#60a5fa");
+        : `<img src="/posters/scifi.jpg" alt="" loading="lazy" />`;
+      const avs = Array.isArray(r.avatars) && r.avatars.length ? r.avatars : ["А", "Д"];
+      const extra = Math.max(0, (r.users || 0) - avs.length);
+      const stackHtml = `<span class="avatar-stack" aria-hidden="true">${avs.slice(0, 3).map((ch, idx) =>
+        `<span class="av-dot" style="background:${AV_COLORS[(idx + r.id.length) % AV_COLORS.length]}">${esc(ch)}</span>`
+      ).join("")}${extra > 0 ? `<span class="av-dot av-dot-more">+${extra}</span>` : ""}</span>`;
       return `<button type="button" class="room-card" data-room-id="${esc(r.id)}">
         <div class="room-thumb-wrap">${media}</div>
         <div class="room-info">
           <div class="room-card-title">${esc(r.title)}</div>
-          <div class="room-card-meta">${esc(providerLabel(r.provider))} · ${r.users} зрителей</div>
+          <div class="room-foot">
+            <span class="room-card-meta">${esc(providerLabel(r.provider))} · ${r.users} зрителей</span>
+            ${stackHtml}
+          </div>
         </div>
       </button>`;
     }).join("");
@@ -796,7 +808,7 @@
     const tab = e.target.closest("[data-source]");
     if (!tab) return;
     state.source = tab.dataset.source;
-    $("source-tabs").querySelectorAll(".seg-tab").forEach((b) => {
+    $("source-tabs").querySelectorAll(".brand-tab").forEach((b) => {
       const on = b === tab;
       b.classList.toggle("active", on);
       b.setAttribute("aria-selected", on ? "true" : "false");
