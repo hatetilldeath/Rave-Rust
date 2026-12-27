@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
+  <meta name="theme-color" content="#0a0b0f" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Rave" />
+  <title>Rave Web</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
+</head>
+<body>
+  <header id="app-header" class="app-header">
+    <div class="header-inner">
+      <a href="#lobby" id="brand-link" class="brand" aria-label="Rave, на главную">rave</a>
+
+      <nav class="desk-nav" aria-label="Основная навигация">
+        <a href="#lobby" class="nav-link active" data-nav="lobby">Комнаты</a>
+        <a href="#friends" class="nav-link" data-nav="friends">Друзья</a>
+        <a href="#profile" class="nav-link" data-nav="profile">Профиль</a>
+      </nav>
+
+      <div class="header-actions">
+        <button id="btn-open-create" type="button" class="btn-primary">Создать комнату</button>
+        <button id="btn-header-avatar" type="button" class="avatar-btn" aria-label="Аккаунт">
+          <span id="header-avatar-inner" class="avatar avatar-sm">В</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="app-main" class="app-main">
+    <!-- LOBBY VIEW (opens directly into live rooms workspace) -->
+    <section id="view-lobby" class="view">
+      <div class="lobby-controls">
+        <div class="search-field">
+          <svg class="search-ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <circle cx="9" cy="9" r="5.5" />
+            <path d="M13.5 13.5L17 17" />
+          </svg>
+          <input id="lobby-search" type="search" placeholder="Поиск или ссылка на видео" autocomplete="off" aria-label="Поиск комнаты или ссылка на видео" />
+        </div>
+
+        <div id="source-tabs" class="seg-tabs" role="tablist" aria-label="Источник видео">
+          <button type="button" role="tab" aria-selected="true" class="seg-tab active" data-source="all">Все</button>
+          <button type="button" role="tab" aria-selected="false" class="seg-tab" data-source="youtube">YouTube</button>
+          <button type="button" role="tab" aria-selected="false" class="seg-tab" data-source="vk">VK Видео</button>
+          <button type="button" role="tab" aria-selected="false" class="seg-tab" data-source="rutube">Rutube</button>
+          <button type="button" role="tab" aria-selected="false" class="seg-tab" data-source="twitch">Twitch</button>
+          <button type="button" role="tab" aria-selected="false" class="seg-tab" data-source="soundcloud">SoundCloud</button>
+        </div>
+      </div>
+
+      <p id="mode-notice" class="mode-notice hidden" role="status"></p>
+
+      <div id="continue-section" class="feed-section hidden">
+        <h2 class="section-title">Продолжить просмотр</h2>
+        <div id="continue-grid" class="continue-grid"></div>
+      </div>
+
+      <div class="feed-section">
+        <div class="section-head">
+          <h1 id="lobby-heading" class="section-title">Публичные комнаты</h1>
+          <button id="btn-refresh-rooms" type="button" class="text-btn">Обновить</button>
+        </div>
+        <div id="room-grid" class="room-grid" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- WATCH ROOM VIEW -->
+    <section id="view-room" class="view hidden" aria-label="Комната просмотра">
+      <div class="room-topbar">
+        <button id="btn-leave-room" type="button" class="text-btn back-btn">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12.5 5l-5 5 5 5" />
+          </svg>
+          <span>Назад</span>
+        </button>
+        <div class="room-head-meta">
+          <h1 id="room-title" class="room-title">Комната</h1>
+          <p id="room-sub" class="room-sub">0 зрителей</p>
+        </div>
+        <button id="btn-room-share" type="button" class="text-btn">Поделиться</button>
+      </div>
+
+      <div class="room-layout">
+        <div class="player-col">
+          <div class="stage-wrap">
+            <div id="player-stage" class="player-stage"></div>
+            <button id="btn-tap-play" type="button" class="tap-play-overlay hidden">
+              <span class="tap-play-circle" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z" /></svg>
+              </span>
+              <span>Нажмите, чтобы включить видео</span>
+            </button>
+          </div>
+
+          <div class="player-bar">
+            <button id="btn-room-play" type="button" class="icon-btn" aria-label="Играть или пауза">
+              <svg id="ico-room-play" viewBox="0 0 20 20" fill="currentColor"><path d="M6 4.5l10 5.5-10 5.5z" /></svg>
+            </button>
+            <input id="room-seek" type="range" min="0" max="100" value="0" class="seek-slider" aria-label="Позиция воспроизведения" />
+            <span id="room-time" class="time-readout">00:00 / 00:00</span>
+            <button id="btn-room-sync" type="button" class="text-btn">Синхр.</button>
+          </div>
+        </div>
+
+        <aside class="chat-col" aria-label="Чат комнаты">
+          <div id="chat-log" class="chat-log"></div>
+          <p id="chat-typing" class="chat-typing hidden"></p>
+          <div id="reply-bar" class="reply-bar hidden">
+            <span id="reply-bar-text" class="reply-bar-text"></span>
+            <button id="btn-reply-clear" type="button" class="text-btn">Отмена</button>
+          </div>
+          <form id="chat-form" class="chat-form">
+            <input id="chat-input" type="text" maxlength="200" placeholder="Сообщение в комнату" autocomplete="off" aria-label="Сообщение в комнату" />
+            <button type="submit" class="btn-primary">Отправить</button>
+          </form>
+        </aside>
+      </div>
+    </section>
+
+    <!-- FRIENDS & DM VIEW -->
+    <section id="view-friends" class="view hidden" aria-label="Друзья и сообщения">
+      <div class="section-head">
+        <h1 class="section-title">Друзья и переписки</h1>
+        <div id="friends-tabs" class="seg-tabs compact" role="tablist">
+          <button type="button" role="tab" aria-selected="true" class="seg-tab active" data-ftab="list">Друзья</button>
+          <button type="button" role="tab" aria-selected="false" class="seg-tab" data-ftab="dm">Сообщения</button>
+        </div>
+      </div>
+
+      <div id="friends-panel-list" class="friends-list"></div>
+
+      <div id="friends-panel-dm" class="dm-layout hidden">
+        <div id="dm-threads" class="dm-threads"></div>
+        <div class="dm-thread-view">
+          <div id="dm-head" class="dm-head">Выберите диалог</div>
+          <div id="dm-messages" class="dm-messages"></div>
+          <form id="dm-form" class="chat-form">
+            <input id="dm-input" type="text" placeholder="Сообщение" autocomplete="off" aria-label="Личное сообщение" />
+            <button type="submit" class="btn-primary">Отправить</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- PROFILE VIEW -->
+    <section id="view-profile" class="view hidden" aria-label="Профиль">
+      <div id="profile-root" class="profile-root"></div>
+    </section>
+  </main>
+
+  <!-- CREATE ROOM SHEET -->
+  <div id="sheet-create" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="create-sheet-title">
+    <div class="sheet-card">
+      <div class="sheet-head">
+        <h2 id="create-sheet-title" class="section-title">Создать комнату</h2>
+        <button id="btn-close-create" type="button" class="icon-btn" aria-label="Закрыть">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 5l10 10M15 5L5 15" /></svg>
+        </button>
+      </div>
+
+      <form id="create-url-form" class="sheet-form">
+        <label class="field-label" for="create-url-input">Ссылка на видео (YouTube, VK Видео, Rutube, Vimeo, SoundCloud или MP4)</label>
+        <div class="inline-form">
+          <input id="create-url-input" type="url" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off" />
+          <button type="submit" class="btn-primary">Запустить</button>
+        </div>
+      </form>
+
+      <div class="divider"></div>
+
+      <form id="create-search-form" class="sheet-form">
+        <label class="field-label" for="create-search-input">Поиск на YouTube</label>
+        <div class="inline-form">
+          <input id="create-search-input" type="search" placeholder="Фильм, подкаст или клип" autocomplete="off" />
+          <button type="submit" class="btn-secondary">Найти</button>
+        </div>
+      </form>
+
+      <div id="yt-results" class="yt-results"></div>
+    </div>
+  </div>
+
+  <!-- AUTH SHEET -->
+  <div id="sheet-auth" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-sheet-title">
+    <div class="sheet-card sheet-narrow">
+      <div class="sheet-head">
+        <h2 id="auth-sheet-title" class="section-title">Вход в аккаунт Rave</h2>
+        <button id="btn-close-auth" type="button" class="icon-btn" aria-label="Закрыть">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 5l10 10M15 5L5 15" /></svg>
+        </button>
+      </div>
+      <p class="sheet-desc">Сессия хранится только на этом устройстве. Запросы подписываются через ваш Cloudflare Worker.</p>
+      <form id="auth-token-form" class="sheet-form">
+        <label class="field-label" for="auth-token-input">Токен сессии Rave</label>
+        <input id="auth-token-input" type="password" placeholder="Вставьте токен сессии" autocomplete="off" />
+        <label class="field-label" for="auth-uid-input">ID пользователя (необязательно)</label>
+        <input id="auth-uid-input" type="text" inputmode="numeric" placeholder="Например 76915466" autocomplete="off" />
+        <button type="submit" class="btn-primary btn-full">Сохранить и войти</button>
+      </form>
+      <button id="btn-auth-logout" type="button" class="text-btn danger-text hidden">Выйти из аккаунта</button>
+    </div>
+  </div>
+
+  <!-- MOBILE BOTTOM NAVIGATION -->
+  <nav id="bottom-nav" class="bottom-nav" aria-label="Нижняя навигация">
+    <a href="#lobby" class="bnav-item active" data-nav="lobby">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2.5" /><path d="M8 21h8M12 18v3" /></svg>
+      <span>Комнаты</span>
+    </a>
+    <button type="button" id="bnav-create" class="bnav-item">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 8v8M8 12h8" /></svg>
+      <span>Создать</span>
+    </button>
+    <a href="#friends" class="bnav-item" data-nav="friends">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5" /><path d="M3 19c0-3 2.7-5 6-5s6 2 6 5" /><path d="M17 11c2 .3 4 1.8 4 4.5" /><circle cx="16.5" cy="7.5" r="2.5" /></svg>
+      <span>Друзья</span>
+    </a>
+    <a href="#profile" class="bnav-item" data-nav="profile">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4" /><path d="M4.5 20c0-3.8 3.4-6.5 7.5-6.5s7.5 2.7 7.5 6.5" /></svg>
+      <span>Профиль</span>
+    </a>
+  </nav>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>
