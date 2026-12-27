@@ -1,46 +1,136 @@
-# Rave-Rust · v0.63.0 (Windows x64)
+<div align="center">
 
-Лёгкий и быстрый клиент **Rave** для Windows на **Rust + системном Edge WebView2 / Win32** (без Electron и Chromium), с оригинальной иконкой `rave.ico`, нативным установщиком **`Rave-Rust-Setup.exe`** и автообновлением при запуске.
+<img src="docs/assets/social-preview.png" alt="Rave-Rust banner" width="100%" />
 
-- Бинарник: **~3.0 MB** (`Rave-Rust.exe`)
-- Установщик: **~3.0 MB** (`Rave-Rust-Setup.exe`, ярлыки, ассоциация `rave://mesh/...`, деинсталлятор в Windows «Приложения»)
-- Релизы: [GitHub Releases](https://github.com/hatetilldeath/Rave-Rust/releases)
+# Rave-Rust
 
-## Возможности
-- **Встроенный браузер провайдеров (как в оригинальном Rave Desktop):** клик на логотип `YouTube`, `VK Видео`, `Rutube`, `SoundCloud`, `Twitch`, `X`, `Netflix`, `Prime Video`, `HBO Max`, `Crunchyroll`, `Tubi`, `Playlist`, `Google Drive`, `WEB` (Google) или `rave DJ` сразу открывает сайт внутри окна. При переходе на страницу видео комната создаётся и запускается автоматически.
-- **Синхронизированный плеер:** YouTube, VK Видео (`vkvideo.ru` / `vk.com` / `vk.ru`), Rutube, Twitch, Vimeo, SoundCloud и прямые MP4/WebM. Панель управления Rave закреплена *под* видео (не перекрывает кнопки VK/YouTube/Rutube), поддерживает громкость и Mute для iframe.
-- **Горячие клавиши в комнате:** `Space` — пауза/пуск (лидер), `← / →` — перемотка `±10с` (лидер), `M` — мут, `F` / `F11` — полный экран, `Esc` — закрыть модалку/браузер/фулскрин.
-- **Продолжить просмотр и История:** автоматическое сохранение позиции просмотра каждые 5 секунд + серверный `resumePosition`, полоса **«Продолжить просмотр»** вверху лобби, пилюля **`▶ Остановились на MM:SS`** на каждой карточке и запуск комнаты с места остановки в один клик для всех источников.
-- **Чат, голос и ЛС (DM):** загрузка фото до 5 МБ (JPG/PNG/WebP) кнопкой, **drag-and-drop** или **`Ctrl+V`**, ответы (`reply`), анимированный индикатор «печатает», эмодзи-пикер с 3 вкладками, очередь и голосование, `activeSpeaker`, **локальный мут** любого участника, удаление сообщений и `READ_RECEIPT` в ЛС, кэш профилей против `HTTP 429`.
-- **Профиль и Настройки 1:1:** модалка `ProfileView` с баннером, **цветными флагами `Twemoji Country Flags`**, кнопками **«В друзья»**, «Написать», «Жалоба», «Заблокировать», статистикой, редактированием имени/`@handle`/`bio`, загрузкой аватара, переключателем **18+ (NSFW)**, скрытием локации, чёрным списком и `eco-mode`.
-- **Автообновление при запуске:** тихая проверка GitHub Releases с модалкой **«Обновить сейчас»** / **«Позже»** / **«Пропустить»** (прямое скачивание и запуск `Rave-Rust-Setup.exe`).
-- **Безопасность:** токен сессии (`parse_session_token`) шифруется через **Windows DPAPI** (`CryptProtectData`), пулинг сессии WinHTTP с лимитом тела 16 МБ, строгая валидация URL/заголовков и `HTTP/1.1 101` в Mercury WS.
-- **Классический режим (`--legacy-ui`):** нативный Win32/GDI+ режим для приватных TLS `wire v5` комнат с локальными файлами.
+**Lightweight 3 MB native Windows client for Rave (Rust + Win32 + WebView2, zero Electron) + live Web/iPhone PWA on Cloudflare Workers.**
 
-## Быстрый старт и сборка
-- Готовая установка: скачайте **`Rave-Rust-Setup.exe`** из [GitHub Releases](https://github.com/hatetilldeath/Rave-Rust/releases).
-- Локальный запуск: `START.cmd` или `Rave-Rust.exe` (регистрация протокола `rave://`: `Rave-Rust.exe --register-protocol`).
-- Сборка из исходников: `build.cmd` (Visual Studio Build Tools + Rust `x86_64-pc-windows-msvc`, `--offline`).
-- Сборка установщика: `installer\build-installer.cmd` → `Rave-Rust-Setup.exe`.
+[English](README.md) · [Русский](README.ru.md)
 
-## Тесты
+[![Release](https://img.shields.io/github/v/release/hatetilldeath/Rave-Rust?style=flat-square&color=ffffff&labelColor=111113)](https://github.com/hatetilldeath/Rave-Rust/releases)
+[![Binary](https://img.shields.io/badge/Windows%20exe-3.0%20MB-111113?style=flat-square&labelColor=000000)](https://github.com/hatetilldeath/Rave-Rust/releases)
+[![Web Demo](https://img.shields.io/badge/Live%20Web%20PWA-rave--web.workers.dev-ffffff?style=flat-square&labelColor=111113)](https://rave-web.rave-web.workers.dev)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20iOS%20PWA%20%7C%20Telegram-111113?style=flat-square&labelColor=000000)](https://rave-web.rave-web.workers.dev)
+
+[**Download Windows Installer (3.1 MB)**](https://github.com/hatetilldeath/Rave-Rust/releases) · [**Open Web App (iPhone / Browser)**](https://rave-web.rave-web.workers.dev)
+
+</div>
+
+> **Unofficial open-source client.** Built as a fast, lightweight native Windows alternative and a browser/iOS PWA after Rave was removed from the App Store. Not affiliated with Rave / WeMesh Inc.
+
+---
+
+## Why Rave-Rust?
+
+| | Rave-Rust (Windows) | Rave Web (`web/`) |
+|---|---|---|
+| **Runtime** | Rust + Win32 + system Edge WebView2 (**no Electron**) | Pure HTML/CSS/JS + Cloudflare Worker (~19 KB) |
+| **Size** | **~3.02 MB** exe · **~3.10 MB** Setup installer | Zero install (Safari PWA / Telegram Mini App) |
+| **Platform** | Windows 10/11 x64 | iPhone, Android, Desktop browsers, Telegram |
+| **Hosting** | Local native app | Free-tier Cloudflare Workers (no VPS required) |
+| **Auth Storage** | Local Windows DPAPI (`CryptProtectData`) | Browser `localStorage` + signed Worker proxy |
+
+---
+
+## Screenshots
+
+### Web App (`rave-web.rave-web.workers.dev`)
+
+<table>
+  <tr>
+    <td><img src="docs/assets/web-welcome-desk.jpg" alt="Welcome Screen" /></td>
+    <td><img src="docs/assets/web-lobby-desk.jpg" alt="Lobby" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Full-screen Welcome & OAuth Login</sub></td>
+    <td align="center"><sub>Cinematic Lobby & Platform Shelf</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/assets/web-room-desk.jpg" alt="Watch Room Theater Mode" /></td>
+    <td><img src="docs/assets/web-profile-desk.jpg" alt="Profile View" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Watch Room Theater v2 + Live Reactions</sub></td>
+    <td align="center"><sub>Profile v2 + 26-Week Activity Heatmap</sub></td>
+  </tr>
+</table>
+
+### iPhone PWA (`390×844`)
+
+<p align="center">
+  <img src="docs/assets/web-welcome-mob.jpg" width="240" alt="iPhone Welcome" />
+  &nbsp;&nbsp;
+  <img src="docs/assets/web-room-mob.jpg" width="240" alt="iPhone Watch Room" />
+  &nbsp;&nbsp;
+  <img src="docs/assets/web-dm-mob.jpg" width="240" alt="iPhone DM" />
+</p>
+
+---
+
+## Key Features
+
+### Desktop (`v0.70.0` · Windows x64)
+- **Built-in provider browser (Edge WebView2):** click `YouTube`, `VK Video`, `Rutube`, `SoundCloud`, `Twitch`, `X`, `Netflix`, `Prime Video`, `HBO Max`, `Crunchyroll`, `Tubi`, `Playlist`, `Google Drive`, `WEB`, or `rave DJ` inside the app — selecting a video automatically starts the room.
+- **Synchronized playback & smart browse bar:** YouTube, VK Video (`vkvideo.ru` / `vk.com` / `vk.ru`), Rutube, Twitch, Vimeo, SoundCloud, and local MP4/WebM with volume/mute sync, `Resync`, and `visibilitychange` recovery.
+- **Full Profile & Social:** real `profiles/{uid}` schema (18-week activity heatmap, provider/category breakdowns, top channels, history/top/likes tabs, gallery, live room join, inline bio editor, per-section privacy toggles).
+- **Rich Chat, Voice & DMs:** image uploads (drag-and-drop / `Ctrl+V` / picker), reply jump + flash, typing indicators, reactions, audio input/output device pickers (`setSinkId`), live mic test meter (`AnalyserNode`), native Windows notifications.
+- **Native Installer & Auto-Update:** `Rave-Rust-Setup.exe` registers `rave://` protocol, shortcuts, uninstaller, and silent GitHub Releases update check (`Update now` / `Later` / `Skip`).
+- **Security:** session tokens encrypted at rest via Windows **DPAPI** (`%LOCALAPPDATA%\Rave-Rust\rave_auth.json`), never committed to Git.
+
+### Web / iPhone PWA / Telegram Mini App (`web/`)
+- **Live edge proxy:** Cloudflare Worker (`web/worker.ts`) handles HMAC-SHA256 signed API proxying, Mercury/Protoo WebSocket relay, **YouTube + Rutube live search**, Google/VK quick shortcuts, clipboard Paste button, and PWA Share Target (`?url=` / `?text=`).
+- **Real login flows:** Google & Facebook popup login (`rave.io/login.html` + `desktop/session/{uuid}` polling) and Email Magic Link (MojoAuth) with zero secrets in client code.
+- **Install on iPhone:** open [rave-web.rave-web.workers.dev](https://rave-web.rave-web.workers.dev) in Safari → **Share** → **Add to Home Screen**.
+- **Telegram Mini App:** point `@BotFather` Menu Button to `https://rave-web.rave-web.workers.dev`.
+
+---
+
+## Quick Start
+
+### Windows Desktop
+1. Download **`Rave-Rust-Setup.exe`** from [Releases](https://github.com/hatetilldeath/Rave-Rust/releases).
+2. Or build from source (Visual Studio Build Tools + Rust `x86_64-pc-windows-msvc`):
+   ```cmd
+   build.cmd
+   cargo test --release --offline
+   ```
+3. Installer build:
+   ```cmd
+   installer\build-installer.cmd
+   ```
+
+### Web PWA (`web/`)
+See [`web/README.md`](web/README.md) for local preview and Cloudflare deployment via `cf` CLI.
+
+```bash
+cd web
+npm install
+npm run dev      # local Vite dev server
+npm run deploy   # deploy Worker + static assets to Cloudflare
+```
+
+---
+
+## Project Layout
+
+| Path | Description |
+|---|---|
+| `rave_ui.rs`, `ui/` | Win32 + WebView2 host, IPC bridge, desktop UI & embedded assets |
+| `rave_picker.rs` | Built-in WebView2 provider browser with automatic video detection |
+| `rave_auth.rs`, `http_win.cpp` | Auth client, DPAPI storage, pooled WinHTTP transport |
+| `rave_api.rs`, `rave_ws.rs`, `rave_rtc.rs` | REST API, Mercury/Protoo WS, sync, chat & WebRTC signaling |
+| `web/` | Mobile/Desktop PWA, Telegram Mini App & Cloudflare Worker proxy |
+| `installer/` | Native WinForms installer (`Rave-Rust-Setup.exe`) |
+| `docs/` | Technical docs, screenshots & archived release reports |
+
+---
+
+## Tests
+
 ```cmd
 cargo test --release --offline
 Rave-Rust.exe --ui-smoke watch-demo.mp4
 Rave-Rust.exe --backend-smoke
 Rave-Rust.exe --chat-smoke
 ```
-
-## Структура проекта
-| Путь | Назначение |
-|---|---|
-| `rave_ui.rs`, `ui/` | Win32 + WebView2 оболочка, IPC-мост, интерфейс и вшитые ассеты (`ui/assets/`) |
-| `rave_picker.rs` | Встроенный Edge WebView2 браузер провайдеров с автодетектом видео |
-| `rave_auth.rs`, `http_win.cpp` | Авторизация, DPAPI-хранилище сессии, пулированный WinHTTP |
-| `rave_api.rs` | REST API Rave (комнаты, `videos/web/scrape`, друзья, ЛС, лайки, история, загрузка фото) |
-| `rave_ws.rs`, `rave_backend.rs`, `rave_rtc.rs` | Mercury/Protoo WS, синхронизация, чат и WebRTC-сигналинг |
-| `installer/` | Нативный WinForms установщик `Rave-Rust-Setup.exe` |
-| `client.rs`, `server.rs`, `protocol.rs`, `media.cpp`, `native.cpp` | Приватные TLS `wire v5` комнаты (`--legacy-ui`) |
-| `docs/` | Техническая документация и архив ранних отчётов (`docs/archive/`) |
-
-> Сессия хранится локально в `%LOCALAPPDATA%\Rave-Rust\rave_auth.json` (токен зашифрован Windows DPAPI) и не попадает в репозиторий.
