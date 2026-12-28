@@ -21,6 +21,18 @@
 
 ---
 
+## Benchmark: Rave-Rust vs Official Rave Desktop
+
+Measured on the same Windows 10/11 x64 laptop (12s after launch, idle lobby, full `ParentProcessId` process tree including all helper/GPU/renderer processes):
+
+| Metric | Official Rave Desktop | `Rave-Rust v0.71.0` (Active) | `Rave-Rust v0.71.0` (Minimized) | Savings |
+|---|---:|---:|---:|---:|
+| **Disk size** | 816.5 MB (`Rave.exe`: 238.9 MB) | **3.03 MB** exe (3.10 MB Setup) | **3.03 MB** exe | **269× smaller** |
+| **RAM (Working Set)** | 1,788.1 MB (11 procs) | **470.2 MB** (9 procs) | **341.3 MB** | **3.8× – 5.2× less** |
+| **RAM (Private)** | 1,093.8 MB | **254.4 MB** (`Rave-Rust.exe`: 6.1 MB) | **250.3 MB** | **4.3× less** |
+
+---
+
 ## Why Rave-Rust?
 
 | | Rave-Rust (Windows) | Rave Web (`web/`) |
@@ -35,7 +47,7 @@
 
 ## Screenshots
 
-### Windows Desktop (`Rave-Rust v0.70.0`)
+### Windows Desktop (`Rave-Rust v0.71.0`)
 
 <p align="center">
   <img src="docs/assets/desk-lobby.jpg" alt="Rave-Rust Windows Desktop Lobby" width="100%" />
@@ -82,7 +94,7 @@
 
 ## Key Features
 
-### Desktop (`v0.70.0` · Windows x64)
+### Desktop (`v0.71.0` · Windows x64)
 - **Built-in provider browser (Edge WebView2):** click `YouTube`, `VK Video`, `Rutube`, `SoundCloud`, `Twitch`, `X`, `Netflix`, `Prime Video`, `HBO Max`, `Crunchyroll`, `Tubi`, `Playlist`, `Google Drive`, `WEB`, or `rave DJ` inside the app — selecting a video automatically starts the room.
 - **Synchronized playback & smart browse bar:** YouTube, VK Video (`vkvideo.ru` / `vk.com` / `vk.ru`), Rutube, Twitch, Vimeo, SoundCloud, and local MP4/WebM with volume/mute sync, `Resync`, and `visibilitychange` recovery.
 - **Full Profile & Social:** real `profiles/{uid}` schema (18-week activity heatmap, provider/category breakdowns, top channels, history/top/likes tabs, gallery, live room join, inline bio editor, per-section privacy toggles).

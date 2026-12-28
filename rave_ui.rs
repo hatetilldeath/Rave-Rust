@@ -23,8 +23,10 @@ use std::{
 use webview2_com::{
     Microsoft::Web::WebView2::Win32::{
         CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
-        ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2_3, COREWEBVIEW2_COLOR,
-        COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
+        ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2_19, ICoreWebView2_3,
+        COREWEBVIEW2_COLOR, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
     },
     CoTaskMemPWSTR, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, WebMessageReceivedEventHandler,
@@ -605,6 +607,7 @@ fn handle_ipc(st: &mut ShellState, raw: &str) {
         }
         "win_min" => unsafe {
             if st.minimize_to_tray {
+                set_webview_memory_low(st.webview.as_ref(), true);
                 let _ = ShowWindow(
                     st.hwnd,
                     windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD(SW_HIDE_CMD),
@@ -3099,9 +3102,51 @@ fn resize_webview(hwnd: HWND) {
     });
 }
 
+fn set_webview_memory_low(webview: Option<&ICoreWebView2>, low: bool) {
+    if let Some(wv) = webview {
+        unsafe {
+            if let Ok(wv19) = wv.cast::<ICoreWebView2_19>() {
+                let level = if low {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                } else {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                };
+                let _ = wv19.SetMemoryUsageTargetLevel(level);
+            }
+        }
+    }
+    if low {
+        unsafe {
+            let proc_h = windows::Win32::System::Threading::GetCurrentProcess();
+            let _ = windows::Win32::System::Threading::SetProcessWorkingSetSize(
+                proc_h,
+                usize::MAX,
+                usize::MAX,
+            );
+        }
+    }
+}
+
 extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_SIZE => {
+            if wparam.0 == 1 {
+                SHELL.with(|cell| {
+                    if let Ok(guard) = cell.try_borrow() {
+                        if let Some(st) = guard.as_ref() {
+                            set_webview_memory_low(st.webview.as_ref(), true);
+                        }
+                    }
+                });
+            } else if wparam.0 == 0 || wparam.0 == 2 {
+                SHELL.with(|cell| {
+                    if let Ok(guard) = cell.try_borrow() {
+                        if let Some(st) = guard.as_ref() {
+                            set_webview_memory_low(st.webview.as_ref(), false);
+                        }
+                    }
+                });
+            }
             resize_webview(hwnd);
             LRESULT(0)
         }
@@ -3314,11 +3359,11 @@ pub fn run_with_link(initial_link: Option<String>) -> Result<(), String> {
         }
     };
 
-    // Keep WebView2 disk cache and background services lean BEFORE spawning auth background threads.
+    // Keep WebView2 disk cache, JS heap, and background services lean BEFORE spawning auth background threads.
     if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
         std::env::set_var(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-            "--disk-cache-size=25165824 --media-cache-size=16777216 --renderer-process-limit=1 --disable-background-networking --disable-component-update --disable-breakpad",
+            "--disk-cache-size=25165824 --media-cache-size=16777216 --renderer-process-limit=1 --js-flags=--max-old-space-size=128 --disable-background-networking --disable-component-update --disable-breakpad --disable-extensions --disable-sync --no-first-run --disable-default-apps --disable-client-side-phishing-detection --disable-domain-reliability --disable-speech-api --disable-component-extensions-with-background-pages --disable-features=msSmartScreenProtection,msEdgeSync,Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,InterestFeedContentSuggestions",
         );
     }
 

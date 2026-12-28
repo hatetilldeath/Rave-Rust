@@ -585,7 +585,7 @@ body.compact-cards .room-card { aspect-ratio: 4.65; }
 .lobby-toolbar-mini .lobby-sort { pointer-events: auto; opacity: 0.42; }
 .lobby-toolbar-mini .lobby-sort:hover { opacity: 1; }
 .lobby-sort {
-  appearance: none; -webkit-appearance: none;
+  appearance: none; -webkit-appearance: none; -moz-appearance: none;
   height: 28px; padding: 0 26px 0 10px; border-radius: 0.7em;
   border: none;
   background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='rgba(255,255,255,0.72)' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E") no-repeat right 8px center;
@@ -593,6 +593,8 @@ body.compact-cards .room-card { aspect-ratio: 4.65; }
   font-size: 13px; font-weight: 500; outline: none; cursor: pointer; flex-shrink: 0;
   transition: background-color 0.14s ease, color 0.14s ease;
 }
+.lobby-sort::picker-icon { display: none; }
+.lobby-sort::-ms-expand { display: none; }
 .lobby-sort:hover { background-color: hsla(0, 0%, 100%, 0.08); color: #fff; }
 .lobby-sort option { background: #1a1824; color: #fff; }
 

@@ -550,6 +550,11 @@
     if (!a.signedIn) {
       if (wasSignedIn) resetAccountState();
       $('view-login').classList.remove('hidden');
+      const bk = $('login-bokeh');
+      if (bk && !bk.getAttribute('src') && bk.dataset.src) {
+        bk.setAttribute('src', bk.dataset.src);
+        bk.play().catch(() => {});
+      }
       $('view-app').classList.add('hidden');
       $('login-status').textContent = a.notice || '';
       $('btn-login-cancel').classList.toggle('hidden', !a.pending);
@@ -568,6 +573,12 @@
     }
 
     $('view-login').classList.add('hidden');
+    const bk = $('login-bokeh');
+    if (bk && bk.getAttribute('src')) {
+      try { bk.pause(); } catch {}
+      bk.removeAttribute('src');
+      try { bk.load(); } catch {}
+    }
     $('view-app').classList.remove('hidden');
 
     const s = a.session || {};

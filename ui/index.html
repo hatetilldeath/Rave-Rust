@@ -60,7 +60,7 @@
 
   <!-- LOGIN VIEW (exact Rave Desktop 1.19.1 minimalism + bokeh.mp4 backdrop) -->
   <section id="view-login" class="view view-login hidden">
-    <video class="login-bokeh" src="assets/bokeh.mp4" autoplay muted loop playsinline aria-hidden="true"></video>
+    <video id="login-bokeh" class="login-bokeh" data-src="assets/bokeh.mp4" muted loop playsinline preload="none" aria-hidden="true"></video>
     <div class="login-drag drag-area"></div>
     <button id="btn-email-back" class="login-back hidden" title="Назад" aria-label="Назад к провайдерам">
       <svg viewBox="0 0 20 20"><path d="M12.5 4.5L7 10l5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -679,7 +679,7 @@
                     <div class="settings-action-row">
                       <div class="settings-action-text-wrap">
                         <span class="settings-action-text">Обновления (GitHub Releases)</span>
-                        <span id="update-status-text" class="settings-row-sub">Rave-Rust v0.70.0</span>
+                        <span id="update-status-text" class="settings-row-sub">Rave-Rust v0.71.0</span>
                       </div>
                       <div class="settings-button-group">
                         <button id="btn-check-updates" type="button" class="settings-button">Проверить</button>
@@ -1029,7 +1029,7 @@
     <div class="profile-modal-card update-modal-card">
       <div class="update-modal-head">
         <div class="update-modal-title">Доступно обновление</div>
-        <span id="upd-modal-ver" class="update-ver-pill">v0.70.0</span>
+        <span id="upd-modal-ver" class="update-ver-pill">v0.71.0</span>
       </div>
       <div id="upd-modal-notes" class="update-modal-notes">Новая версия Rave-Rust готова к установке.</div>
       <div id="upd-modal-status" class="update-modal-status hidden"></div>
