@@ -619,6 +619,147 @@ async function handleRutubeSearch(url: URL, origin: string | null): Promise<Resp
   }
 }
 
+function isSafePublicUrl(raw: string): URL | null {
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+    const h = u.hostname.toLowerCase();
+    if (!h || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local")) return null;
+    if (h.startsWith("[") || /^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return null;
+    return u;
+  } catch {
+    return null;
+  }
+}
+
+function decodeHtmlEntities(s: string): string {
+  return s
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, "\"")
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&#(\d+);/g, (_, n) => {
+      const code = Number(n);
+      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : "";
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractMetaTag(html: string, key: string): string {
+  const re = new RegExp(
+    `<meta[^>]+(?:property|name)=["']${key}["'][^>]+content=["']([^"']+)["']|<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${key}["']`,
+    "i"
+  );
+  const m = html.match(re);
+  return m ? decodeHtmlEntities(m[1] || m[2] || "") : "";
+}
+
+async function handlePageMeta(url: URL, origin: string | null): Promise<Response> {
+  const rawTarget = (url.searchParams.get("url") || "").trim();
+  const target = isSafePublicUrl(rawTarget);
+  if (!target) {
+    return jsonResponse({ error: "Invalid or unsupported URL" }, 400, origin);
+  }
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 5000);
+  try {
+    const resp = await fetch(target.toString(), {
+      method: "GET",
+      redirect: "follow",
+      signal: ac.signal,
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+        "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+      },
+    });
+    clearTimeout(timer);
+    const xfo = (resp.headers.get("X-Frame-Options") || "").trim().toLowerCase();
+    const csp = (resp.headers.get("Content-Security-Policy") || "").trim().toLowerCase();
+    const frameAncestorsBlocked = /frame-ancestors\s+(?:'none'|'self')/.test(csp);
+    const embeddable = !(xfo === "deny" || xfo === "sameorigin" || frameAncestorsBlocked);
+
+    const rawCt = resp.headers.get("Content-Type") || "";
+    const ct = rawCt.toLowerCase();
+    if (!ct.includes("text/html") && !ct.includes("application/xhtml")) {
+      return jsonResponse({
+        url: resp.url || target.toString(),
+        title: target.hostname,
+        site: target.hostname,
+        image: "",
+        embeddable,
+      }, 200, origin);
+    }
+
+    const MAX_BYTES = 196 * 1024;
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    const reader = resp.body?.getReader();
+    if (reader) {
+      while (totalBytes < MAX_BYTES) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        chunks.push(chunk.value);
+        totalBytes += chunk.value.byteLength;
+        const probe = new TextDecoder("latin1").decode(chunk.value);
+        if (/<\/head>/i.test(probe)) break;
+      }
+      try { await reader.cancel(); } catch { /* noop */ }
+    } else {
+      const ab = await resp.arrayBuffer();
+      const slice = new Uint8Array(ab.slice(0, MAX_BYTES));
+      chunks.push(slice);
+      totalBytes = slice.byteLength;
+    }
+
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.byteLength;
+    }
+
+    const latinHead = new TextDecoder("latin1").decode(merged.subarray(0, Math.min(4096, merged.byteLength)));
+    const ctCharset = rawCt.match(/charset=["']?([a-zA-Z0-9._-]+)/i)?.[1] || "";
+    const metaCharset = latinHead.match(/<meta[^>]+charset=["']?([a-zA-Z0-9._-]+)/i)?.[1] || "";
+    const pickedCharset = (ctCharset || metaCharset || "utf-8").toLowerCase();
+    let html = "";
+    try {
+      html = new TextDecoder(pickedCharset).decode(merged);
+    } catch {
+      html = new TextDecoder("utf-8").decode(merged);
+    }
+
+    const ogTitle = extractMetaTag(html, "og:title") || extractMetaTag(html, "twitter:title");
+    const tagTitleMatch = html.match(/<title[^>]*>([^<]{1,240})<\/title>/i);
+    const title = ogTitle || (tagTitleMatch ? decodeHtmlEntities(tagTitleMatch[1]) : "") || target.hostname;
+    const site = extractMetaTag(html, "og:site_name") || target.hostname.replace(/^www\./, "");
+    const rawImg = extractMetaTag(html, "og:image") || extractMetaTag(html, "twitter:image");
+    let image = "";
+    if (rawImg) {
+      try {
+        const resolved = new URL(rawImg, resp.url || target.toString());
+        if (resolved.protocol === "https:" || resolved.protocol === "http:") {
+          image = resolved.toString();
+        }
+      } catch { /* noop */ }
+    }
+
+    return jsonResponse({
+      url: resp.url || target.toString(),
+      title: title.slice(0, 140),
+      site: site.slice(0, 60),
+      image,
+      embeddable,
+    }, 200, origin);
+  } catch (err) {
+    clearTimeout(timer);
+    return jsonResponse({ error: String(err) }, 502, origin);
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -652,6 +793,9 @@ export default {
     }
     if (url.pathname === "/api/rutube-search" && request.method === "GET") {
       return handleRutubeSearch(url, origin);
+    }
+    if (url.pathname === "/api/page-meta" && request.method === "GET") {
+      return handlePageMeta(url, origin);
     }
 
     if (url.pathname.startsWith("/api/rave/")) {

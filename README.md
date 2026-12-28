@@ -35,6 +35,12 @@
 
 ## Screenshots
 
+### Windows Desktop (`Rave-Rust v0.70.0`)
+
+<p align="center">
+  <img src="docs/assets/desk-lobby.jpg" alt="Rave-Rust Windows Desktop Lobby" width="100%" />
+</p>
+
 ### Web App (`rave-web.rave-web.workers.dev`)
 
 <table>
@@ -53,6 +59,12 @@
   <tr>
     <td align="center"><sub>Watch Room Theater v2 + Live Reactions</sub></td>
     <td align="center"><sub>Profile v2 + 26-Week Activity Heatmap</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/assets/web-pagemeta-desk.jpg" alt="Auto-detected web page metadata and iframe toggle" width="68%" /></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><sub>Auto-detected Movie Site Metadata (<code>/api/page-meta</code>) + Sandboxed Iframe Toggle & <code>hls.js</code></sub></td>
   </tr>
 </table>
 
@@ -79,7 +91,8 @@
 - **Security:** session tokens encrypted at rest via Windows **DPAPI** (`%LOCALAPPDATA%\Rave-Rust\rave_auth.json`), never committed to Git.
 
 ### Web / iPhone PWA / Telegram Mini App (`web/`)
-- **Live edge proxy:** Cloudflare Worker (`web/worker.ts`) handles HMAC-SHA256 signed API proxying, Mercury/Protoo WebSocket relay, **YouTube + Rutube live search**, Google/VK quick shortcuts, clipboard Paste button, and PWA Share Target (`?url=` / `?text=`).
+- **Live edge proxy:** Cloudflare Worker (`web/worker.ts`) handles HMAC-SHA256 signed API proxying, Mercury/Protoo WebSocket relay, **YouTube + Rutube live search**, **`/api/page-meta`** (auto-detects `og:title`/`og:image`, `windows-1251` charset, and `X-Frame-Options`/`CSP` embed status), Google/VK quick shortcuts, clipboard Paste button, and PWA Share Target (`?url=` / `?text=`).
+- **Flexible playback:** YouTube, VK Video, Rutube, Vimeo, SoundCloud, direct MP4/WebM, **`.m3u8` HLS via lazy-loaded `hls.js`** (desktop Chrome/Edge/Firefox + native Safari on iPhone), plus an optional sandboxed iframe toggle for arbitrary embeddable web pages.
 - **Real login flows:** Google & Facebook popup login (`rave.io/login.html` + `desktop/session/{uuid}` polling) and Email Magic Link (MojoAuth) with zero secrets in client code.
 - **Install on iPhone:** open [rave-web.rave-web.workers.dev](https://rave-web.rave-web.workers.dev) in Safari → **Share** → **Add to Home Screen**.
 - **Telegram Mini App:** point `@BotFather` Menu Button to `https://rave-web.rave-web.workers.dev`.

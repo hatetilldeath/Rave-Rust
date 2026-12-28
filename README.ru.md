@@ -35,6 +35,12 @@
 
 ## Скриншоты
 
+### Десктоп Windows (`Rave-Rust v0.70.0`)
+
+<p align="center">
+  <img src="docs/assets/desk-lobby.jpg" alt="Лобби десктопного Rave-Rust для Windows" width="100%" />
+</p>
+
 ### Веб-версия (`rave-web.rave-web.workers.dev`)
 
 <table>
@@ -53,6 +59,12 @@
   <tr>
     <td align="center"><sub>Комната просмотра Theater v2 и реакции</sub></td>
     <td align="center"><sub>Профиль v2 и 26-недельная тепловая карта</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/assets/web-pagemeta-desk.jpg" alt="Автоопределение заголовка сайта и переключатель iframe" width="68%" /></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><sub>Автоопределение названия/обложки сайта (<code>/api/page-meta</code>) + режим iframe и <code>hls.js</code></sub></td>
   </tr>
 </table>
 
@@ -79,7 +91,8 @@
 - **Безопасность:** токен шифруется Windows **DPAPI** (`%LOCALAPPDATA%\Rave-Rust\rave_auth.json`) и не попадает в Git.
 
 ### Веб-версия / iPhone PWA / Telegram Mini App (`web/`)
-- **Облачный прокси без VPS:** Cloudflare Worker (`web/worker.ts`) проксирует подписанный HMAC-SHA256 API Rave, Mercury/Protoo WebSocket, **живой поиск YouTube и Rutube**, быстрые переходы в Google/VK, кнопку **«Вставить»** и **Web Share Target** (`?url=` / `?text=`).
+- **Облачный прокси без VPS:** Cloudflare Worker (`web/worker.ts`) проксирует подписанный HMAC-SHA256 API Rave, Mercury/Protoo WebSocket, **живой поиск YouTube и Rutube**, **`/api/page-meta`** (автоопределение `og:title`/`og:image`, кодировок вроде `windows-1251` и заголовков встраивания `X-Frame-Options`/`CSP`), быстрые переходы в Google/VK, кнопку **«Вставить»** и **Web Share Target** (`?url=` / `?text=`).
+- **Гибкое воспроизведение:** YouTube, VK Видео, Rutube, Vimeo, SoundCloud, прямые MP4/WebM, **`.m3u8` (HLS) через ленивый `hls.js`** (Chrome/Edge/Firefox на ПК + нативный Safari на iPhone) и переключатель **«Открыть сайт здесь»** для встраиваемых сайтов.
 - **Настоящий вход без копирования токена:** окно Google / Facebook (`rave.io/login.html` + `desktop/session/{uuid}`) и Email Magic Link (MojoAuth).
 - **Установка на iPhone:** открой [rave-web.rave-web.workers.dev](https://rave-web.rave-web.workers.dev) в Safari → **Поделиться** → **На экран «Домой»**.
 - **Telegram Mini App:** укажи `https://rave-web.rave-web.workers.dev` в `@BotFather` → **Bot Settings** → **Menu Button**.

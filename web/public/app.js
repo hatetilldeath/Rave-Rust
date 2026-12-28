@@ -647,13 +647,58 @@
     } catch { /* noop */ }
   }
 
+  let activeHls = null;
+
+  function destroyHls() {
+    if (activeHls) {
+      try { activeHls.destroy(); } catch { /* noop */ }
+      activeHls = null;
+    }
+  }
+
+  function loadHlsScript() {
+    if (window.Hls) return Promise.resolve(window.Hls);
+    return new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = "https://cdn.jsdelivr.net/npm/hls.js@1.5.18/dist/hls.min.js";
+      s.async = true;
+      s.onload = () => (window.Hls ? resolve(window.Hls) : reject(new Error("Hls unavailable")));
+      s.onerror = () => reject(new Error("Failed to load hls.js"));
+      document.head.appendChild(s);
+    });
+  }
+
+  function renderWebFallback(stage, url, embeddable) {
+    const fallbackThumb = safeUrl(state.activeRoom?.thumb || "/posters/scifi.jpg");
+    const safeHref = safeUrl(url);
+    const canTry = embeddable !== false && safeHref && !safeHref.startsWith("/");
+    stage.innerHTML = `<div class="stage-fallback">
+      <img src="${esc(fallbackThumb)}" alt="" aria-hidden="true" />
+      <p class="stage-fallback-title">${esc(state.activeRoom?.title || "Видео")}</p>
+      <p class="stage-fallback-sub">${canTry ? "Этот сайт не даёт синхронизировать паузу. Можно открыть его прямо здесь или в новой вкладке." : "Этот сайт запрещает встраивание. Чат и реакции активны."}</p>
+      <div class="stage-fallback-actions">
+        ${canTry ? `<button type="button" class="btn-primary" data-try-iframe="${esc(safeHref)}">Открыть сайт здесь</button>` : ""}
+        ${safeHref && !safeHref.startsWith("/") ? `<a href="${esc(safeHref)}" target="_blank" rel="noopener" class="${canTry ? "btn-secondary" : "btn-primary"}">Открыть в браузере</a>` : ""}
+      </div>
+    </div>`;
+  }
+
+  function mountSandboxedIframe(stage, url) {
+    const safeHref = safeUrl(url);
+    if (!safeHref || safeHref.startsWith("/")) return;
+    stage.innerHTML = `<iframe src="${esc(safeHref)}" sandbox="allow-scripts allow-same-origin allow-forms allow-presentation allow-popups" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="no-referrer-when-downgrade"></iframe>
+      <a href="${esc(safeHref)}" target="_blank" rel="noopener" class="stage-ext-chip">Открыть в браузере</a>`;
+  }
+
   function renderPlayerEmbed(url) {
+    destroyHls();
     const stage = $("player-stage");
     const yt = parseYouTubeId(url);
     const vk = parseVkEmbed(url);
     const rt = parseRutubeEmbed(url);
     const vm = parseVimeoEmbed(url);
-    const isDirect = /\.(mp4|webm|m3u8)(\?|$)/i.test(url);
+    const isHls = /\.m3u8(\?|$)/i.test(url);
+    const isDirect = /\.(mp4|webm)(\?|$)/i.test(url);
 
     if (yt) {
       stage.innerHTML = `<iframe src="https://www.youtube.com/embed/${yt}?enablejsapi=1&playsinline=1&rel=0" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>`;
@@ -667,6 +712,25 @@
     } else if (vm) {
       stage.innerHTML = `<iframe src="${esc(vm)}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>`;
       $("btn-tap-play").classList.add("hidden");
+    } else if (isHls) {
+      stage.innerHTML = `<video id="direct-video" playsinline controls></video>`;
+      $("btn-tap-play").classList.add("hidden");
+      const vid = $("direct-video");
+      if (vid && vid.canPlayType("application/vnd.apple.mpegurl")) {
+        vid.src = safeUrl(url);
+      } else if (vid) {
+        loadHlsScript().then((Hls) => {
+          if (!vid.isConnected) return;
+          if (Hls.isSupported()) {
+            const hls = new Hls({ enableWorker: true });
+            hls.loadSource(safeUrl(url));
+            hls.attachMedia(vid);
+            activeHls = hls;
+          } else {
+            showToast("Браузер не поддерживает HLS (.m3u8)");
+          }
+        }).catch(() => showToast("Не удалось загрузить hls.js"));
+      }
     } else if (isDirect) {
       stage.innerHTML = `<video id="direct-video" src="${esc(safeUrl(url))}" playsinline controls></video>`;
       $("btn-tap-play").classList.add("hidden");
@@ -675,16 +739,48 @@
       stage.innerHTML = `<iframe src="${esc(sc)}" allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
       $("btn-tap-play").classList.add("hidden");
     } else {
-      const fallbackThumb = safeUrl(state.activeRoom?.thumb || "/posters/scifi.jpg");
-      const safeHref = safeUrl(url);
-      stage.innerHTML = `<div class="stage-fallback">
-        <img src="${esc(fallbackThumb)}" alt="" aria-hidden="true" />
-        <p class="stage-fallback-title">${esc(state.activeRoom?.title || "Видео")}</p>
-        <p class="stage-fallback-sub">Этот источник не встраивается напрямую. Чат и реакции активны.</p>
-        ${safeHref && !safeHref.startsWith("/") ? `<a href="${esc(safeHref)}" target="_blank" rel="noopener" class="btn-primary">Открыть в браузере</a>` : ""}
-      </div>`;
+      renderWebFallback(stage, url, state.activeRoom?.embeddable);
       $("btn-tap-play").classList.add("hidden");
     }
+  }
+
+  async function enrichRoomMeta(room) {
+    if (!room?.url || !state.apiLive) return;
+    if (!/^https?:\/\//i.test(room.url)) return;
+    if (["youtube", "vk", "rutube", "vimeo", "soundcloud"].includes(room.provider)) return;
+    if (/\.(mp4|webm|m3u8)(\?|$)/i.test(room.url)) return;
+    const roomId = room.id;
+    try {
+      const resp = await fetch(`/api/page-meta?url=${encodeURIComponent(room.url)}`);
+      if (!resp.ok) return;
+      const meta = await resp.json();
+      if (!state.activeRoom || state.activeRoom.id !== roomId) return;
+      if (meta.title && (/^(новая комната|комната по ссылке|видео по ссылке)$/i.test(room.title) || !room.title)) {
+        room.title = meta.title;
+        $("room-title").textContent = meta.title;
+      }
+      if (meta.site) {
+        $("room-sub").textContent = `${meta.site} · ${room.users || 1} зрителей`;
+      }
+      if (meta.image) {
+        const img = safeUrl(meta.image);
+        if (img) {
+          room.thumb = img;
+          const amb = $("room-ambient");
+          if (amb) amb.style.backgroundImage = `url("${img}")`;
+          const tapPoster = $("tap-play-poster");
+          if (tapPoster) tapPoster.src = img;
+        }
+      }
+      if (typeof meta.embeddable === "boolean") {
+        room.embeddable = meta.embeddable;
+      }
+      const stage = $("player-stage");
+      if (stage && stage.querySelector(".stage-fallback")) {
+        renderWebFallback(stage, room.url, room.embeddable);
+      }
+      saveResume(room);
+    } catch { /* ignore metadata errors */ }
   }
 
   function postPlayerCommand(play, seekSec) {
@@ -777,6 +873,7 @@
     updateRoomControls();
     switchView("room");
     saveResume(room);
+    enrichRoomMeta(room);
     connectMercury(room);
   }
 
@@ -1246,6 +1343,12 @@
       renderDmThreads();
       return;
     }
+    const tryIframe = e.target.closest("[data-try-iframe]");
+    if (tryIframe) {
+      const stage = $("player-stage");
+      if (stage) mountSandboxedIframe(stage, tryIframe.dataset.tryIframe);
+      return;
+    }
     const profBtn = e.target.closest("[data-open-profile]");
     if (profBtn && profBtn.dataset.openProfile !== undefined) {
       switchView("profile");
@@ -1565,6 +1668,7 @@
   });
 
   $("btn-leave-room").addEventListener("click", () => {
+    destroyHls();
     if (state.ws) { try { state.ws.close(); } catch { /* noop */ } state.ws = null; }
     $("player-stage").innerHTML = "";
     state.activeRoom = null;
