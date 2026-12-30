@@ -32,9 +32,36 @@ const ALLOWED_WS_SUFFIXES = [
   ".a-l-p-a.com",
 ];
 
+const ALLOWED_API_PREFIXES = [
+  "meshes/",
+  "friendships",
+  "profiles/",
+  "desktop/session/",
+  "users/self/",
+  "history",
+  "auth2/",
+  "parse/",
+];
+
+function resolveAllowedOrigin(origin: string | null): string {
+  if (!origin) return "https://rave-web.rave-web.workers.dev";
+  try {
+    const u = new URL(origin);
+    const h = u.hostname.toLowerCase();
+    if (
+      h === "rave-web.rave-web.workers.dev" ||
+      h === "localhost" ||
+      h === "127.0.0.1"
+    ) {
+      return u.origin;
+    }
+  } catch { /* noop */ }
+  return "https://rave-web.rave-web.workers.dev";
+}
+
 function corsHeaders(origin: string | null): Record<string, string> {
   return {
-    "Access-Control-Allow-Origin": origin || "*",
+    "Access-Control-Allow-Origin": resolveAllowedOrigin(origin),
     "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type,Authorization,X-Rave-SSAID",
     "Access-Control-Max-Age": "86400",
@@ -85,8 +112,30 @@ async function signRequestHash(
 
 function isAllowedWsHost(host: string): boolean {
   const h = host.trim().toLowerCase();
-  if (!h || h.includes("/") || h.includes("@") || h.includes("..")) return false;
-  return ALLOWED_WS_SUFFIXES.some((s) => h.endsWith(s));
+  if (!h || h.startsWith(".") || /[/?#@:\s\\]/.test(h) || h.includes("..")) return false;
+  try {
+    const parsed = new URL(`https://${h}`);
+    if (parsed.hostname !== h || parsed.port) return false;
+    return ALLOWED_WS_SUFFIXES.some((s) => h.endsWith(s));
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedRavePath(rawSubPath: string): boolean {
+  if (!rawSubPath || rawSubPath.startsWith("/")) return false;
+  let decoded = rawSubPath;
+  try { decoded = decodeURIComponent(rawSubPath); } catch { return false; }
+  if (
+    !decoded ||
+    decoded.startsWith("/") ||
+    decoded.includes("..") ||
+    decoded.includes("\\") ||
+    /[\s\x00-\x1f]/.test(decoded)
+  ) {
+    return false;
+  }
+  return ALLOWED_API_PREFIXES.some((p) => decoded === p.replace(/\/$/, "") || decoded.startsWith(p));
 }
 
 async function proxyRaveApi(
@@ -103,8 +152,8 @@ async function proxyRaveApi(
       origin
     );
   }
-  if (!subPath || subPath.includes("..") || subPath.startsWith("/")) {
-    return jsonResponse({ error: "Invalid API path" }, 400, origin);
+  if (!isAllowedRavePath(subPath)) {
+    return jsonResponse({ error: "Invalid or disallowed API path" }, 400, origin);
   }
 
   const rawAuth = request.headers.get("Authorization") || "";
@@ -121,7 +170,9 @@ async function proxyRaveApi(
   );
 
   const fwdHeaders = new Headers();
-  fwdHeaders.set("Content-Type", request.headers.get("Content-Type") || "application/json");
+  if (hasBody) {
+    fwdHeaders.set("Content-Type", request.headers.get("Content-Type") || "application/json");
+  }
   fwdHeaders.set("WeMesh-Platform", WEMESH_PLATFORM);
   fwdHeaders.set("Client-Version", CLIENT_VERSION);
   fwdHeaders.set("Wemesh-Api-Version", WEMESH_API_VERSION);
@@ -251,6 +302,9 @@ async function handleYtSearch(url: URL, origin: string | null): Promise<Response
         if (items.length) return jsonResponse({ items, source: "html" }, 200, origin);
       }
     }
+    if (resp.ok || htmlResp.ok) {
+      return jsonResponse({ items: [], source: "empty" }, 200, origin);
+    }
     return jsonResponse({ items: [], error: `YouTube unavailable (innertube=${resp.status}, html=${htmlResp.status})` }, 502, origin);
   } catch (err) {
     return jsonResponse({ items: [], error: String(err) }, 502, origin);
@@ -269,14 +323,19 @@ async function handleMercuryWs(url: URL, request: Request): Promise<Response> {
   }
 
   const targetUrl = `https://${server}/?roomId=${encodeURIComponent(roomId)}&peerId=${encodeURIComponent(peerId)}`;
-  const upstreamResp = await fetch(targetUrl, {
-    headers: {
-      Upgrade: "websocket",
-      "Sec-WebSocket-Protocol": "protoo",
-    },
-  });
+  let upstreamResp: Response;
+  try {
+    upstreamResp = await fetch(targetUrl, {
+      headers: {
+        Upgrade: "websocket",
+        "Sec-WebSocket-Protocol": "protoo",
+      },
+    });
+  } catch {
+    return new Response("Upstream Mercury WS unreachable", { status: 502 });
+  }
   const upstreamWs = (upstreamResp as Response & { webSocket?: WebSocket }).webSocket;
-  if (!upstreamWs) {
+  if (upstreamResp.status !== 101 || !upstreamWs) {
     return new Response("Upstream Mercury WS failed", { status: 502 });
   }
 
@@ -286,26 +345,19 @@ async function handleMercuryWs(url: URL, request: Request): Promise<Response> {
   (upstreamWs as WebSocket & { accept(): void }).accept();
   (workerSide as WebSocket & { accept(): void }).accept();
 
+  const safeClose = (ws: WebSocket) => {
+    try { ws.close(); } catch { /* noop */ }
+  };
   workerSide.addEventListener("message", (ev) => {
-    try {
-      upstreamWs.send(ev.data);
-    } catch {
-      try { workerSide.close(); } catch { /* noop */ }
-    }
+    try { upstreamWs.send(ev.data); } catch { safeClose(workerSide); }
   });
   upstreamWs.addEventListener("message", (ev) => {
-    try {
-      workerSide.send(ev.data);
-    } catch {
-      try { upstreamWs.close(); } catch { /* noop */ }
-    }
+    try { workerSide.send(ev.data); } catch { safeClose(upstreamWs); }
   });
-  workerSide.addEventListener("close", () => {
-    try { upstreamWs.close(); } catch { /* noop */ }
-  });
-  upstreamWs.addEventListener("close", () => {
-    try { workerSide.close(); } catch { /* noop */ }
-  });
+  workerSide.addEventListener("close", () => safeClose(upstreamWs));
+  upstreamWs.addEventListener("close", () => safeClose(workerSide));
+  workerSide.addEventListener("error", () => safeClose(upstreamWs));
+  upstreamWs.addEventListener("error", () => safeClose(workerSide));
 
   return new Response(null, {
     status: 101,
@@ -623,9 +675,9 @@ function isSafePublicUrl(raw: string): URL | null {
   try {
     const u = new URL(raw.trim());
     if (u.protocol !== "https:" && u.protocol !== "http:") return null;
-    const h = u.hostname.toLowerCase();
+    const h = u.hostname.toLowerCase().replace(/\.+$/, "");
     if (!h || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local")) return null;
-    if (h.startsWith("[") || /^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return null;
+    if (h.startsWith("[") || /^[\d.]+$/.test(h) || /^0x[0-9a-f]+$/i.test(h)) return null;
     return u;
   } catch {
     return null;
@@ -639,6 +691,15 @@ function decodeHtmlEntities(s: string): string {
     .replace(/&#39;|&apos;/gi, "'")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&laquo;/gi, "«")
+    .replace(/&raquo;/gi, "»")
+    .replace(/&mdash;/gi, "—")
+    .replace(/&ndash;/gi, "–")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : "";
+    })
     .replace(/&#(\d+);/g, (_, n) => {
       const code = Number(n);
       return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : "";
@@ -649,37 +710,61 @@ function decodeHtmlEntities(s: string): string {
 
 function extractMetaTag(html: string, key: string): string {
   const re = new RegExp(
-    `<meta[^>]+(?:property|name)=["']${key}["'][^>]+content=["']([^"']+)["']|<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${key}["']`,
+    `<meta[^>]+(?:property|name)=["']${key}["'][^>]+content=(?:"([^"]*)"|'([^']*)')|<meta[^>]+content=(?:"([^"]*)"|'([^']*)')[^>]+(?:property|name)=["']${key}["']`,
     "i"
   );
   const m = html.match(re);
-  return m ? decodeHtmlEntities(m[1] || m[2] || "") : "";
+  return m ? decodeHtmlEntities(m[1] || m[2] || m[3] || m[4] || "") : "";
 }
 
 async function handlePageMeta(url: URL, origin: string | null): Promise<Response> {
   const rawTarget = (url.searchParams.get("url") || "").trim();
-  const target = isSafePublicUrl(rawTarget);
-  if (!target) {
+  let curUrl = isSafePublicUrl(rawTarget);
+  if (!curUrl) {
     return jsonResponse({ error: "Invalid or unsupported URL" }, 400, origin);
   }
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 5000);
   try {
-    const resp = await fetch(target.toString(), {
-      method: "GET",
-      redirect: "follow",
-      signal: ac.signal,
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
-        "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
-      },
-    });
+    let resp: Response | null = null;
+    for (let hop = 0; hop < 4; hop += 1) {
+      resp = await fetch(curUrl.toString(), {
+        method: "GET",
+        redirect: "manual",
+        signal: ac.signal,
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+          "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+          "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+        },
+      });
+      if (resp.status >= 300 && resp.status < 400) {
+        const loc = resp.headers.get("Location");
+        if (!loc) break;
+        const nextUrl = isSafePublicUrl(new URL(loc, curUrl).toString());
+        if (!nextUrl) {
+          clearTimeout(timer);
+          return jsonResponse({ error: "Blocked redirect target" }, 400, origin);
+        }
+        curUrl = nextUrl;
+        continue;
+      }
+      break;
+    }
     clearTimeout(timer);
-    const xfo = (resp.headers.get("X-Frame-Options") || "").trim().toLowerCase();
+    if (!resp) {
+      return jsonResponse({ error: "Empty upstream response" }, 502, origin);
+    }
+    const target = curUrl;
+    const xfoTokens = (resp.headers.get("X-Frame-Options") || "")
+      .toLowerCase()
+      .split(",")
+      .map((s) => s.trim());
+    const xfoBlocked = xfoTokens.some((t) => t === "deny" || t === "sameorigin" || t.startsWith("allow-from"));
     const csp = (resp.headers.get("Content-Security-Policy") || "").trim().toLowerCase();
-    const frameAncestorsBlocked = /frame-ancestors\s+(?:'none'|'self')/.test(csp);
-    const embeddable = !(xfo === "deny" || xfo === "sameorigin" || frameAncestorsBlocked);
+    const faMatch = csp.match(/frame-ancestors\s+([^;]+)/);
+    const frameAncestorsBlocked = Boolean(faMatch && !/(?:^|\s)\*(?:\s|$)/.test(faMatch[1]));
+    const embeddable = !(xfoBlocked || frameAncestorsBlocked);
 
     const rawCt = resp.headers.get("Content-Type") || "";
     const ct = rawCt.toLowerCase();
@@ -696,6 +781,7 @@ async function handlePageMeta(url: URL, origin: string | null): Promise<Response
     const MAX_BYTES = 196 * 1024;
     const chunks: Uint8Array[] = [];
     let totalBytes = 0;
+    let tail = "";
     const reader = resp.body?.getReader();
     if (reader) {
       while (totalBytes < MAX_BYTES) {
@@ -703,8 +789,9 @@ async function handlePageMeta(url: URL, origin: string | null): Promise<Response
         if (chunk.done) break;
         chunks.push(chunk.value);
         totalBytes += chunk.value.byteLength;
-        const probe = new TextDecoder("latin1").decode(chunk.value);
+        const probe = tail + new TextDecoder("latin1").decode(chunk.value);
         if (/<\/head>/i.test(probe)) break;
+        tail = probe.slice(-16);
       }
       try { await reader.cancel(); } catch { /* noop */ }
     } else {
@@ -721,7 +808,7 @@ async function handlePageMeta(url: URL, origin: string | null): Promise<Response
       offset += c.byteLength;
     }
 
-    const latinHead = new TextDecoder("latin1").decode(merged.subarray(0, Math.min(4096, merged.byteLength)));
+    const latinHead = new TextDecoder("latin1").decode(merged);
     const ctCharset = rawCt.match(/charset=["']?([a-zA-Z0-9._-]+)/i)?.[1] || "";
     const metaCharset = latinHead.match(/<meta[^>]+charset=["']?([a-zA-Z0-9._-]+)/i)?.[1] || "";
     const pickedCharset = (ctCharset || metaCharset || "utf-8").toLowerCase();

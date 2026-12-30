@@ -129,7 +129,7 @@
         const id = u.pathname.replace(/^\/+/, "").split("/")[0];
         return /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : null;
       }
-      if (u.hostname.endsWith("youtube.com")) {
+      if (u.hostname === "youtube.com" || u.hostname.endsWith(".youtube.com")) {
         const v = u.searchParams.get("v");
         if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
         const m = u.pathname.match(/\/(?:shorts|embed|live)\/([a-zA-Z0-9_-]{11})/);
@@ -144,7 +144,8 @@
     if (!s || s.startsWith("/")) return null;
     try {
       const u = new URL(s);
-      if (!/(vkvideo\.ru|vk\.com|vk\.ru)$/i.test(u.hostname)) return null;
+      const h = u.hostname.toLowerCase();
+      if (!(h === "vkvideo.ru" || h.endsWith(".vkvideo.ru") || h === "vk.com" || h.endsWith(".vk.com") || h === "vk.ru" || h.endsWith(".vk.ru"))) return null;
       const m = `${u.searchParams.get("z") || ""} ${u.pathname}`.match(/video(-?\d+)_(\d+)/);
       return m ? `https://vkvideo.ru/video_ext.php?oid=${m[1]}&id=${m[2]}&hd=2` : null;
     } catch { return null; }
@@ -155,7 +156,8 @@
     if (!s || s.startsWith("/")) return null;
     try {
       const u = new URL(s);
-      if (!u.hostname.endsWith("rutube.ru")) return null;
+      const h = u.hostname.toLowerCase();
+      if (!(h === "rutube.ru" || h.endsWith(".rutube.ru"))) return null;
       const m = u.pathname.match(/\/(?:video|shorts|play\/embed)\/([a-zA-Z0-9_-]{10,48})/);
       return m ? `https://rutube.ru/play/embed/${m[1]}/` : null;
     } catch { return null; }
@@ -166,7 +168,8 @@
     if (!s || s.startsWith("/")) return null;
     try {
       const u = new URL(s);
-      if (!u.hostname.endsWith("vimeo.com")) return null;
+      const h = u.hostname.toLowerCase();
+      if (!(h === "vimeo.com" || h.endsWith(".vimeo.com"))) return null;
       const m = u.pathname.match(/\/(\d{5,14})/);
       return m ? `https://player.vimeo.com/video/${m[1]}` : null;
     } catch { return null; }
@@ -852,14 +855,21 @@
 
   function openRoom(room) {
     state.activeRoom = room;
-    state.muted = false;
+    state.replyTarget = null;
+    $("reply-bar")?.classList.add("hidden");
     state.chatMessages = [
       { id: "m-1", uid: 124689390, name: "Карина", avatar: AVATARS[0], text: "Звук отличный, включай на счёт три", time: "22:01", rx: { "👍": 2 } },
       { id: "m-2", uid: 201944112, name: "Артём", avatar: AVATARS[1], text: "Ждём ещё Данияра, он сейчас зайдёт", replyText: "Карина: Звук отличный", time: "22:02", rx: { "❤️": 1 } },
     ];
     state.playing = false;
-    state.posMs = 0;
+    const savedPos = Number(room.resumeMs || 0);
+    state.posMs = savedPos > 0 ? savedPos : 0;
     state.durMs = 0;
+    const seek = $("room-seek");
+    if (seek) {
+      seek.value = "0";
+      seek.style.background = "linear-gradient(90deg, #fff 0%, rgba(255,255,255,0.2) 0%)";
+    }
     $("room-title").textContent = room.title;
     $("room-sub").textContent = `${providerLabel(room.provider)} · ${room.users || 1} зрителей`;
     const poster = safeUrl(room.thumb) || "/posters/scifi.jpg";
@@ -872,7 +882,7 @@
     renderChat();
     updateRoomControls();
     switchView("room");
-    saveResume(room);
+    if (!room.resumeMs) saveResume(room);
     enrichRoomMeta(room);
     connectMercury(room);
   }
@@ -938,7 +948,7 @@
           ${m.replyText ? `<div class="chat-quote">${esc(m.replyText)}</div>` : ""}
           <div class="chat-text">${esc(m.text)}</div>
           <div class="chat-rx-row">
-            ${Object.entries(m.rx || {}).map(([em, cnt]) => `<button type="button" class="chat-rx-btn active" data-rx-id="${esc(m.id)}" data-rx-em="${esc(em)}">${em} ${cnt}</button>`).join("")}
+            ${Object.entries(m.rx || {}).map(([em, cnt]) => `<button type="button" class="chat-rx-btn active" data-rx-id="${esc(m.id)}" data-rx-em="${esc(em)}">${esc(em)} ${esc(cnt)}</button>`).join("")}
             <span class="chat-hover-acts">
               <button type="button" class="chat-rx-btn" data-rx-id="${esc(m.id)}" data-rx-em="👍">👍</button>
               <button type="button" class="chat-rx-btn" data-reply-id="${esc(m.id)}">Ответить</button>
@@ -950,7 +960,8 @@
     log.scrollTop = log.scrollHeight;
   }
 
-  function switchView(name) {
+  function switchView(name, opts) {
+    const skipProfileFetch = Boolean(opts && opts.skipProfileFetch);
     state.view = name;
     document.body.classList.toggle("auth-active", name === "auth");
     for (const v of ["lobby", "room", "friends", "profile", "create", "auth"]) {
@@ -961,7 +972,7 @@
     });
     if (name === "lobby") startHeroTimer(); else stopHeroTimer();
     if (name === "friends") { loadFriends(); renderDmThreads(); }
-    if (name === "profile") openProfile(state.session?.userId || 0);
+    if (name === "profile" && !skipProfileFetch) openProfile(state.session?.userId || 0);
     if (name === "auth") showAuthIdle();
     window.scrollTo({ top: 0 });
   }
@@ -1351,7 +1362,7 @@
     }
     const profBtn = e.target.closest("[data-open-profile]");
     if (profBtn && profBtn.dataset.openProfile !== undefined) {
-      switchView("profile");
+      switchView("profile", { skipProfileFetch: true });
       openProfile(Number(profBtn.dataset.openProfile));
     }
   });
@@ -1405,10 +1416,12 @@
   const GOOGLE_CLIENT_ID = "357028413082-cmicufeck5hi8qvk2mthh9jinlo510s4.apps.googleusercontent.com";
   const FACEBOOK_CLIENT_ID = "554984407980755";
   let authPollTimer = 0;
+  let authPollGen = 0;
   let authPopup = null;
 
   function stopAuthPoll() {
-    if (authPollTimer) { clearInterval(authPollTimer); authPollTimer = 0; }
+    authPollGen += 1;
+    if (authPollTimer) { clearTimeout(authPollTimer); authPollTimer = 0; }
     if (authPopup && !authPopup.closed) { try { authPopup.close(); } catch { /* noop */ } }
     authPopup = null;
   }
@@ -1496,8 +1509,10 @@
       `Завершите вход в ${provider === "google" ? "Google" : "Facebook"} в открывшемся окне...`,
       loginUrl
     );
+    const myGen = authPollGen;
     const startedAt = Date.now();
-    authPollTimer = setInterval(async () => {
+    const pollBrowser = async () => {
+      if (myGen !== authPollGen) return;
       if (Date.now() - startedAt > 5 * 60 * 1000) {
         stopAuthPoll();
         showAuthIdle();
@@ -1508,9 +1523,13 @@
         const resp = await fetch(`/api/rave/desktop/session/${encodeURIComponent(sessionId)}`, {
           headers: { "X-Rave-SSAID": ssaid },
         });
-        if (resp.status === 404) return;
-        if (!resp.ok) return;
+        if (myGen !== authPollGen) return;
+        if (resp.status === 404 || !resp.ok) {
+          authPollTimer = setTimeout(pollBrowser, 2000);
+          return;
+        }
         const data = await resp.json();
+        if (myGen !== authPollGen) return;
         const accessToken = data?.authData?.accessToken || "";
         const id = data?.authData?.id || "";
         if (!accessToken || !id) {
@@ -1519,8 +1538,7 @@
           showToast("Вход отменён");
           return;
         }
-        clearInterval(authPollTimer);
-        authPollTimer = 0;
+        stopAuthPoll();
         const authData = provider === "google"
           ? { id_token: accessToken, id }
           : { access_token: accessToken, id };
@@ -1531,11 +1549,13 @@
         };
         await finalizeAuth(provider, authData, userInfo);
       } catch (err) {
+        if (myGen !== authPollGen) return;
         stopAuthPoll();
         showAuthIdle();
         showToast(`Ошибка входа: ${err.message}`);
       }
-    }, 2000);
+    };
+    authPollTimer = setTimeout(pollBrowser, 2000);
   }
 
   async function startMojoLogin(email) {
@@ -1556,8 +1576,10 @@
         throw new Error(data.error || `HTTP ${resp.status}`);
       }
       showAuthPending(`Письмо отправлено на ${email}. Нажмите ссылку в письме, и вход завершится сам.`);
+      const myGen = authPollGen;
       const startedAt = Date.now();
-      authPollTimer = setInterval(async () => {
+      const pollMojo = async () => {
+        if (myGen !== authPollGen) return;
         if (Date.now() - startedAt > 5 * 60 * 1000) {
           stopAuthPoll();
           showAuthIdle();
@@ -1566,18 +1588,27 @@
         }
         try {
           const stResp = await fetch(`/api/auth/mojo/status?state_id=${encodeURIComponent(data.stateId)}`);
-          if (!stResp.ok) return;
+          if (myGen !== authPollGen) return;
+          if (!stResp.ok) {
+            authPollTimer = setTimeout(pollMojo, 2500);
+            return;
+          }
           const st = await stResp.json();
-          if (!st.authenticated) return;
-          clearInterval(authPollTimer);
-          authPollTimer = 0;
+          if (myGen !== authPollGen) return;
+          if (!st.authenticated) {
+            authPollTimer = setTimeout(pollMojo, 2500);
+            return;
+          }
+          stopAuthPoll();
           await finalizeAuth("mojo", st.authData, st.userInfo);
         } catch (err) {
+          if (myGen !== authPollGen) return;
           stopAuthPoll();
           showAuthIdle();
           showToast(`Ошибка входа: ${err.message}`);
         }
-      }, 2500);
+      };
+      authPollTimer = setTimeout(pollMojo, 2500);
     } catch (err) {
       showAuthIdle();
       showToast(`Email вход: ${err.message}`);

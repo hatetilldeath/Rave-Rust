@@ -1648,10 +1648,20 @@
     state.lastMeshId = r.meshId || '';
 
     setAmbient(r.videoThumbnail || '', false);
-    $('room-nav-title').textContent = r.videoTitle || `Комната ${(r.meshId || '').slice(0, 8)}`;
+    const titleStr = r.videoTitle || `Комната ${(r.meshId || '').slice(0, 8)}`;
+    $('room-nav-title').textContent = titleStr;
     const pill = $('room-nav-pill');
     pill.textContent = r.status || '—';
     pill.className = `status-pill ${r.statusKind || 'connecting'}`;
+    const provLabel = String(r.videoProvider || 'RAVE').toUpperCase();
+    if ($('room-media-provider')) $('room-media-provider').textContent = provLabel;
+    const thUrl = safeHttpUrl(r.videoThumbnail || '');
+    const rmhTh = $('room-media-thumb');
+    if (rmhTh) rmhTh.style.backgroundImage = thUrl ? `url("${thUrl.replace(/["\\]/g, '')}")` : '';
+    const rwTh = $('rw-now-thumb');
+    if (rwTh) rwTh.style.backgroundImage = thUrl ? `url("${thUrl.replace(/["\\]/g, '')}")` : '';
+    if ($('rw-now-title')) $('rw-now-title').textContent = titleStr;
+    if ($('rw-invite-link')) $('rw-invite-link').textContent = r.meshId ? `rave://mesh/${r.meshId}` : '—';
 
     const safeVideoUrl = safeHttpUrl(r.videoUrl);
     const ytId = parseYouTubeId(safeVideoUrl);
@@ -1758,6 +1768,9 @@
       $('room-avatar-stack').innerHTML = members.slice(0, 4)
         .map((u) => avatarHtml(u.name, u.avatar, 'avatar-md', u.host)).join('');
       $('room-member-count').textContent = `${members.length} в комнате`;
+      const navBadge = $('room-nav-member-badge');
+      if (navBadge) navBadge.textContent = String(members.length);
+      $('btn-members-toggle')?.classList.toggle('show-many', members.length > 1);
       $('room-members-panel').innerHTML = members.map((u) => {
         const isSelf = Number(u.id) === Number(myUid);
         const canMod = isHost && !isSelf;
@@ -3800,6 +3813,39 @@
     if (!e.target.closest('#room-queue-panel, #btn-room-queue')) {
       $('room-queue-panel').classList.add('hidden');
       $('btn-room-queue').setAttribute('aria-expanded', 'false');
+    }
+  });
+
+  // Original Rave right-panel welcome controls (privacy pills, invite link, quick user search)
+  $('rw-privacy-row')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-rw-priv]');
+    if (!btn) return;
+    const mode = btn.dataset.rwPriv;
+    document.querySelectorAll('#rw-privacy-row .rw-priv-btn').forEach((b) => {
+      b.classList.toggle('active', b === btn);
+    });
+    const isPublic = mode === 'public';
+    const isLocal = mode === 'public' || mode === 'local';
+    const isFriend = mode === 'public' || mode === 'friends';
+    if ($('rs-public')) $('rs-public').checked = isPublic;
+    if ($('rs-local')) $('rs-local').checked = isLocal;
+    if ($('rs-friend')) $('rs-friend').checked = isFriend;
+    send({
+      cmd: 'update_room_settings',
+      isPublic,
+      isFriend,
+      isLocal,
+      playMode: $('rs-playmode')?.value || 'ALL',
+      voipMode: $('rs-voipmode')?.value || 'ALL',
+    });
+  });
+  $('rw-invite-link')?.addEventListener('click', () => {
+    $('btn-copy-invite')?.click();
+  });
+  $('rw-user-search')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      $('btn-room-invite')?.click();
     }
   });
 

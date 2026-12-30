@@ -233,7 +233,7 @@ button, input { font-family: inherit; font-size: inherit; color: inherit; }
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }
 }
-.view:not(.hidden) { animation: viewIn 320ms var(--ease-out) both; }
+.view:not(.hidden) { animation: viewIn 320ms var(--ease-out) backwards; }
 
 .page-pad {
   position: relative;
@@ -1098,7 +1098,7 @@ button, input { font-family: inherit; font-size: inherit; color: inherit; }
 .dm-back-btn { display: inline-flex; align-items: center; gap: 2px; padding-left: 0; color: #fff; }
 .dm-back-btn svg { width: 17px; height: 17px; }
 .dm-messages { flex: 1; padding: 16px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; max-height: 52dvh; }
-.dm-bubble { max-width: 82%; padding: 9px 14px; border-radius: 16px 16px 16px 4px; background: rgba(255, 255, 255, 0.09); font-size: var(--fs-base); animation: msgIn 220ms var(--ease-out) both; }
+.dm-bubble { max-width: 82%; padding: 9px 14px; border-radius: 16px 16px 16px 4px; background: rgba(255, 255, 255, 0.09); font-size: var(--fs-base); overflow-wrap: anywhere; word-break: break-word; animation: msgIn 220ms var(--ease-out) both; }
 .dm-bubble.own { align-self: flex-end; background: #fff; color: #000; border-radius: 16px 16px 4px 16px; }
 .dm-bubble-time { margin-top: 2px; font-size: var(--fs-sm); color: rgba(255, 255, 255, 0.5); font-variant-numeric: tabular-nums; }
 .dm-bubble.own .dm-bubble-time { color: rgba(0, 0, 0, 0.52); }
@@ -1681,7 +1681,7 @@ body.auth-active .bottom-nav { display: none !important; }
   .chat-log { padding: 14px 14px 14px 16px; }
   .chat-typing, .reply-bar { padding-left: 16px; }
   .chat-form { padding: 12px 14px; border-top: 1px solid var(--line); }
-  .friends-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .friends-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; }
   .participants-strip { padding-right: 0; -webkit-mask-image: none; mask-image: none; }
   .dm-back-btn { display: none; }
   .dm-layout { grid-template-columns: 300px minmax(0, 1fr); }
