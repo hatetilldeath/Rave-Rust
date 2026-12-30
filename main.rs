@@ -1,3 +1,4 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(clippy::needless_return)]
 #[cfg(feature = "sync-bench")]
 mod bench;
@@ -1411,9 +1412,14 @@ fn register_rave_protocol() -> Result<(), String> {
             "command",
         ),
     ];
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
     for (args, label) in calls {
-        let status = std::process::Command::new("reg")
-            .args(*args)
+        let mut cmd = std::process::Command::new("reg");
+        cmd.args(*args);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let status = cmd
             .status()
             .map_err(|e| format!("reg {label}: {e}"))?;
         if !status.success() {
@@ -1542,7 +1548,35 @@ fn run() -> Result<(), String> {
     }
     Ok(())
 }
+#[cfg(all(windows, not(debug_assertions)))]
+fn attach_parent_console_if_cli() {
+    extern "system" {
+        fn AttachConsole(dwProcessId: u32) -> i32;
+        fn GetStdHandle(nStdHandle: u32) -> isize;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5;
+    let mut args = env::args_os();
+    let _ = args.next();
+    let first = args.next();
+    let is_cli = match first.as_ref().and_then(|x| x.to_str()) {
+        None => false,
+        Some(s) if s.starts_with("rave://") || s.starts_with("RAVE://") => false,
+        Some(_) => true,
+    };
+    if is_cli {
+        unsafe {
+            let h = GetStdHandle(STD_OUTPUT_HANDLE);
+            if h == 0 || h == -1 {
+                let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+            }
+        }
+    }
+}
+
 fn main() {
+    #[cfg(all(windows, not(debug_assertions)))]
+    attach_parent_console_if_cli();
     if let Err(e) = run() {
         let _ = writeln!(std::io::stderr(), "{e}");
         std::process::exit(1)

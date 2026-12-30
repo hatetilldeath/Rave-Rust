@@ -1478,6 +1478,8 @@ div.settings-action-row { cursor: default; }
   border-top: 1px solid hsla(0, 0%, 100%, 0.08);
   opacity: 1; pointer-events: auto;
 }
+.player-overlay.is-embed { padding: 4px 10px 6px; gap: 2px; background: rgba(10, 10, 12, 0.98); }
+.player-overlay.is-embed .player-vol-wrap { display: none; }
 .player-scrim { display: none; }
 .player-timeline { position: relative; height: 14px; display: flex; align-items: center; cursor: pointer; }
 .player-track {

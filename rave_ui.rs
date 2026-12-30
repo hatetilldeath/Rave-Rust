@@ -2931,15 +2931,44 @@ fn sync_room(st: &mut ShellState, force: bool) {
         (None, m) => m,
     };
 
+    let self_session = st.auth.snapshot().session;
     let members: Vec<Value> = snap
         .map(|s| {
             s.members
                 .iter()
                 .map(|m| {
-                    let avatar = meta.and_then(|rm| rm.avatars.get(&m.id)).cloned();
+                    let is_self = self_session
+                        .as_ref()
+                        .and_then(|ss| ss.user_id)
+                        .map(|uid| uid == m.id)
+                        .unwrap_or(false)
+                        || (s.members.len() == 1 && m.host && self_session.is_some());
+                    let avatar = meta
+                        .and_then(|rm| rm.avatars.get(&m.id))
+                        .cloned()
+                        .or_else(|| {
+                            if is_self {
+                                self_session.as_ref().and_then(|ss| ss.avatar.clone())
+                            } else {
+                                None
+                            }
+                        });
+                    let name = if is_self
+                        && (m.name.trim().is_empty()
+                            || m.name.starts_with("User ")
+                            || m.name == "You")
+                    {
+                        self_session
+                            .as_ref()
+                            .map(|ss| ss.name.clone())
+                            .filter(|n| !n.trim().is_empty())
+                            .unwrap_or_else(|| m.name.clone())
+                    } else {
+                        m.name.clone()
+                    };
                     json!({
                         "id": m.id,
-                        "name": m.name,
+                        "name": name,
                         "host": m.host,
                         "avatar": avatar,
                     })

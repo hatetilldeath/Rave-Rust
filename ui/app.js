@@ -1331,12 +1331,10 @@
     } else if (src.includes('vk.com/video_ext.php') || src.includes('vkvideo.ru/video_ext.php') || src.includes('vk.ru/video_ext.php')) {
       if (stateChanged) {
         state.lastYtState = stateKey;
-        try { cw.postMessage(JSON.stringify({ method: play ? 'play' : 'pause' }), '*'); } catch {}
-        try { cw.postMessage(JSON.stringify({ type: 'vk-video-player', method: play ? 'play' : 'pause' }), '*'); } catch {}
+        try { cw.postMessage(JSON.stringify({ js_api: 1, method: play ? 'play' : 'pause' }), '*'); } catch {}
       }
       if (seekNeeded) {
-        try { cw.postMessage(JSON.stringify({ method: 'seek', time: sec }), '*'); } catch {}
-        try { cw.postMessage(JSON.stringify({ type: 'vk-video-player', method: 'seek', time: sec }), '*'); } catch {}
+        try { cw.postMessage(JSON.stringify({ js_api: 1, method: 'seek', time: sec }), '*'); } catch {}
       }
     } else if (src.includes('rutube.ru/play/embed/')) {
       if (stateChanged) {
@@ -1711,6 +1709,7 @@
         $('btn-vo-open').classList.toggle('hidden', !safeVideoUrl);
         overlay.classList.remove('hidden');
       }
+      $('player-overlay')?.classList.toggle('is-embed', !isDirect && Boolean(stage.querySelector('iframe')));
     }
 
     if (state.pendingResumeSeek && r.statusKind === 'connected' && r.role === 'host') {
@@ -1742,10 +1741,17 @@
         : 'Микрофон (локальный тест WebRTC · ожидание SFU)';
     }
 
-    // Members
-    const members = r.members || [];
+    // Members (fill self avatar/name from active session when backend sends placeholder)
+    const mySess = state.auth?.session;
+    const myUid = mySess?.userId;
+    const rawMembers = r.members || [];
+    const members = rawMembers.map((u) => {
+      const isMe = (myUid != null && Number(u.id) === Number(myUid)) || (rawMembers.length === 1 && u.host && mySess);
+      if (!isMe) return u;
+      const nm = (!u.name || /^User\s+\d+$/i.test(u.name) || u.name === 'You') ? (mySess?.name || u.name) : u.name;
+      return { ...u, name: nm, avatar: u.avatar || mySess?.avatar || '' };
+    });
     const leaderIds = new Set(members.filter((u) => u.host).map((u) => u.id));
-    const myUid = state.auth?.session?.userId;
     const membersKey = `${isHost ? 1 : 0}|` + members.map((u) => `${u.id}:${u.host ? 1 : 0}:${u.name}:${u.avatar || ''}`).join('|');
     if (membersKey !== state.lastMembersKey) {
       state.lastMembersKey = membersKey;
@@ -2985,9 +2991,8 @@
       } catch {}
     } else if (src.includes('vk.com/video_ext.php') || src.includes('vkvideo.ru/video_ext.php') || src.includes('vk.ru/video_ext.php')) {
       try {
-        cw.postMessage(JSON.stringify({ method: muted ? 'mute' : 'unmute' }), '*');
-        cw.postMessage(JSON.stringify({ method: 'setVolume', volume: muted ? 0 : vol }), '*');
-        cw.postMessage(JSON.stringify({ type: 'vk-video-player', method: 'setVolume', volume: muted ? 0 : vol }), '*');
+        cw.postMessage(JSON.stringify({ js_api: 1, method: muted ? 'mute' : 'unmute' }), '*');
+        cw.postMessage(JSON.stringify({ js_api: 1, method: 'setVolume', volume: muted ? 0 : vol }), '*');
       } catch {}
     } else if (src.includes('rutube.ru/play/embed/')) {
       try {
