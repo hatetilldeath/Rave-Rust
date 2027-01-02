@@ -973,7 +973,7 @@
     if (name === "lobby") startHeroTimer(); else stopHeroTimer();
     if (name === "friends") { loadFriends(); renderDmThreads(); }
     if (name === "profile" && !skipProfileFetch) openProfile(state.session?.userId || 0);
-    if (name === "auth") showAuthIdle();
+    if (name === "auth" && !(opts && opts.keepPending)) showAuthIdle();
     window.scrollTo({ top: 0 });
   }
 
@@ -1415,15 +1415,41 @@
 
   const GOOGLE_CLIENT_ID = "357028413082-cmicufeck5hi8qvk2mthh9jinlo510s4.apps.googleusercontent.com";
   const FACEBOOK_CLIENT_ID = "554984407980755";
+  const STORAGE_PENDING_AUTH = "rave_web_pending_auth";
   let authPollTimer = 0;
   let authPollGen = 0;
   let authPopup = null;
+  let activePendingAuth = null;
 
-  function stopAuthPoll() {
+  function loadPendingAuth() {
+    try {
+      const raw = localStorage.getItem(STORAGE_PENDING_AUTH);
+      if (!raw) return null;
+      const p = JSON.parse(raw);
+      if (!p || !p.startedAt || Date.now() - p.startedAt > 10 * 60 * 1000) {
+        localStorage.removeItem(STORAGE_PENDING_AUTH);
+        return null;
+      }
+      return p;
+    } catch { return null; }
+  }
+
+  function savePendingAuth(p) {
+    activePendingAuth = p;
+    try {
+      if (p) localStorage.setItem(STORAGE_PENDING_AUTH, JSON.stringify(p));
+      else localStorage.removeItem(STORAGE_PENDING_AUTH);
+    } catch { /* noop */ }
+  }
+
+  function stopAuthPoll(clearSaved = true) {
     authPollGen += 1;
     if (authPollTimer) { clearTimeout(authPollTimer); authPollTimer = 0; }
-    if (authPopup && !authPopup.closed) { try { authPopup.close(); } catch { /* noop */ } }
-    authPopup = null;
+    if (clearSaved) {
+      if (authPopup && !authPopup.closed) { try { authPopup.close(); } catch { /* noop */ } }
+      authPopup = null;
+      savePendingAuth(null);
+    }
   }
 
   function getOrCreateDeviceId() {
@@ -1493,77 +1519,133 @@
     loadRooms();
   }
 
+  async function checkPendingBrowserAuth(pending, myGen) {
+    if (!pending || myGen !== authPollGen) return false;
+    if (Date.now() - pending.startedAt > 10 * 60 * 1000) {
+      stopAuthPoll(true);
+      showAuthIdle();
+      showToast("Время ожидания входа истекло");
+      return true;
+    }
+    const resp = await fetch(`/api/rave/desktop/session/${encodeURIComponent(pending.sessionId)}`, {
+      headers: { "X-Rave-SSAID": pending.ssaid },
+    });
+    if (myGen !== authPollGen) return true;
+    if (resp.status === 404 || !resp.ok) return false;
+    const data = await resp.json();
+    if (myGen !== authPollGen) return true;
+    const accessToken = data?.authData?.accessToken || "";
+    const id = data?.authData?.id || "";
+    if (!accessToken || !id) {
+      stopAuthPoll(true);
+      showAuthIdle();
+      showToast("Вход отменён");
+      return true;
+    }
+    stopAuthPoll(true);
+    const authData = pending.provider === "google"
+      ? { id_token: accessToken, id }
+      : { access_token: accessToken, id };
+    const userInfo = {
+      name: data?.userInfo?.name || "Rave User",
+      avatar: data?.userInfo?.avatar || "",
+      email: data?.userInfo?.email || "",
+    };
+    await finalizeAuth(pending.provider, authData, userInfo);
+    return true;
+  }
+
+  function startPendingBrowserPoll(pending) {
+    savePendingAuth(pending);
+    const provLabel = pending.provider === "google" ? "Google" : "Facebook";
+    const blockedNote = pending.popupBlocked
+      ? "Браузер заблокировал всплывающее окно. Нажмите кнопку ниже, войдите и вернитесь сюда."
+      : `Завершите вход в ${provLabel} в открытой вкладке и вернитесь сюда — вход завершится сам.`;
+    showAuthPending(blockedNote, pending.loginUrl);
+    const myGen = authPollGen;
+    const tick = async () => {
+      if (myGen !== authPollGen) return;
+      try {
+        const done = await checkPendingBrowserAuth(pending, myGen);
+        if (done || myGen !== authPollGen) return;
+        authPollTimer = setTimeout(tick, 2000);
+      } catch (err) {
+        if (myGen !== authPollGen) return;
+        authPollTimer = setTimeout(tick, 3000);
+      }
+    };
+    authPollTimer = setTimeout(tick, 1200);
+  }
+
   function startBrowserLogin(provider) {
     if (!state.apiLive) {
-      showToast("Вход доступен только через подключённый Cloudflare Worker");
+      showToast("Сервер авторизации недоступен (проверьте интернет или VPN)");
       return;
     }
-    stopAuthPoll();
+    stopAuthPoll(true);
     const deviceId = getOrCreateDeviceId();
     const ssaid = deviceId.replace(/-/g, "");
     const sessionId = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-0000-4000-8000-${Math.floor(Math.random() * 1e12).toString(16).padStart(12, "0")}`;
     const appId = provider === "google" ? GOOGLE_CLIENT_ID : FACEBOOK_CLIENT_ID;
-    const loginUrl = `https://rave.io/login.html?provider=${provider}&appId=${appId}&si=${sessionId}`;
-    authPopup = window.open(loginUrl, "rave_auth", "width=500,height=660,menubar=no,toolbar=no");
-    showAuthPending(
-      `Завершите вход в ${provider === "google" ? "Google" : "Facebook"} в открывшемся окне...`,
-      loginUrl
-    );
+    const loginUrl = `https://rave.io/login.html?provider=${provider}&appId=${appId}&si=${sessionId}&noclose=1`;
+    let popupBlocked = false;
+    try {
+      authPopup = window.open(loginUrl, "_blank", "noopener,width=500,height=660");
+      if (!authPopup) popupBlocked = true;
+    } catch {
+      popupBlocked = true;
+    }
+    startPendingBrowserPoll({
+      provider,
+      sessionId,
+      ssaid,
+      loginUrl,
+      popupBlocked,
+      startedAt: Date.now(),
+    });
+  }
+
+  function startPendingMojoPoll(pending) {
+    savePendingAuth(pending);
+    showAuthPending(`Письмо отправлено на ${pending.email}. Откройте ссылку в письме и вернитесь сюда.`);
     const myGen = authPollGen;
-    const startedAt = Date.now();
-    const pollBrowser = async () => {
+    const tick = async () => {
       if (myGen !== authPollGen) return;
-      if (Date.now() - startedAt > 5 * 60 * 1000) {
-        stopAuthPoll();
+      if (Date.now() - pending.startedAt > 10 * 60 * 1000) {
+        stopAuthPoll(true);
         showAuthIdle();
-        showToast("Время ожидания входа истекло");
+        showToast("Время ожидания ссылки истекло");
         return;
       }
       try {
-        const resp = await fetch(`/api/rave/desktop/session/${encodeURIComponent(sessionId)}`, {
-          headers: { "X-Rave-SSAID": ssaid },
-        });
+        const stResp = await fetch(`/api/auth/mojo/status?state_id=${encodeURIComponent(pending.stateId)}`);
         if (myGen !== authPollGen) return;
-        if (resp.status === 404 || !resp.ok) {
-          authPollTimer = setTimeout(pollBrowser, 2000);
+        if (!stResp.ok) {
+          authPollTimer = setTimeout(tick, 2500);
           return;
         }
-        const data = await resp.json();
+        const st = await stResp.json();
         if (myGen !== authPollGen) return;
-        const accessToken = data?.authData?.accessToken || "";
-        const id = data?.authData?.id || "";
-        if (!accessToken || !id) {
-          stopAuthPoll();
-          showAuthIdle();
-          showToast("Вход отменён");
+        if (!st.authenticated) {
+          authPollTimer = setTimeout(tick, 2500);
           return;
         }
-        stopAuthPoll();
-        const authData = provider === "google"
-          ? { id_token: accessToken, id }
-          : { access_token: accessToken, id };
-        const userInfo = {
-          name: data?.userInfo?.name || "Rave User",
-          avatar: data?.userInfo?.avatar || "",
-          email: data?.userInfo?.email || "",
-        };
-        await finalizeAuth(provider, authData, userInfo);
-      } catch (err) {
+        stopAuthPoll(true);
+        await finalizeAuth("mojo", st.authData, st.userInfo);
+      } catch {
         if (myGen !== authPollGen) return;
-        stopAuthPoll();
-        showAuthIdle();
-        showToast(`Ошибка входа: ${err.message}`);
+        authPollTimer = setTimeout(tick, 3500);
       }
     };
-    authPollTimer = setTimeout(pollBrowser, 2000);
+    authPollTimer = setTimeout(tick, 1500);
   }
 
   async function startMojoLogin(email) {
     if (!state.apiLive) {
-      showToast("Вход по почте доступен только через Cloudflare Worker");
+      showToast("Сервер авторизации недоступен (проверьте интернет или VPN)");
       return;
     }
-    stopAuthPoll();
+    stopAuthPoll(true);
     showAuthPending("Отправляем письмо со ссылкой...");
     try {
       const resp = await fetch("/api/auth/mojo/start", {
@@ -1575,45 +1657,47 @@
       if (!resp.ok || !data.stateId) {
         throw new Error(data.error || `HTTP ${resp.status}`);
       }
-      showAuthPending(`Письмо отправлено на ${email}. Нажмите ссылку в письме, и вход завершится сам.`);
-      const myGen = authPollGen;
-      const startedAt = Date.now();
-      const pollMojo = async () => {
-        if (myGen !== authPollGen) return;
-        if (Date.now() - startedAt > 5 * 60 * 1000) {
-          stopAuthPoll();
-          showAuthIdle();
-          showToast("Время ожидания ссылки истекло");
-          return;
-        }
-        try {
-          const stResp = await fetch(`/api/auth/mojo/status?state_id=${encodeURIComponent(data.stateId)}`);
-          if (myGen !== authPollGen) return;
-          if (!stResp.ok) {
-            authPollTimer = setTimeout(pollMojo, 2500);
-            return;
-          }
-          const st = await stResp.json();
-          if (myGen !== authPollGen) return;
-          if (!st.authenticated) {
-            authPollTimer = setTimeout(pollMojo, 2500);
-            return;
-          }
-          stopAuthPoll();
-          await finalizeAuth("mojo", st.authData, st.userInfo);
-        } catch (err) {
-          if (myGen !== authPollGen) return;
-          stopAuthPoll();
-          showAuthIdle();
-          showToast(`Ошибка входа: ${err.message}`);
-        }
-      };
-      authPollTimer = setTimeout(pollMojo, 2500);
+      startPendingMojoPoll({
+        provider: "mojo",
+        stateId: data.stateId,
+        email,
+        startedAt: Date.now(),
+      });
     } catch (err) {
       showAuthIdle();
       showToast(`Email вход: ${err.message}`);
     }
   }
+
+  let lastResumeCheckAt = 0;
+  function resumePendingAuthNow(force = false) {
+    if (state.session?.token) return;
+    const now = Date.now();
+    if (!force && now - lastResumeCheckAt < 800) return;
+    lastResumeCheckAt = now;
+    const p = activePendingAuth || loadPendingAuth();
+    if (!p) return;
+    if (authPollTimer) { clearTimeout(authPollTimer); authPollTimer = 0; }
+    authPollGen += 1;
+    if (state.view !== "auth") switchView("auth", { keepPending: true });
+    if (p.provider === "mojo" && p.stateId) {
+      startPendingMojoPoll(p);
+    } else if (p.sessionId && p.ssaid) {
+      startPendingBrowserPoll(p);
+    }
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && (activePendingAuth || loadPendingAuth())) {
+      resumePendingAuthNow(false);
+    }
+  });
+  window.addEventListener("pageshow", () => {
+    if (activePendingAuth || loadPendingAuth()) resumePendingAuthNow(false);
+  });
+  window.addEventListener("focus", () => {
+    if (activePendingAuth || loadPendingAuth()) resumePendingAuthNow(false);
+  });
 
   $("btn-header-signin")?.addEventListener("click", () => switchView("auth"));
   $("btn-header-avatar").addEventListener("click", () => switchView("auth"));
@@ -1624,6 +1708,12 @@
   });
   $("btn-auth-go-lobby")?.addEventListener("click", () => switchView("lobby"));
   $("btn-auth-cancel")?.addEventListener("click", showAuthIdle);
+  $("btn-auth-recheck")?.addEventListener("click", () => {
+    const p = activePendingAuth || loadPendingAuth();
+    if (!p) { showAuthIdle(); return; }
+    showToast("Проверяем статус входа...");
+    resumePendingAuthNow(true);
+  });
   $("btn-login-google")?.addEventListener("click", () => startBrowserLogin("google"));
   $("btn-login-facebook")?.addEventListener("click", () => startBrowserLogin("facebook"));
   $("auth-email-form")?.addEventListener("submit", (e) => {
@@ -1828,5 +1918,10 @@
       switchView("auth");
     }
   }
-  checkEdgeHealth().then(() => loadRooms());
+  checkEdgeHealth().then(() => {
+    if (!state.session?.token && loadPendingAuth()) {
+      resumePendingAuthNow();
+    }
+    return loadRooms();
+  });
 })();
